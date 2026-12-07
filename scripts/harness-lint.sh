@@ -170,6 +170,268 @@ hygiene "課程與內部詞彙" 'NTUCOOL|期末專題|評審|教授|同學|學�
 hygiene "私有工具依賴" 'agent-kit|verify\.mjs|agent-checks\.json'
 hygiene "單人化文案" '待 TinyYana|等 TinyYana|只用 TinyYana|由 TinyYana'
 
+# 進程與迴圈防呆：防背景程序殘留、文件無限監看迴圈、Go 測試無超時子程序。
+# 三項皆用 POSIX awk（避開 GNU awk 專屬語法與 \b），與 macOS bash 3.2／BSD 工具及 Linux CI 相容。
+shell_bg_without_trap() { # stdin: shell 腳本；若有背景啟動 & 但同檔無 trap 清理處理，印出背景啟動行號（逗號分隔）
+  awk '
+    BEGIN { sq = "\047"; dq = "\""; in_sq = 0; in_dq = 0; in_dsq = 0; qlen = 0; hd_head = 1; hd_tail = 0; has_trap = 0; bg_lines = "" }
+    {
+      line = $0
+      if (hd_head <= hd_tail) {
+        chk = line
+        if (hd_strip[hd_head]) sub(/^\t+/, "", chk)
+        if (chk == hd_delim[hd_head]) hd_head++
+        next
+      }
+      n = length(line)
+      code = ""
+      for (i = 1; i <= n; i++) {
+        c = substr(line, i, 1)
+        if (in_sq) {
+          if (c == sq) { code = code (qlen > 0 ? "Q" : dq dq); in_sq = 0 } else { qlen++ }
+          continue
+        }
+        if (in_dsq) {
+          if (c == "\\") { qlen++; i++ }
+          else if (c == sq) { code = code (qlen > 0 ? "Q" : dq dq); in_dsq = 0 }
+          else { qlen++ }
+          continue
+        }
+        if (in_dq) {
+          if (c == "\\") { qlen++; i++ }
+          else if (c == dq) { code = code (qlen > 0 ? "Q" : dq dq); in_dq = 0 }
+          else { qlen++ }
+          continue
+        }
+        if (c == "\\") {
+          if (i == n) { code = code c; break }
+          code = code "E"; i++; continue
+        }
+        if (substr(line, i, 3) == "$((") {
+          depth = 2; j = i + 3
+          while (j <= n && depth > 0) {
+            ac = substr(line, j, 1)
+            if (ac == "(") depth++
+            else if (ac == ")") depth--
+            j++
+          }
+          code = code "A"; i = j - 1; continue
+        }
+        if (c == "$" && substr(line, i + 1, 1) == sq) { in_dsq = 1; qlen = 0; i++; continue }
+        if (c == sq) { in_sq = 1; qlen = 0; continue }
+        if (c == dq) { in_dq = 1; qlen = 0; continue }
+        prev = (i > 1) ? substr(line, i - 1, 1) : ""
+        if (c == "#" && (i == 1 || index(" \t;({|&", prev) > 0)) break
+        if (substr(line, i, 3) == "<<<") { code = code "<<<"; i += 2; continue }
+        if (substr(line, i, 2) == "<<") {
+          j = i + 2; strip = 0
+          if (substr(line, j, 1) == "-") { strip = 1; j++ }
+          while (j <= n && (substr(line, j, 1) == " " || substr(line, j, 1) == "\t")) j++
+          delim = ""
+          while (j <= n) {
+            dc = substr(line, j, 1)
+            if (index(" \t;|&)><#", dc) > 0) break
+            if (dc == sq || dc == dq) {
+              q = dc; j++
+              while (j <= n && substr(line, j, 1) != q) { delim = delim substr(line, j, 1); j++ }
+              if (j <= n) j++
+            } else if (dc == "\\") {
+              j++; if (j <= n) { delim = delim substr(line, j, 1); j++ }
+            } else {
+              delim = delim dc; j++
+            }
+          }
+          if (delim != "") { hd_tail++; hd_delim[hd_tail] = delim; hd_strip[hd_tail] = strip }
+          code = code "<<"; i = j - 1; continue
+        }
+        code = code c
+      }
+      if (in_sq || in_dq || in_dsq) qlen++
+      if (code ~ /(^|[ \t;(&|{])trap[ \t]+(--[ \t]+)?[^ \t"-]/) has_trap = 1
+      cn = length(code)
+      for (j = 1; j <= cn; j++) {
+        if (substr(code, j, 1) != "&") continue
+        p = (j > 1) ? substr(code, j - 1, 1) : ""
+        nx = (j < cn) ? substr(code, j + 1, 1) : ""
+        if (p == ">" || p == "<" || p == ";") continue
+        if (nx == "&" || nx == ">" || nx == "^") { j++; continue }
+        bg_lines = (bg_lines == "" ? NR : bg_lines "," NR)
+        break
+      }
+    }
+    END { if (bg_lines != "" && !has_trap) print bg_lines }
+  '
+}
+
+docs_loop_without_timeout() { # stdin: Markdown 文件；印出缺超時保護的 while...read 監看迴圈行號（區塊起點:迴圈行）
+  awk '
+    BEGIN {
+      sq = "\047"; dq = "\""; bt = "\140"
+      in_fence = 0; fence_len = 0; is_shell = 0
+      re_timeout = "(^|[^A-Za-z0-9_])g?timeout[ \t]+((-[A-Za-z][ \t]+[^ \t]+[ \t]+|--[a-z-]+(=[^ \t]+)?[ \t]+|-[A-Za-z]+[ \t]+)*)([0-9]+|\\$)"
+      re_alarm = "(^|[^A-Za-z0-9_])alarm([ \t]+|\\()[ \t]*[0-9]+"
+      re_read_t = "(^|[^A-Za-z0-9_])read([ \t]+-[A-Za-z]+)*[ \t]+-[A-Za-z]*t[ \t]*[0-9]+"
+      re_sec1 = "\\$\\{?SECONDS\\}?[" dq sq "]?[ \t]+(-ge|-gt)[ \t]+"
+      re_sec2 = "\\(\\(.*SECONDS.*(>=|>)[ \t]*[0-9$]"
+      re_sub1 = "\\$\\(\\((\\([^)]*\\)|[^)])*-(\\([^)]*\\)|[^)])*\\)\\)[" dq sq "]?[ \t]+(-ge|-gt)[ \t]+"
+      re_sub2 = "\\(\\((\\([^)]*\\)|[^)])*-(\\([^)]*\\)|[^)])*(>=|>)[ \t]*[0-9$]"
+      re_date1 = "date[ \t]+[" dq sq "]?\\+%s[" dq sq "]?.*(-ge|-gt)[ \t]+"
+      re_date2 = "\\(\\(.*date[ \t]+[" dq sq "]?\\+%s[" dq sq "]?.*(>=|>)[ \t]*[0-9$]"
+      re_var1 = "\\$\\{?(now|deadline|timeout|end_ts|end_time|until_ts)\\}?[" dq sq "]?[ \t]+(-ge|-gt)[ \t]+"
+      re_var2 = "\\(\\(.*(now|deadline|timeout|end_ts|end_time|until_ts).*(>=|>)[ \t]*[0-9$]"
+      re_bc = "echo[ \t]+[^|]*-[^|]*(>=|>)[ \t]*[0-9][^|]*\\|[ \t]*bc"
+      re_env = "[A-Za-z_][A-Za-z0-9_]*=(" dq "[^" dq "]*" dq "|" sq "[^" sq "]*" sq "|[^ \t;|&]*)"
+      re_while_read = "(^|[^A-Za-z0-9_])while([ \t]+" re_env ")*[ \t]+read([^A-Za-z0-9_]|$)"
+      re_while_eol = "(^|[^A-Za-z0-9_])while([ \t]+" re_env ")*[ \t]*$"
+      re_lead_read = "^[ \t]*(" re_env "[ \t]+)*read([^A-Za-z0-9_]|$)"
+    }
+    function strip_sh_comment(s,    n, i, c, prev, isq, idq, out) {
+      n = length(s); isq = 0; idq = 0; out = ""
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (isq) { out = out c; if (c == sq) isq = 0; continue }
+        if (idq) {
+          out = out c
+          if (c == "\\" && i < n) { i++; out = out substr(s, i, 1) }
+          else if (c == dq) idq = 0
+          continue
+        }
+        if (c == "\\" && i < n) { out = out c substr(s, i + 1, 1); i++; continue }
+        if (c == sq) { isq = 1; out = out c; continue }
+        if (c == dq) { idq = 1; out = out c; continue }
+        prev = (i > 1) ? substr(s, i - 1, 1) : ""
+        if (c == "#" && (i == 1 || index(" \t;|&({", prev) > 0)) break
+        out = out c
+      }
+      return out
+    }
+    function count_ticks(s,    t, k) {
+      t = s; sub(/^[ \t]*/, "", t); k = 0
+      while (substr(t, k + 1, 1) == bt) k++
+      return k
+    }
+    {
+      line = $0
+      k = count_ticks(line)
+      if (!in_fence) {
+        if (k >= 3) {
+          rest = line; sub(/^[ \t]*/, "", rest); rest = substr(rest, k + 1)
+          if (index(rest, bt) == 0) {
+            sub(/^[ \t]*/, "", rest)
+            in_fence = 1; fence_len = k; block_start = NR
+            is_shell = (rest ~ /^(sh|bash)([ \t]|$)/) ? 1 : 0
+            has_while_read = 0; has_timeout = 0; loop_line = 0; wait_read = 0
+          }
+        }
+        next
+      }
+      if (k >= fence_len) {
+        rest = line; sub(/^[ \t]*/, "", rest); rest = substr(rest, k + 1)
+        if (rest ~ /^[ \t]*$/) {
+          if (is_shell && has_while_read && !has_timeout) print block_start ":" loop_line
+          in_fence = 0; is_shell = 0
+          next
+        }
+      }
+      if (!is_shell) next
+      s = strip_sh_comment(line)
+      if (s ~ /^[ \t]*$/) next
+      if (s ~ re_while_read) {
+        if (!has_while_read) loop_line = NR
+        has_while_read = 1; wait_read = 0
+      } else if (wait_read) {
+        if (s ~ re_lead_read) {
+          if (!has_while_read) loop_line = NR
+          has_while_read = 1
+        }
+        wait_read = 0
+      } else if (s ~ re_while_eol) {
+        wait_read = 1
+      }
+      if (s ~ re_timeout || s ~ re_alarm || s ~ re_read_t || s ~ re_sec1 || s ~ re_sec2 ||
+          s ~ re_sub1 || s ~ re_sub2 || s ~ re_date1 || s ~ re_date2 ||
+          s ~ re_var1 || s ~ re_var2 || s ~ re_bc) {
+        has_timeout = 1
+      }
+    }
+    END { if (in_fence && is_shell && has_while_read && !has_timeout) print block_start ":" loop_line }
+  '
+}
+
+go_test_exec_command() { # stdin: Go 測試檔；印出直接呼叫 exec.Command( 的行號
+  awk '
+    BEGIN { sq = "\047"; dq = "\""; bt = "\140"; in_bc = 0; in_raw = 0 }
+    {
+      line = $0; n = length(line); in_str = 0; in_rune = 0; code = ""
+      for (i = 1; i <= n; i++) {
+        c = substr(line, i, 1); c2 = substr(line, i, 2)
+        if (in_bc) { if (c2 == "*/") { in_bc = 0; i++ }; continue }
+        if (in_raw) { if (c == bt) in_raw = 0; continue }
+        if (in_str) { if (c == "\\") { i++ } else if (c == dq) { in_str = 0 }; continue }
+        if (in_rune) { if (c == "\\") { i++ } else if (c == sq) { in_rune = 0 }; continue }
+        if (c2 == "//") break
+        if (c2 == "/*") { in_bc = 1; i++; continue }
+        if (c == dq) { in_str = 1; code = code "S"; continue }
+        if (c == bt) { in_raw = 1; code = code "S"; continue }
+        if (c == sq) { in_rune = 1; code = code "R"; continue }
+        code = code c
+      }
+      if (code ~ /(^|[^A-Za-z0-9_])exec\.Command[ \t]*\(/) print NR
+    }
+  '
+}
+
+guard_selftest() { # 參數：檢查函式、期望（hit 或 pass）、測試內容
+  local got=pass out
+  out=$(printf '%s\n' "$3" | "$1")
+  [ -n "$out" ] && got=hit
+  [ "$got" = "$2" ] || bad "進程防呆自測失敗（$1）：期望 $2，實際 $got"
+}
+guard_selftest shell_bg_without_trap pass $'set -eu\ncmd1 && cmd2\ncmd1 &>out.log\ncmd1 2>&1\ncmd1 &^ cmd2\necho "a & b"'
+guard_selftest shell_bg_without_trap pass $'trap "kill $pid 2>/dev/null" EXIT INT TERM\nsleep 10 &\npid=$!'
+guard_selftest shell_bg_without_trap hit $'sleep 10 &\npid=$!'
+guard_selftest shell_bg_without_trap hit $'cmd 2>&1 &\nwait'
+guard_selftest shell_bg_without_trap hit $'# trap cleanup EXIT\ntrap "" EXIT\nsleep 10 &'
+guard_selftest docs_loop_without_timeout pass $'```sh\ntimeout 20 tail -F log | while IFS= read -r l; do echo "$l"; done\n```'
+guard_selftest docs_loop_without_timeout pass $'```bash\nperl -e '\''alarm 20; exec @ARGV'\'' sh -c '\''while read -r l; do echo "$l"; done'\''\n```'
+guard_selftest docs_loop_without_timeout pass $'```sh\nwhile IFS= read -r l; do [ $((now-armed)) -ge 15000 ] && break; done\n```'
+guard_selftest docs_loop_without_timeout pass $'```sh\nwhile IFS= read -r -t 5 l; do echo "$l"; done\n```'
+guard_selftest docs_loop_without_timeout hit $'```sh\ntail -F "$LOG" | while IFS= read -r l; do echo "+${SECONDS}s $l" > out.log; done\n```'
+guard_selftest docs_loop_without_timeout hit $'```bash\n# timeout 10\nwhile read -r l; do echo "no timeout here"; done\n```'
+guard_selftest docs_loop_without_timeout hit $'```sh\nwhile IFS='\'' '\'' read -r l; do echo "$l"; done\n```'
+guard_selftest go_test_exec_command pass $'ctx, cancel := context.WithTimeout(t.Context(), time.Second)\nt.Cleanup(cancel)\ncmd := exec.CommandContext(ctx, "node", "-v")'
+guard_selftest go_test_exec_command pass $'// exec.Command("node")\ns := "exec.Command(" /* exec.Command("x") */'
+guard_selftest go_test_exec_command hit $'cmd := exec.Command("node", "-v")'
+
+bg_hits=""
+while IFS= read -r -d '' f; do
+  [ -L "$f" ] && continue
+  lines_hit=$(shell_bg_without_trap < "$f")
+  [ -z "$lines_hit" ] || bg_hits+="${f}:${lines_hit}"$'\n'
+done < <(git ls-files -z -- 'scripts/*.sh')
+[ -z "$bg_hits" ] || bad "scripts/*.sh 含背景啟動 & 但同檔沒有 trap 清理處理，請補上 trap 清理子程序（如 trap 'kill \$pid 2>/dev/null' EXIT INT TERM）：
+$bg_hits"
+
+loop_hits=""
+while IFS= read -r -d '' f; do
+  [ -L "$f" ] && continue
+  while IFS= read -r loc; do
+    [ -z "$loc" ] || loop_hits+="${f}:${loc}"$'\n'
+  done < <(docs_loop_without_timeout < "$f")
+done < <(git ls-files -z -- 'docs/*.md')
+[ -z "$loop_hits" ] || bad "docs/*.md 的 fenced shell 區塊含 while...read 監看迴圈但缺超時保護，請加上 timeout、alarm、read -t 或時間戳比較逾時條件：
+$loop_hits"
+
+exec_hits=""
+while IFS= read -r -d '' f; do
+  [ -L "$f" ] && continue
+  while IFS= read -r n; do
+    [ -z "$n" ] || exec_hits+="${f}:${n}"$'\n'
+  done < <(go_test_exec_command < "$f")
+done < <(git ls-files -z -- '*_test.go')
+[ -z "$exec_hits" ] || bad "Go 測試不得直接呼叫 exec.Command(，請改用 exec.CommandContext 搭配 context.WithTimeout 與 t.Cleanup：
+$exec_hits"
+
 # 角色包契約只有 internal/pet 一個擁有者；這裡只跑它對真實檔案的測試。
 go test -count=1 -run 'TestDefaultCharacterPack' ./internal/pet >/dev/null 2>&1 \
   || { bad "assets/characters/default 不符合 internal/pet 契約："; go test -count=1 -run 'TestDefaultCharacterPack' ./internal/pet 2>&1 | tail -5 >&2; }
