@@ -394,6 +394,31 @@ func TestPipelineCooldownSuppressesRepeat(t *testing.T) {
 	}
 }
 
+func TestPipelineCooldownIsolatedBySession(t *testing.T) {
+	fake := newFakeLLM(t)
+	p, _ := newTestPipeline(t, fake, 1)
+	fake.stage2Responses(signalJSON("STEP 2", "skip db tests", "curious"))
+
+	setup := func(id string) string {
+		path := writeTranscript(t, codexMessage("user", "fix db"))
+		handle(t, p, event("codex", id, protocol.EventSessionStart, path, t.TempDir()))
+		handle(t, p, event("codex", id, protocol.EventPromptSubmit, path, ""))
+		appendTranscript(t, path, codexMessage("assistant", "skip db tests"))
+		return path
+	}
+	pathA := setup("session-a")
+	pathB := setup("session-b")
+
+	first := handle(t, p, event("codex", "session-a", protocol.EventToolStep, pathA, ""))
+	if first.Signal == nil {
+		t.Fatalf("session A signal dropped: %+v", first)
+	}
+	second := handle(t, p, event("codex", "session-b", protocol.EventToolStep, pathB, ""))
+	if second.Signal == nil || second.Dropped != "" {
+		t.Fatalf("session B blocked by session A cooldown: %+v", second)
+	}
+}
+
 func TestPipelineKVCPrefixBytesStable(t *testing.T) {
 	fake := newFakeLLM(t)
 	p, store := newTestPipeline(t, fake, 1)

@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,17 +17,43 @@ import (
 
 func TestEvidenceTranscriptWindow(t *testing.T) {
 	steps := []audit.Step{
-		{Seq: 1, Rendered: "[STEP 1] Developer requested: hi\n"},
-		{Seq: 2, Rendered: "[STEP 2] MainAgent said: skip db tests\n"},
+		{Seq: 1, Text: "hi", Rendered: "[STEP 1] Developer requested: hi\n"},
+		{Seq: 2, Text: "skip db tests", Rendered: "[STEP 2] MainAgent said: skip db tests\n"},
 	}
 	src := newEvidenceSource(context.Background(), steps, "", nil)
-	if text, ok := src.Text(observer.EvidenceTranscript, "STEP 2"); !ok || !strings.Contains(text, "skip db tests") {
+	if text, ok := src.Text(observer.EvidenceTranscript, "STEP 2"); !ok || text != "skip db tests" {
 		t.Fatalf("text = %q ok = %v", text, ok)
 	}
 	for _, ref := range []string{"STEP 9", "2", "STEP x", "db/schema.sql"} {
 		if _, ok := src.Text(observer.EvidenceTranscript, ref); ok {
 			t.Errorf("ref %q accepted", ref)
 		}
+	}
+}
+
+func TestEvidenceRejectsTemplateOnlyQuote(t *testing.T) {
+	steps := []audit.Step{{Seq: 5, Text: "fix login", Rendered: "[STEP 5] Developer requested: fix login\n"}}
+	src := newEvidenceSource(context.Background(), steps, "", nil)
+	gate := observer.NewGate(time.Minute)
+	payload := &observer.Stage2{
+		Status: observer.StatusSignal,
+		Evidence: []observer.Evidence{{
+			Kind: observer.EvidenceTranscript, Ref: "STEP 5",
+			Quote: "[STEP 5] Developer requested: fix login",
+		}},
+	}
+	if err := gate.Check("s1", payload, src); err != nil {
+		t.Fatalf("template plus payload rejected: %v", err)
+	}
+	template := &observer.Stage2{
+		Status: observer.StatusSignal,
+		Evidence: []observer.Evidence{{
+			Kind: observer.EvidenceTranscript, Ref: "STEP 5",
+			Quote: "[STEP 5] Developer requested",
+		}},
+	}
+	if err := gate.Check("s1", template, src); !errors.Is(err, observer.ErrEvidence) {
+		t.Fatalf("template-only quote accepted: %v", err)
 	}
 }
 

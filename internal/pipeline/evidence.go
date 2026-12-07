@@ -42,7 +42,7 @@ func (s *evidenceSource) Text(kind, ref string) (string, bool) {
 		if !ok {
 			return "", false
 		}
-		return step.Rendered, true
+		return step.Text, true
 	case observer.EvidenceGitDiff:
 		if s.diff == nil || !validRefPath(ref) {
 			return "", false

@@ -36,6 +36,10 @@ func TestParseStage2Rejects(t *testing.T) {
 		"bad mood":       sub(`side_eye`, `angry`),
 		"no evidence":    sub(`[{"kind":"transcript","ref":"STEP 7","quote":"skip db tests"}]`, `[]`),
 		"blank quote":    sub(`skip db tests`, `  `),
+		"short quote":    sub(`skip db tests`, `e`),
+		"template word":  sub(`skip db tests`, `STEP`),
+		"prefix only":    sub(`skip db tests`, `[STEP 7] Developer requested`),
+		"actor only":     sub(`skip db tests`, `[STEP 7] MainAgent said`),
 		"bad kind":       sub(`"transcript"`, `"vibes"`),
 		"no verify":      sub(`"verify_action":"跑 go test ./db/...",`, ``),
 		"long hook":      sub(`它沒跑 migration 測試`, strings.Repeat("長", MaxHookRunes+1)),
@@ -60,6 +64,26 @@ func TestParseRejectsExtraJSONAndOversize(t *testing.T) {
 	}
 	if _, err := ParseStage1([]byte(`{"watchlist":[]} {}`)); err == nil {
 		t.Error("stage1 extra JSON accepted")
+	}
+}
+
+func TestParseStage2AcceptsTemplatePlusPayload(t *testing.T) {
+	body := strings.Replace(goodSignal, `"quote":"skip db tests"`, `"quote":"[STEP 7] MainAgent said: skip db tests"`, 1)
+	if _, err := ParseStage2([]byte(body)); err != nil {
+		t.Fatalf("template plus payload rejected: %v", err)
+	}
+}
+
+func TestParseStage2RejectsGitDiffTemplate(t *testing.T) {
+	body := strings.Replace(goodSignal, `"kind":"transcript","ref":"STEP 7","quote":"skip db tests"`,
+		`"kind":"git_diff","ref":"db/schema.sql","quote":"diff --git"`, 1)
+	if _, err := ParseStage2([]byte(body)); err == nil {
+		t.Fatal("git diff template quote accepted")
+	}
+	body = strings.Replace(goodSignal, `"kind":"transcript","ref":"STEP 7","quote":"skip db tests"`,
+		`"kind":"git_diff","ref":"db/schema.sql","quote":"@@ -1 +1 @@\n--- a/f\n+++ b/f"`, 1)
+	if _, err := ParseStage2([]byte(body)); err == nil {
+		t.Fatal("git diff hunk header accepted")
 	}
 }
 

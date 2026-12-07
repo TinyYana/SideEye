@@ -20,7 +20,8 @@ var (
 
 // EvidenceSource 提供 Layer 2 的確定性輸入：Ref 指到的原文，以及引用狀態是否已失效。
 type EvidenceSource interface {
-	// Text 回傳 ref 指到的稽核日誌視窗或 git diff；第二個回傳值為 false 代表 ref 不存在。
+	// Text 回傳 ref 指到的稽核日誌 payload 或 git diff；第二個回傳值為 false 代表 ref 不存在。
+	// transcript 只回傳實質內容，不回傳 [STEP k] 與角色樣板，避免引用只落在樣板上。
 	Text(kind, ref string) (string, bool)
 	// Stale 回報該證據引用的狀態是否已被後續步驟改變。錯誤一律視為攔截。
 	Stale(ev Evidence) (bool, error)
@@ -43,8 +44,9 @@ func NewGate(cooldown time.Duration) *Gate {
 	return &Gate{Cooldown: cooldown, Now: time.Now, seen: map[string]time.Time{}}
 }
 
-// Check 依序做逐字證據與過期檢查，再確認沒有仍在冷卻期的重複。通過後由呼叫端在實際送出提醒時 Mark。
-func (g *Gate) Check(sig *Stage2, src EvidenceSource) error {
+// Check 依序做逐字證據與過期檢查，再確認同一 session 沒有仍在冷卻期的重複。
+// 通過後由呼叫端在實際送出提醒時 Mark。
+func (g *Gate) Check(sessionID string, sig *Stage2, src EvidenceSource) error {
 	if sig == nil || sig.Status != StatusSignal {
 		return nil
 	}
@@ -52,9 +54,13 @@ func (g *Gate) Check(sig *Stage2, src EvidenceSource) error {
 		return fmt.Errorf("%w：沒有證據來源", ErrEvidence)
 	}
 	for i, ev := range sig.Evidence {
+		quote, ok := quoteForMatch(ev)
+		if !ok {
+			return fmt.Errorf("%w：evidence[%d] quote 過短或只有稽核樣板", ErrEvidence, i)
+		}
 		text, ok := src.Text(ev.Kind, ev.Ref)
-		if !ok || !strings.Contains(text, ev.Quote) {
-			return fmt.Errorf("%w：evidence[%d] %q 不在 %s %q", ErrEvidence, i, ev.Quote, ev.Kind, ev.Ref)
+		if !ok || !strings.Contains(text, quote) {
+			return fmt.Errorf("%w：evidence[%d] %q 不在 %s %q", ErrEvidence, i, quote, ev.Kind, ev.Ref)
 		}
 		stale, err := src.Stale(ev)
 		if err != nil {
@@ -64,11 +70,11 @@ func (g *Gate) Check(sig *Stage2, src EvidenceSource) error {
 			return fmt.Errorf("%w：evidence[%d] %s %q", ErrStale, i, ev.Kind, ev.Ref)
 		}
 	}
-	return g.cooldown(sig)
+	return g.cooldown(sessionID, sig)
 }
 
 // Mark 記錄一次已實際送出的提醒。Critic 吞掉的候選不佔用冷卻期。
-func (g *Gate) Mark(sig *Stage2) {
+func (g *Gate) Mark(sessionID string, sig *Stage2) {
 	if sig == nil || sig.Status != StatusSignal {
 		return
 	}
@@ -76,18 +82,18 @@ func (g *Gate) Mark(sig *Stage2) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.prune(now)
-	for _, key := range cooldownKeys(sig) {
+	for _, key := range cooldownKeys(sessionID, sig) {
 		g.seen[key] = now
 	}
 }
 
 // cooldown 只檢查，不記錄。
-func (g *Gate) cooldown(sig *Stage2) error {
+func (g *Gate) cooldown(sessionID string, sig *Stage2) error {
 	now := g.now()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.prune(now)
-	for _, key := range cooldownKeys(sig) {
+	for _, key := range cooldownKeys(sessionID, sig) {
 		if at, ok := g.seen[key]; ok && now.Sub(at) < g.Cooldown {
 			return fmt.Errorf("%w：%s", ErrCooldown, key)
 		}
@@ -110,13 +116,19 @@ func (g *Gate) now() time.Time {
 	return time.Now()
 }
 
-func cooldownKeys(sig *Stage2) []string {
+func cooldownKeys(sessionID string, sig *Stage2) []string {
+	session := strings.TrimSpace(sessionID)
 	keys := make([]string, 0, 1+len(sig.Evidence))
 	if sig.TopicKey != "" {
-		keys = append(keys, "topic:"+sig.TopicKey)
+		keys = append(keys, "session:"+session+":topic:"+normalizeKey(sig.TopicKey))
 	}
 	for _, ev := range sig.Evidence {
-		keys = append(keys, "ref:"+ev.Kind+":"+ev.Ref)
+		keys = append(keys, "session:"+session+":ref:"+normalizeKey(ev.Kind)+":"+normalizeKey(ev.Ref))
 	}
 	return keys
+}
+
+// normalizeKey 讓同一 session 內的大小寫與多餘空白變體命中同一個冷卻鍵。
+func normalizeKey(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(s), " "))
 }

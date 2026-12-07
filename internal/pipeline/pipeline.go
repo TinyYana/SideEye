@@ -340,7 +340,7 @@ func (p *Pipeline) stage2(ctx context.Context, s *session, reason string) (Resul
 	}
 	s.watchlist = removeResolved(s.watchlist, sig.ResolvedWatchlistIDs)
 	src := newEvidenceSource(ctx, s.steps, s.cwd, p.cfg.Diff)
-	if err := p.cfg.Gate.Check(sig, src); err != nil {
+	if err := p.cfg.Gate.Check(s.id, sig, src); err != nil {
 		res.Dropped = dropReason(err)
 		return res, nil
 	}
@@ -357,11 +357,11 @@ func (p *Pipeline) stage2(ctx context.Context, s *session, reason string) (Resul
 		res.Dropped = "critic"
 	case observer.CriticDowngrade:
 		s.machine.Set(pet.SideEye, now)
-		p.cfg.Gate.Mark(sig)
+		p.cfg.Gate.Mark(s.id, sig)
 		res.Downgraded = true
 	case observer.CriticPass:
 		shown := s.machine.Set(sig.Mood, now)
-		p.cfg.Gate.Mark(sig)
+		p.cfg.Gate.Mark(s.id, sig)
 		if shown && sig.Mood.Level() >= pet.Curious.Level() {
 			res.Signal = sig
 		}

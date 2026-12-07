@@ -168,3 +168,44 @@ func TestOpenAIRejectsMissingConfig(t *testing.T) {
 		}
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestSafeEndpointRedactsCredentials(t *testing.T) {
+	got := safeEndpoint("https://user:secret@example.com/v1/chat/completions?token=secret-token#frag")
+	for _, bad := range []string{"user", "secret", "secret-token", "#frag"} {
+		if strings.Contains(got, bad) {
+			t.Fatalf("safeEndpoint leaked %q: %q", bad, got)
+		}
+	}
+	if !strings.Contains(got, "example.com/v1/chat/completions?redacted") {
+		t.Fatalf("safeEndpoint = %q", got)
+	}
+}
+
+func TestOpenAICallErrorRedactsEndpoint(t *testing.T) {
+	client, err := NewOpenAI(OpenAIConfig{
+		BaseURL: "https://user:secret@example.com/v1/chat/completions?token=secret-token",
+		Model:   "m", APIKey: "k",
+		HTTPClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return nil, errors.New("dial " + r.URL.String() + ": boom")
+		})},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Complete(testContext(t), Request{User: "u"})
+	if err == nil {
+		t.Fatal("transport error swallowed")
+	}
+	for _, bad := range []string{"user:secret", "secret-token"} {
+		if strings.Contains(err.Error(), bad) {
+			t.Fatalf("call error leaked %q: %v", bad, err)
+		}
+	}
+	if !strings.Contains(err.Error(), "模型呼叫失敗") {
+		t.Fatalf("call error = %v", err)
+	}
+}

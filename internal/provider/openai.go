@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -100,14 +102,14 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
 	if err != nil {
-		return Response{}, err
+		return Response{}, fmt.Errorf("建立模型請求失敗（%s）", safeEndpoint(c.endpoint))
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+c.key)
 	resp, err := c.http.Do(httpReq)
 	if err != nil {
-		return Response{}, fmt.Errorf("模型呼叫失敗：%w", err)
+		return Response{}, fmt.Errorf("模型呼叫失敗（%s）：%s", safeEndpoint(c.endpoint), safeCause(err))
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, c.maxResponse+1))
@@ -140,4 +142,36 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 		Model:        out.Model,
 		FinishReason: out.Choices[0].FinishReason,
 	}, nil
+}
+
+var (
+	urlUserInfo = regexp.MustCompile(`(?i)(https?://)[^/@\s]+@`)
+	urlQuery    = regexp.MustCompile(`(?i)(https?://[^\s?#]+)\?[^\s#]+`)
+)
+
+// safeEndpoint 移除 URL 的 userinfo、query 與 fragment，避免錯誤訊息帶出憑證或 token。
+func safeEndpoint(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "模型端點"
+	}
+	u.User = nil
+	if u.RawQuery != "" {
+		u.RawQuery = "redacted"
+	}
+	u.Fragment = ""
+	return u.String()
+}
+
+// redactEndpointText 清掉任意錯誤字串中的 URL userinfo 與 query token。
+func redactEndpointText(s string) string {
+	s = urlUserInfo.ReplaceAllString(s, "$1")
+	return urlQuery.ReplaceAllString(s, "$1?redacted")
+}
+
+func safeCause(err error) string {
+	if err == nil {
+		return ""
+	}
+	return redactEndpointText(err.Error())
 }
