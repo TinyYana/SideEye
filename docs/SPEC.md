@@ -1,0 +1,265 @@
+# SideEye 規格書 v0.2.1
+
+狀態：草案，待維護者核准。本文把 v0.2 定案內容與 4 項工程補丁整合成單一來源。
+標記「待實測」的內容來自推測或尚未向上游核對，尚未實測；依賴的實測結果見 `MYGO_SPIKE_NOTES.md`。
+
+## 1. 定位與邊界
+
+SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognitive Observer）。對標 Claude Code 官方外掛 `cc-plugin-you-should-know`，並加上原生桌寵（Neuro-sama 式微表情與吐槽節奏）作為周邊視覺通道。同一份程式另規劃公開 Web Demo 體驗殼，架構見 `ARCHITECTURE.md`。
+
+目前進度：`sideeye version` 與 `emit` 零阻斷骨架、`internal/protocol`、`internal/jsonx`、`internal/observer`、`internal/pet` 的契約型別與測試、依賴探針 `internal/spike/uiprobe` 與 macOS 視窗 Spike `internal/spike/windowprobe`（實測結果見 `MYGO_SPIKE_NOTES.md` 7.5）已實作。本文其餘內容（旁聽、模型審查、驗證閘門、桌寵 GUI、`setup`、`eval`、Web Demo）都是規劃，尚未實作，依第 8 節里程碑推進。
+
+### 1.1 雙訊號
+
+| tag | 作用 |
+|---|---|
+| `you_should_know` | 補齊使用者缺的底層概念與心智模型 |
+| `heads_up` | 揭露主 Agent 未明說的隱性決策、代價或跳過的驗證 |
+
+每則訊號帶決策歸屬 `attribution`：`user`、`main_agent`、`shared`。歸屬決定 Detail Card 怎麼措辭（誰該回頭看這件事），也決定 Harness 反哺時要改誰的規則。
+
+### 1.2 Non-Goals
+
+- 不做權限審批與同步阻斷。SideEye 永遠唯讀、no tools，任何 hook 路徑都不得延遲或改變宿主 agent 的行為。
+- 不污染主對話上下文。SideEye 不向主 Agent 注入任何文字。
+- 桌面版不引入 Electron、常駐 WebView 或內建 AI 切圖依賴。
+- 不改寫使用者或主 Agent 的檔案。寫入範圍只有 `~/.sideeye/`、使用者明確指定的匯出目錄，以及唯一的例外：使用者主動執行 `sideeye setup` 時，非破壞式地寫入各 adapter 的設定檔（見 5.2、5.3）。其他任何命令與常駐模式都不寫 adapter 設定。
+
+### 1.3 資源預算
+
+| 項目 | 目標 | 狀態 |
+|---|---|---|
+| 待機記憶體 | 小於 50 MB，口徑為 Activity Monitor 的 `phys_footprint`（`ps` 的 RSS 含 Metal、AppKit 的共享映射頁，只供參考） | macOS 已實測：待機 31 至 32 MB（peak 36 至 39 MB）、呼吸動畫 39 MB、開卡 34 至 39 MB，達標；Windows 11 待實測 |
+| 待機畫面更新 | 事件驅動，或 15 至 20 FPS | macOS 待機已實測為事件驅動（CPU 0.0%、FPS 0）；呼吸動畫實測 60 FPS、平均 CPU 8.6%，M2 須把 `AnimationFrame()` 節流到 15 至 20 FPS；Windows 11 待實測 |
+| 動畫與互動 | 60 FPS，結束後降回待機 | macOS 呼吸動畫已實測 60 FPS；拖曳 FPS 與結束後降回待機待實測 |
+| `sideeye emit` 單次耗時 | 數毫秒，無 GUI 初始化 | 待實測 |
+
+## 2. 單一純 Go 執行檔與超薄 Adapters
+
+### 2.1 子命令
+
+| 命令 | 作用 |
+|---|---|
+| `sideeye` | GUI 常駐模式：本機事件伺服器、審查管線、桌寵 |
+| `sideeye emit --source <name> --event <type>` | 無 GUI，數毫秒內結束。事件由旗標識別，不等待 `stdin` EOF；M1 起再有上限地讀 `stdin` 轉發給本機常駐實例 |
+| `sideeye eval` | 離線黃金集回測 |
+| `sideeye setup` | 安裝掛載。使用者主動執行才寫 adapter 設定（1.2 的唯一寫入例外），冪等且非破壞式 |
+| `sideeye version` | 版本 |
+
+`emit` 的硬性契約：
+
+- 任何情況（常駐實例沒開、token 失效、逾時、旗標錯誤、輸入亂碼）都 exit 0。
+- 只有 `--source codex --event stop` 輸出 `{"continue":true}`；其他來源與事件 stdout 一律空白，避免宿主把 stdout 注入對話。
+- 不依賴 `stdin` 關閉。宿主送完 JSON 後不一定關閉寫端，等 EOF 會讓 hook 卡住。M1 加入 `stdin` 轉發時，必須有大小上限與讀取逾時，且逾時後照樣 exit 0。骨架已實作以上行為並有回歸測試（寫端保持開啟時仍立即退出）。
+
+### 2.2 UI 框架
+
+純 Go、無 cgo，原生 GPU 繪製：`github.com/egoist/mygo`（視窗、事件、動畫）加 `github.com/Cyenoch/mygoui`（元件）。實測版本與符號見 `MYGO_SPIKE_NOTES.md`。
+
+重要實測結論：mygo 與 mygoui 要求 `go 1.27.3`，`go.mod` 因此固定在 1.27.3。mygoui 只提供元件，視窗一律由 `mygo.NewWindow` 建立。
+
+### 2.3 【補丁 #3】雙視窗架構
+
+- 桌寵視窗：透明、無框、置頂的小窗，只含桌寵本體與短氣泡。
+- Detail Card 視窗：點擊才開啟的獨立 mygo 視窗，內容用 mygoui 元件，採用 `WindowOptions.Panel`（macOS 實測，見下）。需要分開兩件事：
+
+  - app 啟用：mygo v0.11.1 文件指出，在 macOS 上顯示或聚焦 Panel 不會啟用 app，使用者原本的 app 仍是啟用中的 app。
+  - 鍵盤焦點：同一段文件說明 Panel 會取得鍵盤（`showing or focusing it gives it the keyboard`），隱藏時才把鍵盤還給原本的 app。所以點開 Detail Card 後，使用者的打字會進到卡片，不會留在原本的終端機。
+
+  這對零阻斷是真實成本，設計上只有使用者主動點開卡片時才會發生。macOS 實測（`MYGO_SPIKE_NOTES.md` 7.5）結果：
+
+  - 預設 `Panel` 開卡期間前景維持原 app；關掉 `Panel` 對照會搶走前景，所以桌寵與卡片必須用 `Panel`。
+  - 桌寵視窗仍會短暫取得鍵盤：`ShowInactive()` 之後約 12 毫秒、Esc 與關閉鈕關卡之後都會出現 `pet.focus`。以前景 app 判斷鍵盤歸屬不可靠，現有 mygo 行為下必須有守衛（`-pet-guard`）把鍵盤還給原 app；Esc、關閉鈕、點外部、按住拖曳四條路徑都已驗證能還回。
+  - 代價：守衛的 `Hide()` 加 `ShowInactive()` 造成肉眼可見的閃爍，約 250 至 284 毫秒，加上約 0.36 秒的焦點交接空窗。目前接受，列為 M2 優化項，或改走上游 PR（讓視窗可設不取 key window）。
+  - Windows 11 的鍵盤目標與焦點歸還待實測。
+
+分離的理由，依實測程度排列：
+
+1. 兩者的焦點與啟用需求相反。桌寵永遠不取焦點，Detail Card 需要可捲動與可選取文字。已由 mygo 文件確認（`Panel` 行為）。
+2. 桌寵視窗保持小尺寸，輸入區域只需覆蓋角色與氣泡，Detail Card 的大面積內容不會參與穿透計算。
+3. 最初的設計假設是「單視窗動態改 `SetInputRegion` 在 Windows 11 與 macOS 會有 DWM 殘影與焦點問題」。此假設與 mygo 文件相左：macOS 實測未見殘影（背景完全透明、圓外點擊穿透、呼吸模式同樣成立，見 `MYGO_SPIKE_NOTES.md` 7.5），Windows 11 的 DWM 殘影仍待實測。`SetInputRegion` 文件明確以桌寵為使用情境，並說明 macOS 與 Windows 不裁切輸入形狀，而是在指標進出區域時整窗切換接收或穿透滑鼠（Windows 以 15.6 ms 時脈輪詢）。因此雙視窗的主因改為上面第 1、2 點，Windows 11 的 DWM 殘影是否存在待補測確認。
+
+透明、無框、置頂視窗加 `SetInputRegion` 的最小 Spike 已在 macOS 完成（`internal/spike/windowprobe`）：背景完全透明、區域外點擊穿透到後方視窗、無殘影、待機 CPU 0.0%。Windows 11 的同一組項目與 15.6 ms 輪詢造成的閒置 CPU 待補測，結果要列進 1.3 的預算表。`internal/spike/uiprobe` 與 `windowprobe` 保留到 M2 正式落地後統一清理。
+
+## 3. 雙階段審查管線
+
+模型：DeepSeek V4.1 Flash，經 OpenAI-compatible 抽象呼叫。模型與推理參數的說法尚未向官方文件逐項核對，Provider 層實作前要先核對（見 3.2）。
+
+### 3.1 階段
+
+| 階段 | 觸發 | 推理強度 | 輸出 |
+|---|---|---|---|
+| Stage 1 | `prompt_submit`，非同步 | 低 | 最多 3 項內部 Watchlist。預設不彈氣泡，高風險時桌寵切 `side_eye` 微表情 |
+| Stage 2 | 累積 N 步（預設 6）或 `turn_stop` | 高 | 依 5.2 的串流規則增量讀 Transcript，核對 Watchlist，掃描隱性決策與盲點，輸出下列 JSON |
+
+Stage 2 輸出欄位：`status`、`tag`、`attribution`、`severity`、`mood`、`topic_key`、`hook_line`、`title`、`explain_md`、`verify_action`、`evidence[]`、`resolved_watchlist_ids[]`。型別與驗證見 `internal/observer/schema.go`：
+
+- `status` 為 `silent` 時其餘欄位忽略。
+- `signal` 必須有至少一筆 `evidence`（含逐字 `quote`），`heads_up` 另需 `verify_action`，`hook_line` 上限 40 字。
+- `mood` 與桌寵 4 級 mood（`calm`、`side_eye`、`curious`、`alert`）同一組列舉，由 `internal/pet` 擁有。
+
+### 3.2 【補丁 #2】Append-Only 不可變前綴
+
+目標是靠不可變前綴盡力最大化 KV Context Cache 命中率（best-effort）。命中與否由供應商決定，不能當成保證，成本與延遲預算不得依賴它。
+
+- 稽核日誌每一步渲染成文字後寫入 SQLite（`steps.rendered`）並永久鎖死，之後只讀取，不重新格式化。改渲染邏輯只影響新步驟。
+- 呼叫順序固定：系統提示、稽核日誌 STEP 1 至 k（只往後 append）、變動段。Watchlist 與本次指令一律放最尾端。
+- Stage 1 與 Stage 2 的系統提示不同，各自維護前綴，不共用快取。
+- Provider 層獨立處理推理強度映射，上層只表達 `effort: low | high`（Stage 1 為 `low`，Stage 2 為 `high`）：
+  - 上層只用概念檔位（`low`、`high`，另可擴充 `max`），不寫死任何供應商的數值。
+  - 實際欄位與可用值依各供應商 API 映射：DeepSeek 官方文件公布的是 `reasoning_effort` 的字串值與別名映射，不含數值刻度。
+  - 支援數值刻度（例如 1 至 100）的第三方 provider，數值由該 provider 自己的說明與映射表決定，不沿用官方字串。
+  - 以上映射尚未對最新官方與供應商文件逐項核對，Provider 實作前先核對。
+
+## 4. 四層高準確度防線（精準優先於召回）
+
+1. **稽核日誌重寫**：把 Transcript 改寫成第三方視角，例如 `[STEP k] Developer requested ...`、`[STEP k] MainAgent ran ...`。模型看到的是「別人做了什麼」，看不到自己說過的話。
+2. **Go 確定性驗證閘門**（不經模型）：
+   - 原文存在性：每筆 `evidence.quote` 必須逐字出現在 Transcript 或 `git diff`，否則整筆丟棄。
+   - 過期檢查（Stale Check）：引用的狀態已被後續步驟改變就丟棄。
+   - 抑噪：同 `topic_key` 重複發言、使用者已按過 `knew_this` 的主題，直接吞掉。
+3. **Adversarial Critic**：另一次模型呼叫，對候選訊號做 3 題是非審核，任一題不通過就吞掉氣泡或降級為微表情。3 題草案（待維護者確認）：引文是否真的支持這個結論；使用者是否尚未明確知情或決定過；不處理的後果是否值得打斷一次。
+4. **`sideeye eval` 黃金集回測**，硬門檻：
+
+| 指標 | 門檻 |
+|---|---|
+| Precision | 至少 85% |
+| 無據幻覺漏出率 | 0% |
+| 無問題長任務靜默率 | 至少 90% |
+| 追蹤關鍵 `heads_up` 召回率 | 只追蹤並公布，不設門檻 |
+
+日常按下「這是誤報」的樣本自動去識別化後匯出成回歸樣本。
+
+## 5. 統一本地事件協定與 Adapters
+
+### 5.1 協定
+
+- 常駐實例綁定 `127.0.0.1` 隨機埠（或平台 UDS 與 Named Pipe），產生隨機 Bearer Token。
+- 連線資訊寫入權限 `0600` 的 `~/.sideeye/runtime.json`；讀取端在 Unix 上權限更寬就拒絕。
+- 端點 `POST /v1/events`，本文為 `internal/protocol.Event`：`source`、`session_id`、`type`、`cwd`、`ts`，加上依事件類型的 `prompt`、`tool`、`summary`、`transcript_path`。未知欄位一律拒絕。
+- `type` 列舉：`session_start`、`prompt_submit`、`tool_step`、`turn_stop`、`session_end`。
+
+### 5.2 Adapter 1：Codex CLI
+
+**設定檔位置**：優先解析 `CODEX_HOME`，未設定才退回 `~/.codex`，檔案為其下的 `hooks.json`。程式碼與文件都不寫死 `~/.codex/hooks.json`。
+
+**Hook 命令**：每個事件一條，事件由旗標識別（見 2.1）：
+
+| Codex 事件 | 命令 | 對應 `type` |
+|---|---|---|
+| `SessionStart` | `: sideeye-hook-form=1; sideeye emit --source codex --event session_start` | `session_start` |
+| `UserPromptSubmit` | `: sideeye-hook-form=1; sideeye emit --source codex --event prompt_submit` | `prompt_submit` |
+| `PostToolUse` | `: sideeye-hook-form=1; sideeye emit --source codex --event tool_step` | `tool_step` |
+| `Stop` | `: sideeye-hook-form=1; sideeye emit --source codex --event stop` | `turn_stop` |
+
+`Stop` 必須回 `{"continue":true}` 且 exit 0，其他事件 stdout 空白。命令開頭的 `: sideeye-hook-form=1;` 是 SideEye 專屬的穩定識別標記（沿用 Orca 在同一檔案內採用的 `: <name>-hook-form=N;` 慣例，shell 空操作，不影響執行）。標記是 POSIX shell 語法；Windows 上 Codex 以什麼 shell 執行 hook 尚未驗證，驗證前 Windows 的標記形式標為待實測。
+
+實測觀察到的結構（2026-12-07）：`{"hooks": {"<EventName>": [{"hooks": [{"type": "command", "command": "...", "timeout": 10}]}]}}`，另有 `PreToolUse`、`PermissionRequest`、`SubagentStart`、`SubagentStop`、`Interrupt` 等事件。Codex 官方 schema 尚未核對。
+
+**【補丁 #1】非破壞式冪等合併**：hooks.json 可能已有 Orca 的 hooks（實測環境即是如此），命令開頭為 `: orca-agent-hook-form=1;`（Orca 各版標記，例如 `form=1` 與 `form=2`，都不得硬編碼或改寫）。`sideeye setup` 規則：
+
+1. 只對上表四個事件，在該事件陣列尾端 append 一個群組，不移動、不改寫、不刪除既有項目。
+2. **精確認領**：只有 `command` 字串以 `: sideeye-hook-form=1;` 開頭（前綴完全比對，不用子字串）才算 SideEye 的項目。`other-sideeye emit --source codex`、手寫的 `sideeye emit ...`、各版 Orca 命令一律視為第三方，不認領。已存在對應事件的 SideEye 項目就不動（冪等）。
+3. 寫入前備份成 `hooks.json.sideeye.bak`，寫入用暫存檔加原子 rename；既有檔案解析失敗就中止並說明，絕不覆寫。
+4. `sideeye setup --remove` 只刪除上述精確認領的項目；群組內還有其他項目時只拿掉自己的項目，群組變空才移除群組。
+5. `sideeye setup` 結束時印出明確引導：請在 Codex 內執行 `/hooks` 檢視並授權信任新增的 hook，未授權前 hook 不會生效（此行為尚未實測 Codex 的信任流程）。
+
+**測試要求**（`setup` 實作時一併交付，只用 fixture 檔，不碰真實 `$CODEX_HOME`）：
+
+- 對含各版 Orca hooks（`form=1`、`form=2`）與第三方 `other-sideeye emit --source codex` 的 fixture 連續執行兩次安裝，第二次輸出位元組與第一次完全相同。
+- 安裝後再 `--remove`，結果與原 fixture 在 JSON 語意上完全相同：Orca 各版與第三方 hooks 一個不少、順序不變。
+- fixture 解析失敗時中止，且檔案與備份都不被改動。
+- `CODEX_HOME` 設定與未設定兩種情況的路徑解析。
+
+**Transcript 串流**（Stage 2 的資料來源，Codex 的 JSONL 單檔可超過 30 MB）：
+
+- 絕不整檔讀入。以 `(session_id, file)` 為鍵，在 SQLite 記錄「最後一個完整列結尾」的 byte offset；每次從該 offset 讀到 EOF。
+- 只處理以換行結尾的完整列。檔案尾端未寫完的列保留不處理，offset 停在它之前，下次補讀。
+- 單列有大小上限；超過上限的列略過並記錄，但 offset 仍前進，避免卡死。不得使用預設 64 KB 上限的掃描器。
+- offset 與由這批列產生的稽核步驟在同一個資料庫交易內提交，中途失敗不會重複或遺漏步驟。
+- 記錄檔案身分，不只看大小。每個 `(session_id, file)` 同時存：檔案身分（Unix 為 dev 與 inode，Windows 為 volume 序號與 file index）、檔頭錨點（檔案開頭 `min(offset, 4096)` bytes 的雜湊）、尾端錨點（結束於 offset 的最後 `min(offset, 4096)` bytes 的雜湊），兩者連同當時的位元組長度 `n` 一起存。每次讀取前，用存下來的 `n`（固定取自舊 checkpoint，不取新檔長度）去雜湊新檔對應範圍，再比對。短檔純 append 時舊範圍內容不變，不會誤判；任一項不符就視為檔案被換掉，從 0 重新同步，並以內容指紋避免重複產生已鎖定的步驟。
+- 需要處理「原子換檔」：OMP 等宿主會寫暫存檔再 rename 覆蓋同一路徑，新檔長度可能大於或等於舊 offset，只看大小會漏掉。身分變更或前綴雜湊不一致就是換檔訊號。
+- 測試要求：(a) 同路徑重寫後長度不變或變長且前段內容不同，必須偵測並重新同步；(b) 純 append 不得觸發重新同步，包含總長度不足 4096 bytes 的短檔；(c) 截斷到小於 offset 觸發重新同步；(d) 重新同步後已鎖定的稽核步驟不重複。
+- `session_meta.payload.source`（上游 `SessionSource`）型別不固定，必須以 `json.RawMessage` 解析：可能是字串，也可能是物件。先看第一個非空白位元組分流，物件取唯一的鍵作為 variant。依 variant 分類，不依字串或物件的外形：
+  - 互動前景來源：字串 `cli`、`vscode`，以及物件 `custom`（例如 `{"custom":"atlas"}`、`{"custom":"chatgpt"}`，Codex v0.174 視為互動來源）。
+  - 無人背景來源：物件 `subagent` 與 `internal`。
+  - 未知 variant：視為互動並記錄一筆警告，寧可多追蹤也不要把前景對話誤丟（見 5.4）。
+  - 上游 variant 清單尚未核對，實作前對照上游原始碼。
+- 上游 adapter 的原始輸入（Codex hook payload、OMP JSONL 列）帶有 SideEye 用不到的欄位，必須寬鬆解碼，先正規化成 `protocol.Event` 與稽核步驟，再交給 `internal/jsonx` 嚴格驗證。嚴格拒絕未知欄位只適用於 SideEye 自有 schema。
+- fixture 必須取自上游 Codex v0.174 實際輸出的形狀：字串 `cli`、`vscode`，物件 `custom`、`subagent`、`internal` 各一份，另含超長列與尾端半列的樣本，不得手寫臆測。取得上游樣本前，這條測試標為待補。
+
+### 5.3 Adapter 2：OhMyPi（`omp`）
+
+- 擴充檔 `~/.omp/agent/extensions/sideeye-omp.ts`（該目錄可能已有 Orca 的 extension，檔名不衝突）；寫入同樣只在使用者執行 `sideeye setup` 時發生，且只新增或更新自己的檔案。
+- fire-and-forget `fetch`，逾時至多 150 ms，任何失敗靜默吞掉。從 `runtime.json` 讀位址與 token。
+- OMP 的 JSONL 在正規化成稽核日誌之前，先濾掉 `type="custom"` 的列（狀態雜訊）。`[STEP k]` 的編號與 Stage 2 的步數計數都在過濾之後計算，雜訊不得推進步數。同樣用第 5.2 的 offset 規則增量讀取。`type="custom"` 的語意尚未核對 OMP 原始碼。
+
+### 5.4 【補丁 #4】過濾無人背景 Worker 與多 Session 路由
+
+- 預設排除 subagent 與無人背景任務。判定在 `internal/protocol.BackgroundFilter` 與 Codex 的 `session_meta.payload.source`（5.2）：
+  1. `SIDEEYE_IGNORE=1` 一律排除，`SIDEEYE_IGNORE=0` 一律納入。優先於其他所有規則。
+  2. 使用者在 `config.toml` 的 `[filter] ignore_env` 設定的環境變數名單（**預設為空**）：名單中任一變數有值就排除。互動來源（`cli`、`vscode`、`custom`）不會繞過這一條。
+  3. Codex 的 `source` variant 為 `subagent` 或 `internal` 時排除。
+  4. 其餘納入（含 `cli`、`vscode`、`custom` 與未知 variant，見 5.2）。
+- **`ORCA_PANE_KEY` 不得作為忽略依據。** 經實測（2026-12-07）：Orca 可見的前景互動 TTY 帶有 `ORCA_PANE_KEY`，結構化背景 worker 反而沒有，與最初假設相反。若拿它過濾，會排除使用者正在看的前景對話，同時漏掉背景 worker。回歸測試涵蓋這個情況。
+- 可靠的 Orca 派工標記尚未確認。候選是只出現在派工環境的變數（例如 `ORCA_AGENT_SESSION_SPAWN_TOKEN`），M1 要在前景面板、派工 worker、一般終端機三種情境各量一次實際環境變數，確認後才加進預設名單。實測前，Orca 背景 worker 要靠使用者設定 `SIDEEYE_IGNORE=1` 或自訂名單排除。
+- Core 以 `session_id` 獨立追蹤狀態。桌寵預設盯最新活躍的前景主對話，使用者可切換。
+
+### 5.5 後續預留
+
+Claude Code、Antigravity、Custom Bot API 都走同一個 `POST /v1/events`，新增 adapter 不改 Core。長期收斂為 Orca 插件時，Core 與桌寵之間的界線是 `internal/protocol`：事件進、訊號出，Core 不依賴任何 GUI 型別。
+
+## 6. 三出口知識閉環
+
+資料放 `~/.sideeye/sideeye.db`（SQLite，預設 `modernc.org/sqlite`，純 Go），設定放 `~/.sideeye/config.toml`。
+
+1. **專案級決策帳本（Shadow ADR）**：依 `cwd` 彙整同專案的 `heads_up` 與其處置。
+2. **個人知識庫匯出**：標準 Markdown，含 YAML frontmatter（`tag`、`topic_key`、`cwd`、`date`、`attribution`），可直接寫入 Obsidian 的 `Knowledge/`。
+3. **Harness 規則反哺**：同 repo 跨 session 同一 `topic_key` 連續觸發至少 2 次，草擬一則 `AGENTS.md` 防呆條目，只產生草稿檔，不直接改 repo。
+
+回饋列：
+
+| 按鈕 | 內部值 | 效果 |
+|---|---|---|
+| 歸檔 | `archive` | 寫入帳本與知識庫 |
+| 我原本就知道 | `knew_this` | 該 `topic_key` 之後抑噪 |
+| 這是誤報 | `false_positive` | 匯出去識別化回歸樣本 |
+| 忽略 | `dismiss` | 該 session 的 Stage 2 間隔依 6、10、16 步動態退避 |
+
+## 7. 目錄與模組邊界
+
+```
+cmd/sideeye/            子命令路由
+internal/protocol/      事件與 runtime.json 型別、背景過濾
+internal/jsonx/          自有 schema 的嚴格 JSON 解碼：大小上限、拒絕未知欄位與尾隨內容
+internal/observer/      Stage 1/2 輸出契約（之後加 prompt、閘門、Critic）
+internal/pet/           角色包契約與 mood 狀態機（之後加繪製）
+internal/spike/uiprobe/ 依賴探針，M2 落地後清理
+internal/spike/windowprobe/ 透明穿透與 Panel 焦點 Spike，M2 落地後清理
+assets/characters/      角色包
+```
+
+依賴方向：`observer` 引用 `pet`（mood 列舉）；`protocol`、`observer`、`pet` 都只引用 `jsonx`；`jsonx` 不引用其他內部套件。
+
+## 8. 里程碑
+
+日期為提案，需由維護者確認。
+
+| 里程碑 | 內容 | 完成條件 |
+|---|---|---|
+| M1 | 事件伺服器與 `runtime.json`、`emit` 轉發、Codex adapter 與 `setup` 合併、Stage 1/2 與閘門第 1、2 層、vector 皮膚桌寵與氣泡；透明穿透 Spike（macOS 已完成，Windows 11 待補測） | Codex 對話能在桌寵上看到一則有據的氣泡；Windows 11 的 Spike 結論寫回 `MYGO_SPIKE_NOTES.md` |
+| M1.5 | Detail Card 雙視窗、回饋列、SQLite 帳本、Critic 層、OMP adapter；焦點歸還 Spike（2.3，macOS 已完成，Windows 11 待補測） | 4 個回饋按鈕都落到資料庫；Detail Card 的鍵盤焦點歸還行為在 Windows 11 實測並寫回 `MYGO_SPIKE_NOTES.md` |
+| M2 | `sideeye eval` 與黃金集、三出口匯出、Harness 反哺草稿；公開 Web Demo 體驗殼（見 `ARCHITECTURE.md`） | 第 4 層硬門檻有數字；公開 Demo 網址可用 |
+| M3 | PNG 差分皮膚、Claude Code 與 Antigravity adapter、Orca 插件邊界整理 | 依 `DESIGN_SYSTEM.md` 的 6 張差分載入通過 |
+
+## 9. 未決事項
+
+- 5.4 的 Orca 派工標記與預設名單。
+- Critic 3 題的最終措辭。
+- Windows 11 的待機記憶體、CPU 與 FPS 實測值；呼吸動畫節流到 15 至 20 FPS 的實作。
+- Panel 守衛閃爍與焦點交接空窗的優化，或上游 PR。
+- Provider 參數對照（推理強度、快取）向官方文件核對。
+- `emit` 的 `stdin` 轉發（上限、逾時）與各宿主對 hook stdout 的處理，M1 實測。
+- Windows 上 Codex 執行 hook 的 shell 與 `: sideeye-hook-form=1;` 標記的對應形式。
+- Codex v0.174 上游 JSONL fixture 取得。
+- `modernc.org/sqlite` 與 mygo 內建 `plugins/sqlite`（Zig 原生模組，預建二進位）二選一，見 `MYGO_SPIKE_NOTES.md`。

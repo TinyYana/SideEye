@@ -1,0 +1,163 @@
+# SideEye 架構
+
+本文描述模組職責、精度防線、交付形態與實測指標的記錄結構。目前已實作的只有 CLI 的 `version` 與 `emit` 骨架、各套件的契約型別與測試，、依賴探針與 macOS 視窗 Spike（實測結果見 4.2）；旁聽、模型審查、驗證閘門、桌寵 GUI 與 Web Demo 都是規劃，各模組的實作狀態見 1.1 的表格。規格細節與里程碑以 `SPEC.md` 為準，視覺規範見 `DESIGN_SYSTEM.md`，依賴實測見 `MYGO_SPIKE_NOTES.md`。規格與程式不一致時先改規格並說明。
+
+## 1. 模組職責與邊界總覽
+
+SideEye 採用單一純 Go 核心（`CGO_ENABLED=0`，`go 1.27.3`）搭配超薄宿主 Adapter，將所有未知外部輸入限定在各套件邊界只驗證一次，避免欄位漂移與靜默失敗。
+
+### 1.1 Go Core 與交付模組表
+
+| 模組路徑 | 核心職責 | 設計邊界與技術價值 | 目前實作狀態 |
+|---|---|---|---|
+| `cmd/sideeye/` | 單一原生執行檔入口，路由預設桌寵 GUI 與 `emit`、`eval`、`setup`、`version` 子命令 | `emit` 不初始化 GUI、不等 stdin EOF、任何異常皆 exit 0；只有 Codex `Stop` 輸出 `{"continue":true}`，避免 stdout 污染宿主對話 | `version` 與 `emit` 零阻斷骨架已實作並具回歸測試；GUI、`setup` 待 M1，`eval` 待 M2 |
+| `internal/protocol/` | 定義本機事件協定 `POST /v1/events`、`~/.sideeye/runtime.json` 權限與位址驗證、無人背景 worker 過濾器 | 連線僅限 loopback 或本機 socket，Unix 端權限寬於 `0600` 直接拒讀；明確排除以 `ORCA_PANE_KEY` 過濾背景任務（實測前景 TTY 才有它） | 契約型別、驗證與背景過濾器已實作並有測試；本機伺服器與轉發待 M1 |
+| `internal/jsonx/` | SideEye 自有 schema 的嚴格 JSON 解碼器 | 強制位元組上限、拒絕未知欄位與尾隨雜訊；上游 adapter 原始輸入先寬鬆解碼再正規化，嚴格模式只套用於內部 schema | 已實作並有單元測試 |
+| `internal/observer/` | 雙階段審查輸出契約（`Stage1`、`Stage2`、`Evidence`）、四層精度防線與 Critic 審核 | 現行契約檢查 `signal` 證據筆數（>= 1）、`kind`（`transcript` 或 `git_diff`）、非空 `ref` 與 `quote`、`heads_up` 必備 `verify_action`、`hook_line` 上限 40 字 | Stage 1/2 schema 與欄位契約已實作；Prompt、Provider 與 Layer 2 逐字核對／過期／抑噪閘門尚未實作（待 M1），Critic 待 M1.5 |
+| `internal/pet/` | 角色包契約（`character.json`）、6 張 `512×512` PNG 驗證與 4 級 `Mood` 狀態機 | 狀態機由外部傳入時間，`NextChange()` 回報 `side_eye` 與 `curious` 的下次自動降級時間（`calm` 與 `alert` 不排程自動降級；依設計規範，`calm` 待機仍保留呼吸與隨機眨眼，無動畫、視窗遮蔽或 `sleep` 才停止排程更新）；支援免圖檔 `vector_eyes` 保底皮膚 | 契約驗證與狀態機已實作並有測試；向量繪製待 M1，進階互動與 Detail Card 待 M1.5 |
+| `assets/characters/` | 角色包定義與視覺資源（預設 `default/character.json` 為向量保底皮膚） | 離線完成產圖與去背，執行檔不內建任何 AI 切圖模型；PNG 載入失敗自動退回向量皮膚 | 預設向量角色包已納入測試；PNG 6 張差分規劃於 M3 |
+| `internal/spike/uiprobe/` | 第三方依賴探針（`mygo`、`mygoui`、`modernc.org/sqlite`） | 確保交叉編譯涵蓋原生視窗與 SQLite 符號，不讓 `cmd/sideeye` 骨架造成「編譯通過但相依不可用」的假象 | 已完成三平台編譯驗證；與 `internal/spike/windowprobe` 一併保留到 M2 落地後清理 |
+| `internal/spike/windowprobe/` | 透明穿透與 `Panel` 焦點 Spike（GUI，只在有桌面的環境執行） | 與 `uiprobe` 分開，不動核心套件；以守衛程式驗證鍵盤歸還，並量測 `phys_footprint`、CPU 與 FPS | macOS 實測完成（見 4.2 與 `MYGO_SPIKE_NOTES.md` 7.5），Windows 11 待補測；M2 落地後清理 |
+| `cmd/sideeye-web/` 與 `web/` | 公開 Web Demo 體驗殼（獨立 HTTP 伺服器、零工具沙盒 Agent 與單頁前端） | 單向引用 `internal/observer` 審查管線，嚴禁 `cmd/sideeye` 反向 import，確保原生核心零 Web 負擔 | 規劃於 M2 實作與部署 |
+
+### 1.2 內部依賴方向、寫入邊界與安裝規則
+
+- **內部套件依賴**：`observer` 單向引用 `pet`（共用 4 級 `Mood` 列舉）；`protocol`、`observer`、`pet` 只另外引用 `jsonx`；`jsonx` 不依賴任何內部套件。核心管線完全不依賴 GUI 型別，保留長期收斂為 Orca 插件的清晰介面。
+- **寫入範圍與持久化**：SideEye 嚴守唯讀原則，不改寫使用者程式碼或專案內既有檔案；寫入範圍僅限三處：(1) `~/.sideeye/`（包含 `config.toml`、`runtime.json` 與 `sideeye.db`，其中 SQLite 採純 Go `modernc.org/sqlite` 儲存稽核步驟與專案級決策帳本，M1.5 實作帳本時再與 mygo 內建 `plugins/sqlite` 比較體積與記憶體）；(2) 使用者明確指定的匯出目錄（個人知識庫 Markdown 匯出，以及 Harness 規則反哺所產出的 `AGENTS.md` 防呆條目草稿檔，只產草稿不直接改 repo）；(3) 唯一的外部設定例外：`sideeye setup` 主動執行時寫入宿主 adapter 設定檔。模型金鑰僅存環境變數或 `~/.sideeye/`，`.env*` 一律不入版。
+- **非破壞式安裝**：只有使用者主動執行 `sideeye setup` 才會寫入 adapter 設定檔（Codex `hooks.json` 與 `~/.omp/agent/extensions/sideeye-omp.ts`），其餘任何命令與常駐模式皆不改動宿主設定。對 Codex 的 `hooks.json`（優先解析 `CODEX_HOME`）只於指定四個事件的陣列尾端 append，以專屬前綴 `: sideeye-hook-form=1;` 完全比對精確認領；若對應事件已存在 SideEye 認領項目則保持原樣（冪等），寫入前先備份並原子覆寫，不覆蓋或清空既有 Orca 或第三方 hooks。該標記採 POSIX shell 空操作語法，Windows 上 Codex 執行 hook 的 shell 與對應標記形式仍標為待實測。
+
+---
+
+## 2. 四層高準確度防線
+
+SideEye 以「精準優先於召回」為最高原則，透過四層遞進關卡壓低誤報與幻覺漏出率，確保進入桌寵氣泡的每一則提醒都有據可查。
+
+```mermaid
+flowchart TD
+    In["宿主事件與增量 Transcript (Codex / OMP)"] --> F0["來源與背景過濾 (Codex source / BackgroundFilter / OMP 濾除 type=custom)"]
+    F0 --> L1["Layer 1 第三方稽核日誌重寫與 Append-Only 前綴鎖定"]
+    L1 --> S1["Stage 1 (DeepSeek V4.1 Flash / effort=low) 產出最多 3 項內部 Watchlist"]
+    S1 -->|"high_risk=true 僅觸發微表情"| M1["桌寵 Lv.1 side_eye (不出氣泡)"]
+    L1 --> S2["Stage 2 (DeepSeek V4.1 Flash / effort=high) 累積 N 步或 turn_stop 增量審查"]
+    S1 -.->|"Watchlist 置於變動尾段"| S2
+    S2 --> P2["ParseStage2 嚴格 JSON 解碼與欄位驗證"]
+    P2 -->|"JSON 不合法或欄位缺漏"| DropInvalid["直接丟棄"]
+    P2 -->|"status=silent"| Drop0["不新增提醒 (保留既有 mood)"]
+    P2 -->|"status=signal"| L2["Layer 2 Go 確定性驗證閘門 (不經模型)"]
+    L2 -->|"原文不符 / 狀態過期 / 重複抑噪"| Drop1["直接丟棄"]
+    L2 -->|"通過逐字與時效核對"| L3["Layer 3 Adversarial Critic (3 題是非審核)"]
+    L3 -->|"任一題未通過"| Drop2["吞掉氣泡或降級為 Lv.1 side_eye"]
+    L3 -->|"三題全過"| Out["送出 Lv.2 curious 或 Lv.3 alert 氣泡"]
+    Out -->|"使用者點擊氣泡"| Card["開啟 Detail Card 獨立視窗"]
+    Card -.->|"使用者按「這是誤報」去識別化匯出"| L4["Layer 4 sideeye eval 黃金集離線回測"]
+    L4 -.->|"阻擋退化版本上線"| S2
+```
+
+### 2.1 Layer 1：第三方 Append-Only 稽核日誌重寫與雙階段審查
+
+- **前置過濾與第三方視角改寫**：所有事件與 Transcript 先經 Codex `session_meta.payload.source` 判定、`BackgroundFilter` 背景 worker 過濾與 OMP `type="custom"` 狀態雜訊清理，再累計 `[STEP k]` 步數並改寫為第三方稽核日誌（例如 `[STEP k] Developer requested ...`、`[STEP k] MainAgent ran ...`），讓審查模型以旁觀者立場檢視行為，避免混淆自己與主 Agent 的發言。
+- **增量串流與安全換檔偵測**：針對可達數十 MB 的 JSONL 紀錄，以 `(session_id, file)` 在 SQLite 記錄最後一個完整列的 byte offset、檔案身分（Unix `dev`/`inode` 或 Windows volume 序號與 file index）、檔頭錨點（開頭 `min(offset, 4096)` bytes 雜湊）與尾端錨點（結束於 offset 的最後 `min(offset, 4096)` bytes 雜湊），兩者連同當時位元組長度 `n` 一起保存。每次讀取前，依舊 checkpoint 存下的固定長度 `n`（不取新檔長度）重新雜湊新檔對應範圍比對，避免短檔純 append 誤判；只處理完整換行列，並於單一資料庫交易內同步提交步驟與 offset。若檔案身分、任一錨點不符或檔案遭截斷（包含 OMP 等宿主原子 rename 換檔覆寫同路徑），即從 0 重新同步，並以內容指紋去重，避免已鎖定的稽核步驟重複產生。
+- **不可變前綴（Append-Only Prefix）**：每一步稽核日誌渲染後即寫入 `steps.rendered` 並永久鎖定，後續呼叫依固定順序排列「系統提示 → 歷史 STEP 1 至 k → 變動尾段（Watchlist 與本次指令）」，盡力提升供應商 KV Context Cache 命中率（屬 best-effort 優化，不列入硬成本保證）。
+- **雙階段推理（DeepSeek V4.1 Flash，參數待核對）**：透過 OpenAI-compatible Provider 抽象層統一呼叫，上層僅表達 `effort: low | high`：
+  - **Stage 1（`prompt_submit` 非同步，`effort: low`）**：產出最多 3 項內部 Watchlist（每項標記 `low` 或 `high` 風險）；預設不彈氣泡，僅 `high_risk` 為真時切換 Lv.1 `side_eye` 微表情。
+  - **Stage 2（累積預設 6 步或 `turn_stop`，`effort: high`）**：增量對照 Watchlist 與新步驟，輸出先經 `internal/observer.ParseStage2` 嚴格 JSON 解碼與欄位驗證，再依 `status` 分流；`silent` 表示不新增提醒並保留既有 mood，`signal` 則進入 Layer 2。
+  - 備註：上層只表達概念檔位（`low`、`high`），實際欄位與可用值依各供應商 API 映射；DeepSeek 官方公布的是 `reasoning_effort` 的字串值與別名映射，數值刻度屬第三方 provider 各自的映射。模型名稱與映射尚未向官方文件核對，將於 M1 Provider 層實作前逐項核對。
+
+### 2.2 Layer 2：Go 確定性驗證閘門（不經模型，待 M1 實作）
+
+`internal/observer/schema.go` 目前只完成輸出欄位格式契約；下列三道確定性驗證閘門屬於 Layer 2，將於 M1 實作並串接於 `ParseStage2` 之後：
+
+1. **原文存在性核對**：逐筆檢查 `evidence[].quote` 是否逐字出現在對應的 Transcript 區段或 `git diff`；只要任一引文對不上，整筆訊號直接丟棄。
+2. **過期檢查（Stale Check）**：若引用的狀態已在後續步驟中被改變（無論由主 Agent 修補、覆寫或其他後續變更導致失效），立即淘汰該訊號，避免馬後砲。
+3. **重複與回饋抑噪**：相同 `topic_key` 重複提醒，或使用者曾標記 `knew_this`（我原本就知道）的主題，直接吞掉不出聲。
+
+### 2.3 Layer 3：Adversarial Critic（對抗式複審，待 M1.5 實作）
+
+通過確定性閘門的候選訊號會進入一次獨立的模型審核呼叫，回答三題是非判斷（最終措辭待定稿）：
+
+1. 引用的逐字證據是否確實足以支持這項結論？
+2. 使用者是否尚未知情，且尚未就此做出決定？
+3. 放著不管的實際後果，是否值得此刻打斷使用者一次？
+
+只要任一題回答為否，系統便吞掉氣泡或將提醒降級為 Lv.1 `side_eye` 微表情。
+
+### 2.4 Layer 4：`sideeye eval` 離線黃金集回測（待 M2 實作）
+
+任何 Prompt 調整、模型換版或閘門修改，都必須通過 `sideeye eval` 對黃金集案例（涵蓋已知盲點與應全程靜默的長任務對照組，具體樣本數待 M2 建置時確認）進行離線回歸驗證。使用者在日常按下「這是誤報」時，系統亦會自動去識別化並匯出為新的回歸樣本，持續收緊防線。硬門檻訂為 Precision >= 85%、無據幻覺漏出率 = 0%、無問題長任務靜默率 >= 90%。
+
+---
+
+## 3. 雙軌交付架構與邊界
+
+SideEye 規劃同時服務日常本機開發與公開的零安裝試用，兩條交付軌道共用審查核心，但嚴格切分執行環境與介面邊界。
+
+### 3.1 軌道對照表
+
+| 比較維度 | 軌道 A：原生桌面桌寵（主作品） | 軌道 B：公開 Web Demo 互動殼（零安裝試用入口） |
+|---|---|---|
+| 執行檔與前端 | `cmd/sideeye`（單一純 Go 執行檔）＋ `egoist/mygo` ＋ `mygoui` | `cmd/sideeye-web`（獨立 HTTP 伺服器）＋ `web/` 單頁前端 |
+| 視窗與互動模型 | 雙視窗：無框置頂桌寵小窗（透明視窗繪製與 `SetInputRegion` 點擊穿透已在 macOS 實測通過，Windows 11 待實測）＋ 點擊氣泡才開的獨立 Detail Card 視窗（採 `Panel`；macOS 實測前景維持原 app，但桌寵視窗會短暫取得鍵盤，需要守衛把鍵盤還給原 app，代價是約 250 至 284 毫秒閃爍，Windows 11 待實測） | 瀏覽器單頁整合聊天區、網頁版向量眼睛與側邊 Detail Card |
+| 事件來源 | 真實宿主 Coding Agent（Codex CLI、OMP，後續預留 Claude Code 與 Antigravity） | 2 至 3 個預置盲點劇本（預錄主 Agent 步驟＋即時審查）＋ 受控自由對話 |
+| 工具與寫入邊界 | 永遠唯讀、no tools；寫入僅限 `~/.sideeye/`、使用者明確指定的匯出目錄（含只產草稿的 Harness 反哺），以及 `sideeye setup` 主動寫入宿主 adapter 設定檔的唯一例外 | 沙盒 Web Agent 零工具：無檔案系統、無對外網路、無程式執行能力 |
+| 持久化與隱私 | 本機 `~/.sideeye/sideeye.db` 儲存稽核步驟與專案決策帳本；知識庫 Markdown 與 Harness 草稿輸出至指定目錄 | 公開版不持久化對話內容，回饋按鈕結果只留在該 session 的畫面狀態；僅保留匿名計數統計，並於頁面揭露輸入送往第三方模型 |
+| 成本與故障保護 | 使用者自備環境變數或 `~/.sideeye/` 金鑰 | 服務端設整個公開期間總花費上限、硬性每日上限與單一 IP／Session 輪數與併發限流（數字待決定）；額度用完時，劇本模式退回標示「示範回放」的預錄結果，自由對話顯示「額度用完」狀態並引導改試有標示的預錄劇本回放；模型暫停或呼叫失敗時，劇本模式切換「示範回放」，自由對話顯示「模型服務暫時不可用」狀態並引導改試預錄劇本回放或稍後再試 |
+| 依賴方向限制 | 嚴禁 import `cmd/sideeye-web` 或 `web/` | 只單向引用 `internal/observer` 與共用審查管線，不修改核心行為 |
+
+### 3.2 公開 Web Demo 的網址穩定性與服務降級
+
+網址選型與降級分開處理，網址選型待維護者決定：
+
+- **網址選型方案（待決定）**：
+  1. **方案 A（建議）**：以自有網域的子網域指向後端託管服務，即使底層重建或遷移平台仍可維持同一網址不變。
+  2. **方案 B（次選）**：採雲端託管預設網址（如 Fly.io 或 Cloud Run）時，須先鎖定服務名稱與區域，公開期間禁止重建或更名。
+  3. **方案 C（網址失效備援）**：純靜態頁放 GitHub Pages，僅在方案 A 或 B 失效時啟用，提供預錄劇本回放，不含模型金鑰與自由對話。
+- **同網址服務降級策略**：同一網址於異常時均不顯示錯誤頁。達到公開期間總花費上限、硬性每日上限或單一 IP／Session 限額時，劇本模式自動切換為標示「示範回放」的預錄結果，自由對話則顯示「額度用完」狀態並引導使用者改試預錄劇本回放；若為模型供應商暫停或呼叫失敗，劇本模式同樣退回標示「示範回放」的預錄結果，自由對話則顯示「模型服務暫時不可用」狀態並引導改試預錄劇本回放或稍後再試。
+
+---
+
+## 4. 實測證據追蹤表（預留即填結構）
+
+本節區分「已實測事實」與「待實測項目」。尚未執行實機量測或回測的欄位均標記為 `待實測`，待各里程碑完成後直接填入真實數據、日期、commit SHA 與證據路徑。
+
+### 4.1 建置、相依與契約基線（已實測）
+
+| 檢查項目 | 實測條件 | 實測結果 | 驗證日期與基線 |
+|---|---|---|---|
+| 工具鏈與關鍵依賴版本 | macOS `darwin/arm64`（`GOTOOLCHAIN=auto`） | `go 1.27.3`、`mygo v0.11.1`、`mygoui v0.3.1`、`modernc.org/sqlite v1.64.0` | 2026-12-07 |
+| `CGO_ENABLED=0` 三平台交叉編譯 | `bash scripts/cross-build.sh`（`cmd/sideeye` 骨架與 `uiprobe` 探針） | `darwin/arm64`、`windows/amd64`、`linux/amd64` 均編譯通過 | 2026-12-07 |
+| 未 strip 二進位體積 | 單次建置量測 | `sideeye` 2.5 MB（macOS）/ 2.6 MB（Windows）；含 mygo/mygoui/sqlite 之 `uiprobe` 23.0 MB / 24.8 MB | 2026-12-07 |
+| 規格符號核對 | 查閱 `mygo@v0.11.1` 原始碼 | `Transparent`、`Frameless`、`AlwaysOnTop`、`IgnoreMouseEvents`、`SetInputRegion`、`Panel`、`DragWindow`、`Spring`、`ReduceMotion` 均存在；另發現 `SetInputRegion` 文件載明 Windows 採 15.6 ms 輪詢，需於 M1 末段 Spike 實測 CPU | 2026-12-07 |
+| 單元測試與 Harness 檢查 | `go vet ./...`、`go test ./...`、`bash scripts/harness-lint.sh` | 全數通過 | 2026-12-07 |
+
+### 4.2 原生桌寵與雙視窗 Spike 實測欄（macOS 已實測，Windows 11 與標明的項目待實測）
+
+| 量測項目 | 對應里程碑 | 設計目標 | macOS (`darwin/arm64`) 實測值 | Windows 11 (`windows/amd64`) 實測值 | 截圖／錄影證據路徑 | 狀態 |
+|---|---|---|---|---|---|---|
+| 常駐待機記憶體（`phys_footprint`） | M1 末段 Spike | `< 50 MB`，口徑為 `phys_footprint`，RSS 只供參考 | 待機 31 至 32 MB（peak 36 至 39 MB）；呼吸動畫 39 MB；開卡 34 至 39 MB | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | macOS 達標，Windows 待實測 |
+| 待機畫面更新與 CPU 佔用 | M1 末段 Spike | 事件驅動或 15 至 20 FPS；記錄 Windows 15.6 ms 輪詢成本 | 待機 CPU 0.0%（max 0.3%）、FPS 0，事件驅動成立；呼吸動畫平均 CPU 8.6%，M2 須節流到 15 至 20 FPS | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | macOS 待機達標，Windows 待實測 |
+| 動畫與拖曳互動 FPS | M1 末段 Spike | 60 FPS，結束後降回待機 | 呼吸動畫 60.0 FPS；拖曳 FPS 與結束後降回待機未量測 | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | 部分實測，其餘待實測 |
+| 透明背景與 `SetInputRegion` 穿透 | M1 末段 Spike | 區域外點擊穿透後方視窗、區域內可拖曳、移動無殘影 | 通過：背景完全透明，圓外點擊穿透到後方 app，呼吸模式同樣成立；hover 在方塊外 (410,310) 才變 false | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | macOS 通過，Windows 待實測 |
+| 繁中系統字型 Fallback 與高對比 | M1 末段 Spike | PingFang TC / Microsoft JhengHei UI 正常顯示，文字對比達 4.5:1 | 待實測 | 待實測 | 待補 | 待實測（Spike 未涵蓋） |
+| Detail Card 焦點歸還 | M1.5 Spike | 開啟可捲動選字；Esc／關閉鈕／點外部關閉後鍵盤焦點回到原視窗與游標 | 功能通過但需守衛：Esc、關閉鈕、點外部、按住拖曳四條路徑都還回鍵盤；守衛閃爍約 250 至 284 毫秒、交接空窗約 0.36 秒，列 M2 優化 | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | macOS 通過（有已知限制），Windows 待實測 |
+
+### 4.3 M1 `emit` 延遲與 M2 `sideeye eval` 黃金集離線回測欄（待實測）
+
+| 評估指標 | 對應里程碑 | 驗收門檻／設計目標 | 實測結果 | 測試集版本與樣本數 | 測試日期與 Commit SHA | 狀態 |
+|---|---|---|---|---|---|---|
+| `sideeye emit` 單次延遲（p50 / p95） | M1 | 數毫秒（設計目標），零阻斷 | 待實測 | 本機 hook 壓測 | 待填 | 待實測 |
+| Precision（精準率） | M2 | `>= 85%` | 待實測 | 黃金集（規模待建置時確認） | 待填 | 待實測 |
+| 無據幻覺漏出率 | M2 | `0%` | 待實測 | 黃金集 | 待填 | 待實測 |
+| 無問題長任務靜默率 | M2 | `>= 90%` | 待實測 | 黃金集對照組 | 待填 | 待實測 |
+| 關鍵 `heads_up` 召回率 | M2 | 追蹤並公布（不設硬門檻） | 待實測 | 黃金集 `heads_up` 子集 | 待填 | 待實測 |
+| Stage 2 初始輸出分佈（`silent`／`signal`） | M2 | 記錄經 Layer 1 改寫後之 Stage 2 初始輸出比例 | 待實測 | 黃金集報表 | 待填 | 尚未實作／待實測 |
+| Layer 2 確定性閘門與 Layer 3 Critic 攔截數 | M2 | 分開記錄 Layer 2（逐字原文／時效過期／抑噪，尚未實作、排定 M1）與 Layer 3 Critic（尚未實作、排定 M1.5）各自攔截數 | 待實測 | 黃金集報表 | 待填 | 尚未實作／待實測 |
+
+### 4.4 公開 Web Demo 部署與可用性欄（待實測）
+
+| 檢核項目 | 目標要求 | 實測記錄／值 | 測試日期 | 狀態 |
+|---|---|---|---|---|
+| 固定公開可互動網址 | 公開期間網址不更換 | 待維護者依 3.2 選定方案後填入 | 待填 | 待決定 |
+| 冒煙測試 1：盲點劇本流程 | 2 至 3 個劇本皆觸發預期訊號、Detail Card 與當次 session 回饋狀態 | 待實測 | 待填 | 待實測 |
+| 冒煙測試 2：自由對話與靜默 | 一般無問題輸入多數保持靜默，有盲點才提醒 | 待實測 | 待填 | 待實測 |
+| 冒煙測試 3：額度用完與模型失敗降級 | 額度用完時劇本切「示範回放」、自由對話顯示「額度用完」並引導切換預錄劇本回放；模型暫停／失敗時劇本切「示範回放」、自由對話顯示「模型服務暫時不可用」並引導改試預錄劇本回放或稍後再試，皆無錯誤頁 | 待實測 | 待填 | 待實測 |
+| 總預算、日費與每 IP／Session 限流壓測 | 公開期間總上限、硬性每日上限與單 IP／Session 輪數生效（數字待決定） | 待實測 | 待填 | 待實測 |

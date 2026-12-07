@@ -1,0 +1,4 @@
+# 公開衛生檢查的白名單：每行一個路徑，# 開頭為註解。
+# 只放檢查定義本身，一般文件與程式碼命中時改寫內容，不加進這裡。
+scripts/harness-lint.sh
+scripts/public-hygiene.allow

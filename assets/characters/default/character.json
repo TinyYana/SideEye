@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "id": "default",
+  "name": "SideEye",
+  "voice": "dry_wit",
+  "canvas": 512,
+  "skin": "vector_eyes",
+  "hold_ms": { "side_eye": 1500, "curious": 4000 }
+}

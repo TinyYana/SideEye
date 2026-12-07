@@ -1,0 +1,19 @@
+# macOS / 編輯器
+._*
+.DS_Store
+
+# 建置與執行產物
+bin/
+dist/
+*.exe
+*.test
+*.out
+coverage.*
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# 秘密
+.env*
+!.env.example

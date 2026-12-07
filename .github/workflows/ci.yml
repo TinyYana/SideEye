@@ -1,0 +1,33 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # harness-lint 需要完整歷史才能取得事件前後的 SHA
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: harness-lint
+        run: bash scripts/harness-lint.sh
+        env:
+          # push 檢查事件前後的提交（新分支時為全零，只看最新一個）；PR 檢查 base 到 head，不含合併提交
+          SIDEEYE_LINT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          SIDEEYE_LINT_HEAD: ${{ github.event.pull_request.head.sha }}
+      - run: go vet ./...
+      - run: go test -race ./...
+      - run: bash scripts/cross-build.sh
