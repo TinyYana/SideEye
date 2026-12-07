@@ -1,0 +1,170 @@
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func testContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+func TestLoadAPIKey(t *testing.T) {
+	dir := t.TempDir()
+	env := map[string]string{}
+	getenv := func(name string) string { return env[name] }
+
+	if _, err := LoadAPIKey(getenv, dir); !errors.Is(err, ErrNoKey) {
+		t.Fatalf("missing key: %v", err)
+	}
+	env[APIKeyEnv] = "  env-key  "
+	got, err := LoadAPIKey(getenv, dir)
+	if err != nil || got != "env-key" {
+		t.Fatalf("env key = %q, %v", got, err)
+	}
+	delete(env, APIKeyEnv)
+	if err := os.WriteFile(filepath.Join(dir, "api_key"), []byte("file-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = LoadAPIKey(getenv, dir)
+	if err != nil || got != "file-key" {
+		t.Fatalf("file key = %q, %v", got, err)
+	}
+	env[APIKeyEnv] = "env-wins"
+	got, _ = LoadAPIKey(getenv, dir)
+	if got != "env-wins" {
+		t.Fatalf("precedence = %q", got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "api_key"), []byte("  "), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	delete(env, APIKeyEnv)
+	if _, err := LoadAPIKey(getenv, dir); !errors.Is(err, ErrNoKey) {
+		t.Fatalf("blank file: %v", err)
+	}
+}
+
+func TestOpenAIEffortMapping(t *testing.T) {
+	cases := []struct {
+		name   string
+		effort Effort
+		values EffortValues
+		want   any
+	}{
+		{"low string", EffortLow, DefaultEffortValues(), "low"},
+		{"high string", EffortHigh, DefaultEffortValues(), "high"},
+		{"max string", EffortMax, DefaultEffortValues(), "max"},
+		{"low numeric", EffortLow, NumericEffortValues(10, 80, 100), float64(10)},
+		{"high numeric", EffortHigh, NumericEffortValues(10, 80, 100), float64(80)},
+		{"max numeric", EffortMax, NumericEffortValues(10, 80, 100), float64(100)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			requests := make(chan map[string]any, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if got := r.Header.Get("Authorization"); got != "Bearer test-key" {
+					t.Errorf("authorization = %q", got)
+				}
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode body: %v", err)
+					http.Error(w, "bad", http.StatusBadRequest)
+					return
+				}
+				requests <- body
+				_, _ = w.Write([]byte(`{"model":"m","choices":[{"message":{"content":"{}"},"finish_reason":"stop"}]}`))
+			}))
+			t.Cleanup(server.Close)
+
+			client, err := NewOpenAI(OpenAIConfig{
+				BaseURL: server.URL, Model: "m", APIKey: "test-key",
+				EffortValues: c.values,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.Complete(testContext(t), Request{
+				System: "s", User: "u", Effort: c.effort, JSON: true, MaxTokens: 32,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			body := <-requests
+			if got := body["reasoning_effort"]; got != c.want {
+				t.Fatalf("reasoning_effort = %#v, want %#v", got, c.want)
+			}
+			if body["model"] != "m" {
+				t.Fatalf("model = %#v", body["model"])
+			}
+			format, _ := body["response_format"].(map[string]any)
+			if format["type"] != "json_object" {
+				t.Fatalf("response_format = %#v", body["response_format"])
+			}
+			if body["stream"] != false {
+				t.Fatalf("stream = %#v", body["stream"])
+			}
+		})
+	}
+}
+
+func TestOpenAIUnknownEffortSendsNothing(t *testing.T) {
+	var hits atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewOpenAI(OpenAIConfig{BaseURL: server.URL, Model: "m", APIKey: "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Complete(testContext(t), Request{User: "u", Effort: "extreme"}); err == nil {
+		t.Fatal("unknown effort accepted")
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("sent %d requests for unknown effort", hits.Load())
+	}
+}
+
+func TestOpenAIErrorsDoNotLeakKey(t *testing.T) {
+	const key = "super-secret-key"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"bad key ` + key + `"}`))
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewOpenAI(OpenAIConfig{BaseURL: server.URL, Model: "m", APIKey: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Complete(testContext(t), Request{User: "u"})
+	if err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("err = %v", err)
+	}
+	if strings.Contains(err.Error(), key) {
+		t.Fatalf("error leaked key: %v", err)
+	}
+}
+
+func TestOpenAIRejectsMissingConfig(t *testing.T) {
+	for name, cfg := range map[string]OpenAIConfig{
+		"no base":  {Model: "m", APIKey: "k"},
+		"no model": {BaseURL: "http://127.0.0.1:1", APIKey: "k"},
+		"no key":   {BaseURL: "http://127.0.0.1:1", Model: "m"},
+	} {
+		if _, err := NewOpenAI(cfg); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

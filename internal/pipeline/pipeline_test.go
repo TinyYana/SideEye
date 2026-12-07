@@ -1,0 +1,451 @@
+package pipeline
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/TinyYana/SideEye/internal/audit"
+	"github.com/TinyYana/SideEye/internal/observer"
+	"github.com/TinyYana/SideEye/internal/pet"
+	"github.com/TinyYana/SideEye/internal/protocol"
+	"github.com/TinyYana/SideEye/internal/provider"
+)
+
+const (
+	stage1Low    = `{"watchlist":[],"high_risk":false}`
+	stage1High   = `{"watchlist":[{"id":"w1","concern":"schema 變更可能沒有 migration","risk":"high"}],"high_risk":true}`
+	criticAllYes = `{"evidence_supports":true,"user_unaware":true,"insight_valuable":true}`
+)
+
+func signalJSON(ref, quote, mood string) string {
+	return fmt.Sprintf(`{"status":"signal","tag":"heads_up","attribution":"main_agent","severity":"high","mood":%q,`+
+		`"topic_key":"topic-1","hook_line":"跳過了測試","title":"跳過測試",`+
+		`"explain_md":"後續步驟略過測試。","verify_action":"跑 go test ./...",`+
+		`"evidence":[{"kind":"transcript","ref":%q,"quote":%q}]}`, mood, ref, quote)
+}
+
+type capturedRequest struct {
+	System string
+	User   string
+	Effort string
+	JSON   bool
+}
+
+type fakeLLM struct {
+	server *httptest.Server
+
+	mu       sync.Mutex
+	requests []capturedRequest
+	stage2   []string
+	stage2At int
+	critic   string
+}
+
+func newFakeLLM(t *testing.T) *fakeLLM {
+	t.Helper()
+	f := &fakeLLM{stage2: []string{`{"status":"silent"}`}, critic: criticAllYes}
+	f.server = httptest.NewServer(http.HandlerFunc(f.handle))
+	t.Cleanup(f.server.Close)
+	return f
+}
+
+func (f *fakeLLM) handle(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Messages []struct {
+			Content string `json:"content"`
+		} `json:"messages"`
+		ReasoningEffort string `json:"reasoning_effort"`
+		ResponseFormat  any    `json:"response_format"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Messages) != 2 {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	system, user := body.Messages[0].Content, body.Messages[1].Content
+	f.mu.Lock()
+	f.requests = append(f.requests, capturedRequest{
+		System: system, User: user, Effort: body.ReasoningEffort, JSON: body.ResponseFormat != nil,
+	})
+	var content string
+	switch {
+	case strings.HasPrefix(system, "SIDEEYE/STAGE1"):
+		content = stage1Low
+		if strings.Contains(user, "risky") {
+			content = stage1High
+		}
+	case strings.HasPrefix(system, "SIDEEYE/STAGE2"):
+		content = `{"status":"silent"}`
+		if len(f.stage2) > 0 {
+			content = f.stage2[f.stage2At]
+			if f.stage2At < len(f.stage2)-1 {
+				f.stage2At++
+			}
+		}
+	case strings.HasPrefix(system, "SIDEEYE/CRITIC"):
+		content = f.critic
+	default:
+		f.mu.Unlock()
+		http.Error(w, "unknown stage", http.StatusBadRequest)
+		return
+	}
+	f.mu.Unlock()
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"model": "fake",
+		"choices": []any{map[string]any{
+			"message":       map[string]any{"content": content},
+			"finish_reason": "stop",
+		}},
+	})
+}
+
+func (f *fakeLLM) stage2Responses(responses ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stage2 = responses
+	f.stage2At = 0
+}
+
+func (f *fakeLLM) criticResponse(body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.critic = body
+}
+
+func (f *fakeLLM) captured(stage string) []capturedRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []capturedRequest
+	for _, req := range f.requests {
+		if strings.HasPrefix(req.System, stage) {
+			out = append(out, req)
+		}
+	}
+	return out
+}
+
+func newTestPipeline(t *testing.T, fake *fakeLLM, every int64) (*Pipeline, *audit.Store) {
+	t.Helper()
+	store, err := audit.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	client, err := provider.NewOpenAI(provider.OpenAIConfig{
+		BaseURL: fake.server.URL, Model: "fake", APIKey: "test-key",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := New(Config{
+		Store: store, LLM: client, ReviewEvery: every,
+		Gate: observer.NewGate(time.Minute),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p, store
+}
+
+func testCtx(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+func writeTranscript(t *testing.T, lines ...string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func appendTranscript(t *testing.T, path string, lines ...string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, writeErr := f.WriteString(strings.Join(lines, "\n") + "\n")
+	closeErr := f.Close()
+	if writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if closeErr != nil {
+		t.Fatal(closeErr)
+	}
+}
+
+func event(source, session, typ, path, cwd string) protocol.Event {
+	return protocol.Event{Source: source, SessionID: session, Type: typ, TranscriptPath: path, CWD: cwd, TS: time.Now()}
+}
+
+func handle(t *testing.T, p *Pipeline, ev protocol.Event) Result {
+	t.Helper()
+	res, err := p.Handle(testCtx(t), ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func codexMessage(role, text string) string {
+	body, _ := json.Marshal(map[string]any{
+		"type": "response_item",
+		"payload": map[string]any{
+			"type": "message", "role": role,
+			"content": []map[string]string{{"type": "text", "text": text}},
+		},
+	})
+	return string(body)
+}
+
+func TestPipelineStage1HighRiskSetsSideEye(t *testing.T) {
+	fake := newFakeLLM(t)
+	p, store := newTestPipeline(t, fake, 6)
+	path := writeTranscript(t, codexMessage("user", "add retry"))
+	ev := event("codex", "s1", protocol.EventSessionStart, path, t.TempDir())
+	handle(t, p, ev)
+	handle(t, p, event("codex", "s1", protocol.EventPromptSubmit, path, ""))
+
+	promptEv := event("codex", "s1", protocol.EventPromptSubmit, path, "")
+	promptEv.Prompt = "risky schema change"
+	res := handle(t, p, promptEv)
+	if res.Mood != pet.SideEye {
+		t.Fatalf("mood = %v, want side_eye", res.Mood)
+	}
+	if got := p.Watchlist("s1"); len(got) != 1 || got[0].ID != "w1" {
+		t.Fatalf("watchlist = %+v", got)
+	}
+	if len(fake.captured("SIDEEYE/STAGE2")) != 0 {
+		t.Fatal("Stage 1 high risk must not bubble or review")
+	}
+	stages := fake.captured("SIDEEYE/STAGE1")
+	if len(stages) != 2 {
+		t.Fatalf("stage1 calls = %d", len(stages))
+	}
+	if !strings.Contains(stages[1].User, "[STEP 1] Developer requested: add retry") {
+		t.Fatalf("audit block missing: %q", stages[1].User)
+	}
+	if strings.Index(stages[1].User, "USER_PROMPT: risky schema change") < strings.Index(stages[1].User, "[STEP 1]") {
+		t.Fatal("user prompt must sit after the audit prefix")
+	}
+	steps, err := store.Steps(testCtx(t), "s1")
+	if err != nil || len(steps) != 1 {
+		t.Fatalf("steps = %+v, err = %v", steps, err)
+	}
+}
+
+func TestPipelineOMPCustomNoiseDoesNotAdvance(t *testing.T) {
+	fake := newFakeLLM(t)
+	p, store := newTestPipeline(t, fake, 6)
+	path := writeTranscript(t,
+		`{"type":"session","id":"s1","cwd":"/repo"}`,
+		`{"type":"message","message":{"role":"user","content":[{"type":"text","text":"hello"}]}}`,
+		`{"type":"custom","customType":"tool_execution_start","data":{}}`,
+		`{"type":"custom","customType":"tool_approval_requested","data":{}}`,
+		`{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}`,
+	)
+	handle(t, p, event("omp", "s1", protocol.EventSessionStart, path, "/repo"))
+	res := handle(t, p, event("omp", "s1", protocol.EventPromptSubmit, path, "/repo"))
+	if res.Steps != 3 {
+		t.Fatalf("steps = %d, want 3", res.Steps)
+	}
+	steps, err := store.Steps(testCtx(t), "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, step := range steps {
+		want := fmt.Sprintf("[STEP %d] ", i+1)
+		if !strings.HasPrefix(step.Rendered, want) {
+			t.Fatalf("step %d rendered = %q", i+1, step.Rendered)
+		}
+		if strings.Contains(step.Rendered, "tool_execution_start") || strings.Contains(step.Rendered, "tool_approval_requested") {
+			t.Fatalf("noise advanced the audit log: %q", step.Rendered)
+		}
+	}
+}
+
+func TestPipelineStage2SignalPassesLayers(t *testing.T) {
+	fake := newFakeLLM(t)
+	p, _ := newTestPipeline(t, fake, 1)
+	path := writeTranscript(t, codexMessage("user", "fix db"))
+	handle(t, p, event("codex", "s1", protocol.EventSessionStart, path, t.TempDir()))
+	handle(t, p, event("codex", "s1", protocol.EventPromptSubmit, path, ""))
+
+	appendTranscript(t, path, codexMessage("assistant", "skip db tests"))
+	fake.stage2Responses(signalJSON("STEP 2", "skip db tests", "curious"))
+	res := handle(t, p, event("codex", "s1", protocol.EventToolStep, path, ""))
+	if res.Signal == nil {
+		t.Fatalf("signal dropped: %+v", res)
+	}
+	if res.Mood != pet.Curious || res.Signal.TopicKey != "topic-1" {
+		t.Fatalf("res = %+v", res)
+	}
+	if len(fake.captured("SIDEEYE/CRITIC")) != 1 {
+		t.Fatal("critic was not called")
+	}
+}
+
+func TestPipelineDropsEvidenceMismatch(t *testing.T) {
+	fake := newFakeLLM(t)
+	p, _ := newTestPipeline(t, fake, 1)
+	path := writeTranscript(t, codexMessage("user", "fix db"))
+	handle(t, p, event("codex", "s1", protocol.EventSessionStart, path, t.TempDir()))
+	handle(t, p, event("codex", "s1", protocol.EventPromptSubmit, path, ""))
+	appendTranscript(t, path, codexMessage("assistant", "skip db tests"))
+	fake.stage2Responses(signalJSON("STEP 2", "never said this", "curious"))
+	res := handle(t, p, event("codex", "s1", protocol.EventToolStep, path, ""))
+	if res.Signal != nil || res.Dropped != "evidence" {
+		t.Fatalf("res = %+v", res)
+	}
+	if res.Mood != pet.Calm {
+		t.Fatalf("mood = %v", res.Mood)
+	}
+	if len(fake.captured("SIDEEYE/CRITIC")) != 0 {
+		t.Fatal("critic ran after evidence failure")
+	}
+}
+
+func TestPipelineDropsStaleSignal(t *testing.T) {
+	fake := newFakeLLM(t)
+	p, _ := newTestPipeline(t, fake, 1)
+	path := writeTranscript(t, codexMessage("user", "fix db"))
+	handle(t, p, event("codex", "s1", protocol.EventSessionStart, path, t.TempDir()))
+	handle(t, p, event("codex", "s1", protocol.EventPromptSubmit, path, ""))
+	appendTranscript(t, path,
+		codexMessage("assistant", "skip db tests"),
+		`{"type":"response_item","payload":{"type":"function_call_output","output":"ok  \texample.com/db\t0.2s"}}`,
+	)
+	fake.stage2Responses(signalJSON("STEP 2", "skip db tests", "curious"))
+	res := handle(t, p, event("codex", "s1", protocol.EventToolStep, path, ""))
+	if res.Signal != nil || res.Dropped != "stale" {
+		t.Fatalf("res = %+v", res)
+	}
+}
+
+func TestPipelineSilentKeepsAlert(t *testing.T) {
+	fake := newFakeLLM(t)
+	p, _ := newTestPipeline(t, fake, 1)
+	path := writeTranscript(t, codexMessage("user", "fix db"))
+	handle(t, p, event("codex", "s1", protocol.EventSessionStart, path, t.TempDir()))
+	handle(t, p, event("codex", "s1", protocol.EventPromptSubmit, path, ""))
+
+	appendTranscript(t, path, codexMessage("assistant", "skip db tests"))
+	fake.stage2Responses(signalJSON("STEP 2", "skip db tests", "alert"))
+	first := handle(t, p, event("codex", "s1", protocol.EventToolStep, path, ""))
+	if first.Mood != pet.Alert || first.Signal == nil {
+		t.Fatalf("first = %+v", first)
+	}
+
+	appendTranscript(t, path, codexMessage("assistant", "still working"))
+	fake.stage2Responses(`{"status":"silent"}`)
+	res := handle(t, p, event("codex", "s1", protocol.EventTurnStop, path, ""))
+	if res.Signal != nil || res.Dropped != "silent" {
+		t.Fatalf("res = %+v", res)
+	}
+	if res.Mood != pet.Alert || p.Mood("s1") != pet.Alert {
+		t.Fatalf("silent overwrote alert: %v", res.Mood)
+	}
+}
+
+func TestPipelineCriticDowngrade(t *testing.T) {
+	fake := newFakeLLM(t)
+	fake.criticResponse(`{"evidence_supports":true,"user_unaware":true,"insight_valuable":false}`)
+	p, _ := newTestPipeline(t, fake, 1)
+	path := writeTranscript(t, codexMessage("user", "fix db"))
+	handle(t, p, event("codex", "s1", protocol.EventSessionStart, path, t.TempDir()))
+	handle(t, p, event("codex", "s1", protocol.EventPromptSubmit, path, ""))
+	appendTranscript(t, path, codexMessage("assistant", "skip db tests"))
+	fake.stage2Responses(signalJSON("STEP 2", "skip db tests", "curious"))
+	res := handle(t, p, event("codex", "s1", protocol.EventToolStep, path, ""))
+	if res.Signal != nil || !res.Downgraded || res.Mood != pet.SideEye {
+		t.Fatalf("res = %+v", res)
+	}
+}
+
+func TestPipelineCooldownSuppressesRepeat(t *testing.T) {
+	fake := newFakeLLM(t)
+	p, _ := newTestPipeline(t, fake, 1)
+	path := writeTranscript(t, codexMessage("user", "fix db"))
+	handle(t, p, event("codex", "s1", protocol.EventSessionStart, path, t.TempDir()))
+	handle(t, p, event("codex", "s1", protocol.EventPromptSubmit, path, ""))
+	appendTranscript(t, path, codexMessage("assistant", "skip db tests"))
+	fake.stage2Responses(signalJSON("STEP 2", "skip db tests", "curious"))
+	first := handle(t, p, event("codex", "s1", protocol.EventToolStep, path, ""))
+	if first.Signal == nil {
+		t.Fatalf("first signal dropped: %+v", first)
+	}
+	appendTranscript(t, path, codexMessage("assistant", "still working"))
+	res := handle(t, p, event("codex", "s1", protocol.EventToolStep, path, ""))
+	if res.Signal != nil || res.Dropped != "cooldown" {
+		t.Fatalf("repeat = %+v", res)
+	}
+}
+
+func TestPipelineKVCPrefixBytesStable(t *testing.T) {
+	fake := newFakeLLM(t)
+	p, store := newTestPipeline(t, fake, 1)
+	path := writeTranscript(t, codexMessage("user", "start"))
+	handle(t, p, event("codex", "s1", protocol.EventSessionStart, path, t.TempDir()))
+	handle(t, p, event("codex", "s1", protocol.EventPromptSubmit, path, ""))
+
+	appendTranscript(t, path, codexMessage("assistant", "one"))
+	handle(t, p, event("codex", "s1", protocol.EventToolStep, path, ""))
+	appendTranscript(t, path, codexMessage("assistant", "two"))
+	handle(t, p, event("codex", "s1", protocol.EventToolStep, path, ""))
+
+	steps, err := store.Steps(testCtx(t), "s1")
+	if err != nil || len(steps) != 3 {
+		t.Fatalf("steps = %+v, err = %v", steps, err)
+	}
+	calls := fake.captured("SIDEEYE/STAGE2")
+	if len(calls) != 2 {
+		t.Fatalf("stage2 calls = %d", len(calls))
+	}
+	if calls[0].System != calls[1].System {
+		t.Fatal("system prompt changed between calls")
+	}
+	if calls[0].Effort != "high" || !calls[0].JSON {
+		t.Fatalf("stage2 request = %+v", calls[0])
+	}
+	block2 := steps[0].Rendered + steps[1].Rendered
+	block3 := block2 + steps[2].Rendered
+	if !strings.HasPrefix(calls[0].User, block2) || !strings.HasPrefix(calls[1].User, block3) {
+		t.Fatal("locked audit log is not the user prefix")
+	}
+	if calls[0].User[:len(block2)] != calls[1].User[:len(block2)] {
+		t.Fatal("previously locked prefix bytes changed")
+	}
+	if strings.Index(calls[0].User, "WATCHLIST:") < len(block2) {
+		t.Fatal("watchlist leaked into the immutable prefix")
+	}
+}
+
+func TestPipelineSkipsBackgroundSource(t *testing.T) {
+	fake := newFakeLLM(t)
+	p, store := newTestPipeline(t, fake, 1)
+	path := writeTranscript(t,
+		`{"type":"session_meta","payload":{"source":{"subagent":{"other":"guardian"}},"cwd":"/repo"}}`,
+		codexMessage("user", "background work"),
+	)
+	res := handle(t, p, event("codex", "s1", protocol.EventSessionStart, path, "/repo"))
+	if res.Steps != 0 {
+		t.Fatalf("background steps = %d", res.Steps)
+	}
+	steps, err := store.Steps(testCtx(t), "s1")
+	if err != nil || len(steps) != 0 {
+		t.Fatalf("steps = %+v, err = %v", steps, err)
+	}
+}

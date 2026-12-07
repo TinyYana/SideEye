@@ -32,9 +32,12 @@
 | `internal/jsonl/` | JSONL 偏移量增量讀取、檔案身分與錨點換檔偵測 |
 | `internal/lockfile/` | runtime 與設定檔的跨程序所有權鎖 |
 | `internal/adapter/` | Codex／OMP 上游輸入寬鬆解碼與正規化 |
+| `internal/audit/` | Layer 1 第三方稽核日誌渲染、append-only SQLite 步驟與 JSONL checkpoint |
 | `internal/setup/` | Codex hooks 與 OMP 擴充的非破壞式冪等掛載 |
 | `internal/jsonx/` | 自有 schema 的嚴格 JSON 解碼：大小上限、拒絕未知欄位與尾隨內容 |
-| `internal/observer/` | Stage 1/2 輸出契約；之後加 prompt、驗證閘門、Critic |
+| `internal/provider/` | LLM Provider 介面與 OpenAI-compatible client、概念推理檔位映射、金鑰載入 |
+| `internal/observer/` | Stage 1/2 輸出契約、prompt、Layer 2 確定性閘門與 Layer 3 Critic |
+| `internal/pipeline/` | 依 session_id 串接稽核日誌、雙階段審查、防線與 mood 狀態機 |
 | `internal/pet/` | 角色包契約與 4 級 mood 狀態機；之後加繪製 |
 | `internal/spike/uiprobe/` | 依賴探針，M2 落地後清理 |
 | `internal/spike/windowprobe/` | M1.5 透明穿透與 Panel 焦點 Spike（GUI，只在有桌面的環境跑），實測已寫回文件，保留至 M2 實作落地後清理 |
@@ -42,7 +45,7 @@
 | `scripts/` | `harness-lint.sh`、`public-hygiene.allow`、`cross-build.sh` |
 | `.github/` | CI 與 PR 範本 |
 
-依賴方向：`observer` 引用 `pet`；`protocol`、`observer`、`pet` 只另外引用 `jsonx`；`server`、`adapter` 引用 `protocol`。
+依賴方向：`pipeline` 引用 `audit`、`observer`、`provider`、`pet`、`protocol`、`adapter`、`jsonl`；`observer` 引用 `pet`、`provider`；`audit` 引用 `adapter`、`jsonl`；`protocol`、`pet` 只另外引用 `jsonx`；`server`、`adapter` 引用 `protocol`；`provider`、`jsonx` 不引用其他內部套件。
 
 ## 文件索引
 

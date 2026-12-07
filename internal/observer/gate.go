@@ -1,0 +1,122 @@
+package observer
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+)
+
+// DefaultCooldown 是同一根因或同一 Ref 的最短重複間隔，對應 DESIGN_SYSTEM.md 的 90 秒氣泡節流。
+const DefaultCooldown = 90 * time.Second
+
+// Layer 2 的三類攔截原因。呼叫端用 errors.Is 分流統計，不解析字串。
+var (
+	ErrEvidence = errors.New("逐字證據核對失敗")
+	ErrStale    = errors.New("引用狀態已過期")
+	ErrCooldown = errors.New("重複提醒仍在冷卻期")
+)
+
+// EvidenceSource 提供 Layer 2 的確定性輸入：Ref 指到的原文，以及引用狀態是否已失效。
+type EvidenceSource interface {
+	// Text 回傳 ref 指到的稽核日誌視窗或 git diff；第二個回傳值為 false 代表 ref 不存在。
+	Text(kind, ref string) (string, bool)
+	// Stale 回報該證據引用的狀態是否已被後續步驟改變。錯誤一律視為攔截。
+	Stale(ev Evidence) (bool, error)
+}
+
+// Gate 是 Layer 2 的 Go 確定性驗證閘門，不經過模型。
+type Gate struct {
+	Cooldown time.Duration
+	Now      func() time.Time
+
+	mu   sync.Mutex
+	seen map[string]time.Time
+}
+
+// NewGate 建立閘門；cooldown 小於等於 0 時使用 DefaultCooldown。
+func NewGate(cooldown time.Duration) *Gate {
+	if cooldown <= 0 {
+		cooldown = DefaultCooldown
+	}
+	return &Gate{Cooldown: cooldown, Now: time.Now, seen: map[string]time.Time{}}
+}
+
+// Check 依序做逐字證據與過期檢查，再確認沒有仍在冷卻期的重複。通過後由呼叫端在實際送出提醒時 Mark。
+func (g *Gate) Check(sig *Stage2, src EvidenceSource) error {
+	if sig == nil || sig.Status != StatusSignal {
+		return nil
+	}
+	if src == nil {
+		return fmt.Errorf("%w：沒有證據來源", ErrEvidence)
+	}
+	for i, ev := range sig.Evidence {
+		text, ok := src.Text(ev.Kind, ev.Ref)
+		if !ok || !strings.Contains(text, ev.Quote) {
+			return fmt.Errorf("%w：evidence[%d] %q 不在 %s %q", ErrEvidence, i, ev.Quote, ev.Kind, ev.Ref)
+		}
+		stale, err := src.Stale(ev)
+		if err != nil {
+			return fmt.Errorf("%w：evidence[%d]：%v", ErrStale, i, err)
+		}
+		if stale {
+			return fmt.Errorf("%w：evidence[%d] %s %q", ErrStale, i, ev.Kind, ev.Ref)
+		}
+	}
+	return g.cooldown(sig)
+}
+
+// Mark 記錄一次已實際送出的提醒。Critic 吞掉的候選不佔用冷卻期。
+func (g *Gate) Mark(sig *Stage2) {
+	if sig == nil || sig.Status != StatusSignal {
+		return
+	}
+	now := g.now()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.prune(now)
+	for _, key := range cooldownKeys(sig) {
+		g.seen[key] = now
+	}
+}
+
+// cooldown 只檢查，不記錄。
+func (g *Gate) cooldown(sig *Stage2) error {
+	now := g.now()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.prune(now)
+	for _, key := range cooldownKeys(sig) {
+		if at, ok := g.seen[key]; ok && now.Sub(at) < g.Cooldown {
+			return fmt.Errorf("%w：%s", ErrCooldown, key)
+		}
+	}
+	return nil
+}
+
+func (g *Gate) prune(now time.Time) {
+	for key, at := range g.seen {
+		if now.Sub(at) >= g.Cooldown {
+			delete(g.seen, key)
+		}
+	}
+}
+
+func (g *Gate) now() time.Time {
+	if g.Now != nil {
+		return g.Now()
+	}
+	return time.Now()
+}
+
+func cooldownKeys(sig *Stage2) []string {
+	keys := make([]string, 0, 1+len(sig.Evidence))
+	if sig.TopicKey != "" {
+		keys = append(keys, "topic:"+sig.TopicKey)
+	}
+	for _, ev := range sig.Evidence {
+		keys = append(keys, "ref:"+ev.Kind+":"+ev.Ref)
+	}
+	return keys
+}
