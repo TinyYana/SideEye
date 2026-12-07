@@ -1,5 +1,5 @@
-// Package observer 擁有雙階段審查的結構化輸出契約。LLM 輸出是未知輸入，
-// 只能經過這裡的 Parse 才進入系統；模型呼叫、驗證閘門與 Critic 之後再加。
+// Package observer 擁有雙階段審查的輸出契約、prompt 組裝、Layer 2 確定性閘門與 Layer 3 Critic。
+// LLM 輸出是未知輸入，只能經過這裡的 Parse 才進入系統。
 package observer
 
 import (
@@ -154,6 +154,9 @@ func (s *Stage2) validateSignal() error {
 		}
 		if e.Ref == "" || strings.TrimSpace(e.Quote) == "" {
 			return fmt.Errorf("evidence[%d] 需要 ref 與 quote", i)
+		}
+		if _, ok := quoteForMatch(e); !ok {
+			return fmt.Errorf("evidence[%d].quote 需至少 %d 個非空白字元，且不得只含稽核樣板", i, MinEvidenceQuoteRunes)
 		}
 	}
 	return nil

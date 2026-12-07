@@ -1,0 +1,443 @@
+// Package pipeline 依 session_id 串接 Layer 1 稽核日誌、雙階段審查、Layer 2 確定性閘門與 Layer 3 Critic。
+// 模型邊界只在 provider，狀態只存在各自 session。
+package pipeline
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/TinyYana/SideEye/internal/adapter"
+	"github.com/TinyYana/SideEye/internal/adapter/codex"
+	"github.com/TinyYana/SideEye/internal/adapter/omp"
+	"github.com/TinyYana/SideEye/internal/audit"
+	"github.com/TinyYana/SideEye/internal/jsonl"
+	"github.com/TinyYana/SideEye/internal/observer"
+	"github.com/TinyYana/SideEye/internal/pet"
+	"github.com/TinyYana/SideEye/internal/protocol"
+	"github.com/TinyYana/SideEye/internal/provider"
+)
+
+const (
+	// DefaultReviewEvery 是 Stage 2 的預設步數間隔，見 docs/SPEC.md 3.1。
+	DefaultReviewEvery = 6
+	// DefaultStage1Timeout 限制 prompt_submit 的低強度呼叫。
+	DefaultStage1Timeout = 30 * time.Second
+	// DefaultStage2Timeout 限制增量審查；turn_stop 也不得無限等待。
+	DefaultStage2Timeout = 90 * time.Second
+	// DefaultCriticTimeout 限制三題是非審核。
+	DefaultCriticTimeout = 60 * time.Second
+)
+
+// Store 是 pipeline 需要的持久化邊界；正式實作是 audit.Store。
+type Store interface {
+	Commit(ctx context.Context, sessionID, path string, cp *jsonl.Checkpoint, pending []audit.PendingStep) ([]audit.Step, error)
+	Steps(ctx context.Context, sessionID string) ([]audit.Step, error)
+	Checkpoint(ctx context.Context, sessionID, path string) (jsonl.Checkpoint, bool, error)
+}
+
+// Critic 是 Layer 3 邊界；正式實作是 observer.Critic。
+type Critic interface {
+	Review(ctx context.Context, steps []observer.LockedStep, sig *observer.Stage2) (*observer.CriticVerdict, error)
+}
+
+// Config 是 pipeline 的依賴與時間預算。
+type Config struct {
+	Store       Store
+	LLM         provider.Provider
+	Critic      Critic
+	ReviewEvery int64
+	Gate        *observer.Gate
+	Filter      protocol.BackgroundFilter
+	Machine     func() *pet.Machine
+
+	Stage1Timeout time.Duration
+	Stage2Timeout time.Duration
+	CriticTimeout time.Duration
+	Now           func() time.Time
+	Getenv        func(string) string
+	Diff          func(context.Context, string, string) ([]byte, error)
+}
+
+// Result 是單次事件處理後的可觀察狀態。Signal 只在通過全部防線且 mood 達 Lv.2 以上時非空。
+type Result struct {
+	SessionID  string
+	Steps      int64
+	Mood       pet.Mood
+	Signal     *observer.Stage2
+	Downgraded bool
+	Dropped    string
+}
+
+// Pipeline 是常駐實例內的審查管線。
+type Pipeline struct {
+	cfg Config
+
+	mu       sync.Mutex
+	sessions map[string]*session
+}
+
+type session struct {
+	id      string
+	source  string
+	cwd     string
+	path    string
+	machine *pet.Machine
+
+	mu         sync.Mutex
+	loaded     bool
+	ignored    bool
+	steps      []audit.Step
+	watchlist  []observer.WatchItem
+	lastReview int64
+}
+
+// New 建立 pipeline，補上預設值。store 為必填。
+func New(cfg Config) (*Pipeline, error) {
+	if cfg.Store == nil {
+		return nil, errors.New("pipeline 需要 Store")
+	}
+	if cfg.ReviewEvery <= 0 {
+		cfg.ReviewEvery = DefaultReviewEvery
+	}
+	if cfg.Stage1Timeout <= 0 {
+		cfg.Stage1Timeout = DefaultStage1Timeout
+	}
+	if cfg.Stage2Timeout <= 0 {
+		cfg.Stage2Timeout = DefaultStage2Timeout
+	}
+	if cfg.CriticTimeout <= 0 {
+		cfg.CriticTimeout = DefaultCriticTimeout
+	}
+	if cfg.Gate == nil {
+		cfg.Gate = observer.NewGate(observer.DefaultCooldown)
+	}
+	if cfg.Machine == nil {
+		cfg.Machine = pet.DefaultMachine
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.Getenv == nil {
+		cfg.Getenv = os.Getenv
+	}
+	if cfg.Critic == nil && cfg.LLM != nil {
+		cfg.Critic = &observer.Critic{LLM: cfg.LLM}
+	}
+	return &Pipeline{cfg: cfg, sessions: map[string]*session{}}, nil
+}
+
+// Handle 處理一個已通過 protocol 驗證的事件。模型失敗只吞掉訊號，不影響服務。
+func (p *Pipeline) Handle(ctx context.Context, ev protocol.Event) (Result, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ev.SessionID == "" {
+		return Result{}, errors.New("session_id 不可為空")
+	}
+	if ev.Type == protocol.EventSessionEnd {
+		return p.endSession(ctx, ev)
+	}
+	s := p.session(ev.SessionID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := p.prepare(ctx, s); err != nil {
+		return p.result(s), err
+	}
+	if ev.Source != "" {
+		s.source = ev.Source
+	}
+	if ev.CWD != "" {
+		s.cwd = ev.CWD
+	}
+	if ev.TranscriptPath != "" {
+		s.path = ev.TranscriptPath
+	}
+	if s.ignored {
+		return p.result(s), nil
+	}
+	if p.cfg.Filter.SkipSource(p.cfg.Getenv, protocol.SourceForeground) {
+		s.ignored = true
+		return p.result(s), nil
+	}
+	if err := p.sync(ctx, s); err != nil {
+		return p.result(s), err
+	}
+	if s.ignored {
+		return p.result(s), nil
+	}
+	switch ev.Type {
+	case protocol.EventSessionStart:
+		return p.result(s), nil
+	case protocol.EventPromptSubmit:
+		p.stage1(ctx, s, ev.Prompt)
+		return p.result(s), nil
+	case protocol.EventToolStep:
+		if int64(len(s.steps))-s.lastReview >= p.cfg.ReviewEvery {
+			return p.stage2(ctx, s, "step_threshold")
+		}
+		return p.result(s), nil
+	case protocol.EventTurnStop:
+		return p.stage2(ctx, s, "turn_stop")
+	}
+	return p.result(s), nil
+}
+
+func (p *Pipeline) endSession(ctx context.Context, ev protocol.Event) (Result, error) {
+	p.mu.Lock()
+	s := p.sessions[ev.SessionID]
+	delete(p.sessions, ev.SessionID)
+	p.mu.Unlock()
+	if s == nil {
+		return Result{SessionID: ev.SessionID, Mood: pet.Calm}, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ev.TranscriptPath != "" {
+		s.path = ev.TranscriptPath
+	}
+	if err := p.sync(ctx, s); err != nil {
+		return p.result(s), err
+	}
+	return p.result(s), nil
+}
+
+func (p *Pipeline) session(id string) *session {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s := p.sessions[id]
+	if s == nil {
+		s = &session{id: id, machine: p.cfg.Machine()}
+		p.sessions[id] = s
+	}
+	return s
+}
+
+func (p *Pipeline) prepare(ctx context.Context, s *session) error {
+	if s.loaded {
+		return nil
+	}
+	steps, err := p.cfg.Store.Steps(ctx, s.id)
+	if err != nil {
+		return err
+	}
+	s.steps = steps
+	s.lastReview = int64(len(steps))
+	s.loaded = true
+	return nil
+}
+
+func (p *Pipeline) sync(ctx context.Context, s *session) error {
+	if s.path == "" {
+		return nil
+	}
+	normalize, ok := normalizeFor(s.source)
+	if !ok {
+		return nil
+	}
+	cp, found, err := p.cfg.Store.Checkpoint(ctx, s.id, s.path)
+	if err != nil {
+		return err
+	}
+	if !found {
+		cp = jsonl.Checkpoint{}
+	}
+	pending := make([]audit.PendingStep, 0, 8)
+	ignored := false
+	res, err := (jsonl.Reader{}).Sync(s.path, cp, func(line jsonl.Line) error {
+		step, keep, err := normalize(line.Text)
+		if err != nil || !keep {
+			return nil // 壞列與雜訊不推進步數，也不卡住後續列
+		}
+		if step.Kind == adapter.KindSessionMeta && step.Source == protocol.SourceBackground {
+			ignored = true
+		}
+		pending = append(pending, audit.PendingStep{Step: step, Fingerprint: audit.Fingerprint(line.Text)})
+		return nil
+	})
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("讀取 transcript %s：%w", s.path, err)
+	}
+	if res.Modified {
+		// 掃描期間檔案被改寫，這批步驟與 checkpoint 都不可信；下一輪從頭重掃並用指紋去重。
+		return nil
+	}
+	if ignored {
+		s.ignored = true
+		return nil
+	}
+	added, err := p.cfg.Store.Commit(ctx, s.id, s.path, &res.Checkpoint, pending)
+	if err != nil {
+		return err
+	}
+	s.steps = append(s.steps, added...)
+	return nil
+}
+
+func normalizeFor(source string) (func([]byte) (adapter.Step, bool, error), bool) {
+	switch source {
+	case "codex":
+		return codex.Normalize, true
+	case "omp":
+		return omp.Normalize, true
+	default:
+		return nil, false
+	}
+}
+
+func (p *Pipeline) stage1(ctx context.Context, s *session, prompt string) {
+	if p.cfg.LLM == nil {
+		return
+	}
+	callCtx, cancel := context.WithTimeout(ctx, p.cfg.Stage1Timeout)
+	defer cancel()
+	resp, err := p.cfg.LLM.Complete(callCtx, observer.BuildStage1(p.locked(s.steps), prompt))
+	if err != nil {
+		return
+	}
+	out, err := observer.ParseStage1([]byte(resp.Text))
+	if err != nil {
+		return
+	}
+	s.watchlist = out.Watchlist
+	if out.HighRisk {
+		s.machine.Set(pet.SideEye, p.cfg.Now())
+	}
+}
+
+func (p *Pipeline) stage2(ctx context.Context, s *session, reason string) (Result, error) {
+	res := p.result(s)
+	if p.cfg.LLM == nil || p.cfg.Critic == nil || len(s.steps) == 0 {
+		return res, nil
+	}
+	count := int64(len(s.steps))
+	if count <= s.lastReview {
+		return res, nil
+	}
+	s.lastReview = count
+	steps := p.locked(s.steps)
+	callCtx, cancel := context.WithTimeout(ctx, p.cfg.Stage2Timeout)
+	resp, err := p.cfg.LLM.Complete(callCtx, observer.BuildStage2(steps, s.watchlist, reason))
+	cancel()
+	if err != nil {
+		res.Dropped = "provider"
+		return res, nil
+	}
+	sig, err := observer.ParseStage2([]byte(resp.Text))
+	if err != nil {
+		res.Dropped = "parse"
+		return res, nil
+	}
+	if sig.Status == observer.StatusSilent {
+		res.Dropped = "silent"
+		return res, nil
+	}
+	s.watchlist = removeResolved(s.watchlist, sig.ResolvedWatchlistIDs)
+	src := newEvidenceSource(ctx, s.steps, s.cwd, p.cfg.Diff)
+	if err := p.cfg.Gate.Check(s.id, sig, src); err != nil {
+		res.Dropped = dropReason(err)
+		return res, nil
+	}
+	criticCtx, criticCancel := context.WithTimeout(ctx, p.cfg.CriticTimeout)
+	verdict, err := p.cfg.Critic.Review(criticCtx, steps, sig)
+	criticCancel()
+	if err != nil {
+		res.Dropped = "critic"
+		return res, nil
+	}
+	now := p.cfg.Now()
+	switch verdict.Decide() {
+	case observer.CriticDrop:
+		res.Dropped = "critic"
+	case observer.CriticDowngrade:
+		s.machine.Set(pet.SideEye, now)
+		p.cfg.Gate.Mark(s.id, sig)
+		res.Downgraded = true
+	case observer.CriticPass:
+		shown := s.machine.Set(sig.Mood, now)
+		p.cfg.Gate.Mark(s.id, sig)
+		if shown && sig.Mood.Level() >= pet.Curious.Level() {
+			res.Signal = sig
+		}
+	}
+	res.Mood = s.machine.Tick(now)
+	return res, nil
+}
+
+func dropReason(err error) string {
+	switch {
+	case errors.Is(err, observer.ErrEvidence):
+		return "evidence"
+	case errors.Is(err, observer.ErrStale):
+		return "stale"
+	case errors.Is(err, observer.ErrCooldown):
+		return "cooldown"
+	default:
+		return "gate"
+	}
+}
+
+func (p *Pipeline) locked(steps []audit.Step) []observer.LockedStep {
+	out := make([]observer.LockedStep, len(steps))
+	for i, step := range steps {
+		out[i] = observer.LockedStep{Seq: step.Seq, Rendered: step.Rendered}
+	}
+	return out
+}
+
+func (p *Pipeline) result(s *session) Result {
+	return Result{
+		SessionID: s.id,
+		Steps:     int64(len(s.steps)),
+		Mood:      s.machine.Tick(p.cfg.Now()),
+	}
+}
+
+// Mood 回傳某個 session 目前的 mood；session 不存在時為 calm。
+func (p *Pipeline) Mood(sessionID string) pet.Mood {
+	p.mu.Lock()
+	s := p.sessions[sessionID]
+	p.mu.Unlock()
+	if s == nil {
+		return pet.Calm
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.machine.Tick(p.cfg.Now())
+}
+
+// Watchlist 回傳某個 session 目前的內部關注點副本。
+func (p *Pipeline) Watchlist(sessionID string) []observer.WatchItem {
+	p.mu.Lock()
+	s := p.sessions[sessionID]
+	p.mu.Unlock()
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]observer.WatchItem(nil), s.watchlist...)
+}
+
+func removeResolved(watchlist []observer.WatchItem, ids []string) []observer.WatchItem {
+	if len(ids) == 0 {
+		return watchlist
+	}
+	drop := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		drop[id] = true
+	}
+	out := make([]observer.WatchItem, 0, len(watchlist))
+	for _, item := range watchlist {
+		if !drop[item.ID] {
+			out = append(out, item)
+		}
+	}
+	return out
+}

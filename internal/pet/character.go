@@ -195,6 +195,15 @@ func (c *Character) NewMachine() *Machine {
 	}
 }
 
+// DefaultMachine 回傳預設停留時間的狀態機（side_eye 1500ms、curious 4000ms）。
+// 供不需要角色包檔案的呼叫端使用，數值與 assets/characters/default 一致。
+func DefaultMachine() *Machine {
+	return (&Character{HoldMS: map[string]int{
+		"side_eye": defaultHoldS,
+		"curious":  defaultHoldC,
+	}}).NewMachine()
+}
+
 // Set 嘗試切到 m；比目前低級就忽略並回傳 false。
 func (m *Machine) Set(next Mood, now time.Time) bool {
 	m.Tick(now)

@@ -1,0 +1,177 @@
+package provider
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// OpenAIConfig 是 OpenAI-compatible 端點的設定。測試一律指向 httptest.Server。
+type OpenAIConfig struct {
+	BaseURL          string
+	Model            string
+	APIKey           string
+	EffortField      string
+	EffortValues     EffortValues
+	HTTPClient       *http.Client
+	MaxResponseBytes int64
+}
+
+// Client 是 OpenAI-compatible Chat Completions 實作。
+type Client struct {
+	endpoint    string
+	model       string
+	key         string
+	effortField string
+	efforts     EffortValues
+	http        *http.Client
+	maxResponse int64
+}
+
+// DefaultMaxResponseBytes 限制模型回應大小；超過視為失敗而不是截斷後硬解析。
+const DefaultMaxResponseBytes = 1 << 20
+
+// NewOpenAI 建立 client。金鑰為空直接拒絕，避免對外送出不帶認證的請求。
+func NewOpenAI(cfg OpenAIConfig) (*Client, error) {
+	if strings.TrimSpace(cfg.BaseURL) == "" || strings.TrimSpace(cfg.Model) == "" || cfg.APIKey == "" {
+		return nil, errors.New("BaseURL、Model 與 APIKey 皆不可為空")
+	}
+	endpoint := strings.TrimRight(cfg.BaseURL, "/")
+	if !strings.HasSuffix(endpoint, "/chat/completions") {
+		endpoint += "/chat/completions"
+	}
+	field := cfg.EffortField
+	if field == "" {
+		field = "reasoning_effort"
+	}
+	efforts := cfg.EffortValues
+	if efforts == nil {
+		efforts = DefaultEffortValues()
+	}
+	httpClient := cfg.HTTPClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 120 * time.Second}
+	}
+	maxResponse := cfg.MaxResponseBytes
+	if maxResponse <= 0 {
+		maxResponse = DefaultMaxResponseBytes
+	}
+	return &Client{
+		endpoint: endpoint, model: cfg.Model, key: cfg.APIKey,
+		effortField: field, efforts: efforts, http: httpClient, maxResponse: maxResponse,
+	}, nil
+}
+
+// Complete 呼叫 chat/completions。錯誤只帶狀態碼與類別，不帶金鑰或回應本文。
+func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
+	if strings.TrimSpace(req.User) == "" {
+		return Response{}, errors.New("User 不可為空")
+	}
+	payload := map[string]any{
+		"model":    c.model,
+		"stream":   false,
+		"messages": []map[string]string{{"role": "system", "content": req.System}, {"role": "user", "content": req.User}},
+	}
+	if req.MaxTokens > 0 {
+		payload["max_tokens"] = req.MaxTokens
+	}
+	if req.Effort != "" {
+		if !req.Effort.Valid() {
+			return Response{}, fmt.Errorf("未知的推理檔位 %q", req.Effort)
+		}
+		value, ok := c.efforts.Value(req.Effort)
+		if !ok {
+			return Response{}, fmt.Errorf("推理檔位 %q 沒有對應值", req.Effort)
+		}
+		payload[c.effortField] = value
+	}
+	if req.JSON {
+		payload["response_format"] = map[string]string{"type": "json_object"}
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return Response{}, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
+	if err != nil {
+		return Response{}, fmt.Errorf("建立模型請求失敗（%s）", safeEndpoint(c.endpoint))
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "application/json")
+	httpReq.Header.Set("Authorization", "Bearer "+c.key)
+	resp, err := c.http.Do(httpReq)
+	if err != nil {
+		return Response{}, fmt.Errorf("模型呼叫失敗（%s）：%s", safeEndpoint(c.endpoint), safeCause(err))
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, c.maxResponse+1))
+	if err != nil {
+		return Response{}, fmt.Errorf("讀取模型回應失敗：%w", err)
+	}
+	if int64(len(data)) > c.maxResponse {
+		return Response{}, fmt.Errorf("模型回應超過上限 %d bytes", c.maxResponse)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return Response{}, fmt.Errorf("模型服務回傳 HTTP %d", resp.StatusCode)
+	}
+	var out struct {
+		Model   string `json:"model"`
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+			FinishReason string `json:"finish_reason"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return Response{}, fmt.Errorf("模型回應不是合法 JSON：%w", err)
+	}
+	if len(out.Choices) == 0 || out.Choices[0].Message.Content == "" {
+		return Response{}, errors.New("模型回應沒有內容")
+	}
+	return Response{
+		Text:         out.Choices[0].Message.Content,
+		Model:        out.Model,
+		FinishReason: out.Choices[0].FinishReason,
+	}, nil
+}
+
+var (
+	urlUserInfo = regexp.MustCompile(`(?i)(https?://)[^/@\s]+@`)
+	urlQuery    = regexp.MustCompile(`(?i)(https?://[^\s?#]+)\?[^\s#]+`)
+)
+
+// safeEndpoint 移除 URL 的 userinfo、query 與 fragment，避免錯誤訊息帶出憑證或 token。
+func safeEndpoint(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "模型端點"
+	}
+	u.User = nil
+	if u.RawQuery != "" {
+		u.RawQuery = "redacted"
+	}
+	u.Fragment = ""
+	return u.String()
+}
+
+// redactEndpointText 清掉任意錯誤字串中的 URL userinfo 與 query token。
+func redactEndpointText(s string) string {
+	s = urlUserInfo.ReplaceAllString(s, "$1")
+	return urlQuery.ReplaceAllString(s, "$1?redacted")
+}
+
+func safeCause(err error) string {
+	if err == nil {
+		return ""
+	}
+	return redactEndpointText(err.Error())
+}
