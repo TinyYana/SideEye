@@ -1,6 +1,6 @@
 # SideEye 架構
 
-本文描述模組職責、精度防線、交付形態與實測指標的記錄結構。目前已實作的只有 CLI 的 `version` 與 `emit` 骨架、各套件的契約型別與測試，、依賴探針與 macOS 視窗 Spike（實測結果見 4.2）；旁聽、模型審查、驗證閘門、桌寵 GUI 與 Web Demo 都是規劃，各模組的實作狀態見 1.1 的表格。規格細節與里程碑以 `SPEC.md` 為準，視覺規範見 `DESIGN_SYSTEM.md`，依賴實測見 `MYGO_SPIKE_NOTES.md`。規格與程式不一致時先改規格並說明。
+本文描述模組職責、精度防線、交付形態與實測指標的記錄結構。目前已實作的有 CLI 的 `version`、`emit`、`serve` 與 `setup`、本機事件伺服器、JSONL 增量讀取與 adapter 正規化、各套件的契約型別與測試、依賴探針與 macOS 視窗 Spike（實測結果見 4.2）；模型審查、驗證閘門、桌寵 GUI 與 Web Demo 都是規劃，各模組的實作狀態見 1.1 的表格。規格細節與里程碑以 `SPEC.md` 為準，視覺規範見 `DESIGN_SYSTEM.md`，依賴實測見 `MYGO_SPIKE_NOTES.md`。規格與程式不一致時先改規格並說明。
 
 ## 1. 模組職責與邊界總覽
 
@@ -10,8 +10,10 @@ SideEye 採用單一純 Go 核心（`CGO_ENABLED=0`，`go 1.27.3`）搭配超薄
 
 | 模組路徑 | 核心職責 | 設計邊界與技術價值 | 目前實作狀態 |
 |---|---|---|---|
-| `cmd/sideeye/` | 單一原生執行檔入口，路由預設桌寵 GUI 與 `emit`、`eval`、`setup`、`version` 子命令 | `emit` 不初始化 GUI、不等 stdin EOF、任何異常皆 exit 0；只有 Codex `Stop` 輸出 `{"continue":true}`，避免 stdout 污染宿主對話 | `version` 與 `emit` 零阻斷骨架已實作並具回歸測試；GUI、`setup` 待 M1，`eval` 待 M2 |
-| `internal/protocol/` | 定義本機事件協定 `POST /v1/events`、`~/.sideeye/runtime.json` 權限與位址驗證、無人背景 worker 過濾器 | 連線僅限 loopback 或本機 socket，Unix 端權限寬於 `0600` 直接拒讀；明確排除以 `ORCA_PANE_KEY` 過濾背景任務（實測前景 TTY 才有它） | 契約型別、驗證與背景過濾器已實作並有測試；本機伺服器與轉發待 M1 |
+| `cmd/sideeye/` | 單一原生執行檔入口，路由預設桌寵 GUI 與 `emit`、`eval`、`setup`、`version` 子命令 | `emit` 不初始化 GUI、不等 stdin EOF、任何異常皆 exit 0；只有 Codex `Stop` 輸出 `{"continue":true}`，避免 stdout 污染宿主對話 | `version`、`emit`、`serve`（M1 過渡）與 `setup` 已實作並具回歸測試；GUI 待 M1，`eval` 待 M2 |
+| `internal/protocol/` | 定義本機事件協定 `POST /v1/events`、`~/.sideeye/runtime.json` 權限與位址驗證、無人背景 worker 過濾器 | 連線僅限 loopback 或本機 socket，Unix 端權限寬於 `0600` 直接拒讀；明確排除以 `ORCA_PANE_KEY` 過濾背景任務（實測前景 TTY 才有它） | 契約型別、驗證、SessionSource 與背景過濾器已實作並有測試；本機伺服器在 `internal/server` |
+| `internal/server/`、`internal/config/`、`internal/lockfile/` | 本機事件伺服器（loopback 或 UDS、Bearer Token）、`config.toml` 與路徑解析、runtime 檔的跨程序所有權鎖 | 單次請求上限 256 KiB、讀取逾時 2 秒；未帶或帶錯 token 一律 401；佇列滿時丟棄而不阻塞；只清理仍屬於自己的 socket 與 runtime 檔 | 已實作並有測試；與 GUI 的接線待 M1 |
+| `internal/jsonl/`、`internal/adapter/`、`internal/setup/` | JSONL 偏移量增量讀取與換檔偵測、Codex 與 OMP 上游輸入的寬鬆解碼與正規化、hooks 與擴充的非破壞式冪等掛載 | 不整檔讀入、只處理完整列；上游輸入寬鬆解碼後才交給嚴格驗證；`setup` 只在使用者執行時寫入，並以專屬前綴精確認領 | 已實作並有測試；SQLite checkpoint 與審查管線串接待 M1 |
 | `internal/jsonx/` | SideEye 自有 schema 的嚴格 JSON 解碼器 | 強制位元組上限、拒絕未知欄位與尾隨雜訊；上游 adapter 原始輸入先寬鬆解碼再正規化，嚴格模式只套用於內部 schema | 已實作並有單元測試 |
 | `internal/observer/` | 雙階段審查輸出契約（`Stage1`、`Stage2`、`Evidence`）、四層精度防線與 Critic 審核 | 現行契約檢查 `signal` 證據筆數（>= 1）、`kind`（`transcript` 或 `git_diff`）、非空 `ref` 與 `quote`、`heads_up` 必備 `verify_action`、`hook_line` 上限 40 字 | Stage 1/2 schema 與欄位契約已實作；Prompt、Provider 與 Layer 2 逐字核對／過期／抑噪閘門尚未實作（待 M1），Critic 待 M1.5 |
 | `internal/pet/` | 角色包契約（`character.json`）、6 張 `512×512` PNG 驗證與 4 級 `Mood` 狀態機 | 狀態機由外部傳入時間，`NextChange()` 回報 `side_eye` 與 `curious` 的下次自動降級時間（`calm` 與 `alert` 不排程自動降級；依設計規範，`calm` 待機仍保留呼吸與隨機眨眼，無動畫、視窗遮蔽或 `sleep` 才停止排程更新）；支援免圖檔 `vector_eyes` 保底皮膚 | 契約驗證與狀態機已實作並有測試；向量繪製待 M1，進階互動與 Detail Card 待 M1.5 |

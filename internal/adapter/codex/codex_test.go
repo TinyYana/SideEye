@@ -1,0 +1,210 @@
+package codex
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/TinyYana/SideEye/internal/adapter"
+	"github.com/TinyYana/SideEye/internal/protocol"
+)
+
+func TestNormalizeSessionMetaSource(t *testing.T) {
+	cases := []struct {
+		name   string
+		line   string
+		source protocol.SourceClass
+		warn   bool
+	}{
+		{"cli", `{"type":"session_meta","payload":{"source":"cli","cwd":"/r"}}`, protocol.SourceForeground, false},
+		{"vscode", `{"type":"session_meta","payload":{"source":"vscode"}}`, protocol.SourceForeground, false},
+		{"custom object", `{"type":"session_meta","payload":{"source":{"custom":"atlas"}}}`, protocol.SourceForeground, false},
+		{"subagent", `{"type":"session_meta","payload":{"source":{"subagent":{"other":"guardian"}}}}`, protocol.SourceBackground, false},
+		{"internal", `{"type":"session_meta","payload":{"source":{"internal":{}}}}`, protocol.SourceBackground, false},
+		{"unknown string", `{"type":"session_meta","payload":{"source":"exec"}}`, protocol.SourceUnknown, true},
+		{"unknown object", `{"type":"session_meta","payload":{"source":{"other":1}}}`, protocol.SourceUnknown, true},
+		{"missing source warns", `{"type":"session_meta","payload":{"cwd":"/r"}}`, protocol.SourceUnknown, true},
+		{"extra upstream fields", `{"type":"session_meta","timestamp":"2026-12-07T10:00:00Z","payload":{"source":"cli","base_instructions":"x","git":{}}}`, protocol.SourceForeground, false},
+	}
+	for _, c := range cases {
+		step, ok, err := Normalize([]byte(c.line))
+		if err != nil || !ok {
+			t.Errorf("%s: ok=%v err=%v", c.name, ok, err)
+			continue
+		}
+		if step.Kind != adapter.KindSessionMeta || step.Source != c.source {
+			t.Errorf("%s: kind=%v source=%v", c.name, step.Kind, step.Source)
+		}
+		if (step.Warning != "") != c.warn {
+			t.Errorf("%s: warning=%q, want warn=%v", c.name, step.Warning, c.warn)
+		}
+	}
+}
+
+func TestNormalizeResponseItems(t *testing.T) {
+	lines := []struct {
+		name string
+		line string
+		kind adapter.Kind
+		role string
+		text string
+	}{
+		{"message", `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"},{"type":"text","text":"world"}]}}`, adapter.KindMessage, "user", "hello\nworld"},
+		{"tool call", `{"type":"response_item","payload":{"type":"custom_tool_call","name":"shell","input":"ls -la"}}`, adapter.KindToolCall, "", "ls -la"},
+		{"tool output", `{"type":"response_item","payload":{"type":"custom_tool_call_output","output":{"ok":true}}}`, adapter.KindToolResult, "", `{"ok":true}`},
+	}
+	for _, c := range lines {
+		step, ok, err := Normalize([]byte(c.line))
+		if err != nil || !ok {
+			t.Errorf("%s: ok=%v err=%v", c.name, ok, err)
+			continue
+		}
+		if step.Kind != c.kind || step.Role != c.role || step.Text != c.text {
+			t.Errorf("%s: %+v", c.name, step)
+		}
+	}
+	for name, line := range map[string]string{
+		"reasoning":     `{"type":"response_item","payload":{"type":"reasoning","encrypted_content":"x"}}`,
+		"token count":   `{"type":"event_msg","payload":{"type":"token_count","info":{}}}`,
+		"turn context":  `{"type":"turn_context","payload":{}}`,
+		"unknown top":   `{"type":"future_kind","payload":{}}`,
+		"empty message": `{"type":"response_item","payload":{"type":"message","role":"user","content":[]}}`,
+	} {
+		if step, ok, err := Normalize([]byte(line)); err != nil || ok {
+			t.Errorf("%s: step=%+v ok=%v err=%v, want skipped", name, step, ok, err)
+		}
+	}
+}
+
+func TestNormalizeEventMsg(t *testing.T) {
+	step, ok, err := Normalize([]byte(`{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"done"}}`))
+	if err != nil || !ok || step.Kind != adapter.KindTaskComplete || step.Text != "done" {
+		t.Fatalf("step=%+v ok=%v err=%v", step, ok, err)
+	}
+}
+
+func TestNormalizeRejectsInvalidJSON(t *testing.T) {
+	if _, _, err := Normalize([]byte(`{`)); err == nil {
+		t.Fatal("invalid JSON accepted")
+	}
+}
+
+func TestHookEvent(t *testing.T) {
+	now := time.Unix(10, 0).UTC()
+	h := ParseHook([]byte(`{"session_id":"s1","cwd":"/repo","transcript_path":"/x/rollout-abc.jsonl","prompt":"hi","tool_name":"shell","tool_input":{"cmd":"ls"},"future_field":1}`))
+	ev := h.Event("codex", protocol.EventPromptSubmit, now)
+	if ev.SessionID != "s1" || ev.CWD != "/repo" || ev.Prompt != "hi" || ev.Type != protocol.EventPromptSubmit {
+		t.Fatalf("event = %+v", ev)
+	}
+	if err := ev.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	tool := h.Event("codex", protocol.EventToolStep, now)
+	if tool.Tool != "shell" || tool.Summary != `{"cmd":"ls"}` {
+		t.Fatalf("tool event = %+v", tool)
+	}
+	fallback := ParseHook([]byte(`{"transcript_path":"/x/rollout-abc.jsonl"}`)).Event("codex", protocol.EventTurnStop, now)
+	if fallback.SessionID != "rollout-abc" {
+		t.Fatalf("fallback session = %q", fallback.SessionID)
+	}
+	if err := ParseHook([]byte(`not json`)).Event("codex", protocol.EventTurnStop, now).Validate(); err == nil {
+		t.Fatal("garbage hook produced a valid event")
+	}
+}
+
+func TestHookSessionSource(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "rollout.jsonl")
+	if err := os.WriteFile(path, []byte(
+		`{"type":"session_meta","payload":{"source":{"subagent":{"other":"guardian"}}}}`+"\n"+
+			`{"type":"response_item","payload":{"type":"message","role":"user","content":[]}}`+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := (HookInput{TranscriptPath: path}).SessionSource(); got != protocol.SourceBackground {
+		t.Fatalf("transcript source = %v", got)
+	}
+	if got := (HookInput{Source: json.RawMessage(`"vscode"`), TranscriptPath: path}).SessionSource(); got != protocol.SourceForeground {
+		t.Fatalf("explicit source = %v", got)
+	}
+	if got := (HookInput{TranscriptPath: filepath.Join(dir, "missing")}).SessionSource(); got != protocol.SourceUnknown {
+		t.Fatalf("missing transcript source = %v", got)
+	}
+}
+
+func TestNormalizeFunctionCall(t *testing.T) {
+	call := `{"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"cmd\":\"ls\"}"}}`
+	step, ok, err := Normalize([]byte(call))
+	if err != nil || !ok || step.Kind != adapter.KindToolCall || step.Tool != "shell" || step.Text == "" {
+		t.Fatalf("call step=%+v ok=%v err=%v", step, ok, err)
+	}
+	out := `{"type":"response_item","payload":{"type":"function_call_output","call_id":"c1","output":"done"}}`
+	step, ok, err = Normalize([]byte(out))
+	if err != nil || !ok || step.Kind != adapter.KindToolResult || step.Text != "done" {
+		t.Fatalf("output step=%+v ok=%v err=%v", step, ok, err)
+	}
+}
+
+func TestSessionStartLaunchReasonFallsBackToTranscript(t *testing.T) {
+	dir := t.TempDir()
+	background := filepath.Join(dir, "background.jsonl")
+	if err := os.WriteFile(background, []byte(`{"type":"session_meta","payload":{"source":{"subagent":{"other":"guardian"}}}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	foreground := filepath.Join(dir, "foreground.jsonl")
+	if err := os.WriteFile(foreground, []byte(`{"type":"session_meta","payload":{"source":"cli"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, launch := range []string{"startup", "resume", "clear"} {
+		hook := HookInput{Source: json.RawMessage(`"` + launch + `"`), TranscriptPath: background}
+		if got := hook.SessionSource(); got != protocol.SourceBackground {
+			t.Errorf("%s + background transcript = %v", launch, got)
+		}
+		hook.TranscriptPath = foreground
+		if got := hook.SessionSource(); got != protocol.SourceForeground {
+			t.Errorf("%s + foreground transcript = %v", launch, got)
+		}
+	}
+}
+
+func TestSessionSourceBudget(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	line := `{"type":"session_meta","payload":{"source":"cli"}}` + "\n"
+	if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := sessionSourceFromTranscript(path, time.Now().Add(time.Second), int64(len(line)/2)); ok {
+		t.Fatal("byte budget ignored")
+	}
+	if _, ok := sessionSourceFromTranscript(path, time.Now().Add(-time.Second), 1<<20); ok {
+		t.Fatal("deadline ignored")
+	}
+	if class, ok := sessionSourceFromTranscript(path, time.Time{}, int64(len(line))); !ok || class != protocol.SourceForeground {
+		t.Fatalf("unbounded exact budget: class=%v ok=%v", class, ok)
+	}
+	if _, ok := sessionSourceFromTranscript(t.TempDir(), time.Time{}, 1<<20); ok {
+		t.Fatal("non-regular transcript accepted")
+	}
+}
+
+func TestSessionSourceExpiredAfterDecodeNotUsed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	if err := os.WriteFile(path, []byte(`{"type":"session_meta","payload":{"source":"cli"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Unix(100, 0)
+	calls := 0
+	now := func() time.Time {
+		calls++
+		if calls < 4 {
+			return start
+		}
+		return start.Add(time.Second) // 解碼完成後已超過期限
+	}
+	class, ok := sessionSourceFromTranscriptAt(path, start.Add(100*time.Millisecond), 1<<20, now)
+	if ok {
+		t.Fatalf("expired lookup accepted: class=%v", class)
+	}
+}
