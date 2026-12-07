@@ -253,7 +253,7 @@ shell_bg_without_trap() { # stdin: shell 腳本；若有背景啟動 & 但同檔
         if (substr(code, j, 1) != "&") continue
         p = (j > 1) ? substr(code, j - 1, 1) : ""
         nx = (j < cn) ? substr(code, j + 1, 1) : ""
-        if (p == ">" || p == "<" || p == ";") continue
+        if (p == ">" || p == "<" || p == ";" || p == "|") continue
         if (nx == "&" || nx == ">" || nx == "^") { j++; continue }
         bg_lines = (bg_lines == "" ? NR : bg_lines "," NR)
         break
@@ -267,7 +267,8 @@ docs_loop_without_timeout() { # stdin: Markdown 文件；印出缺超時保護�
   awk '
     BEGIN {
       sq = "\047"; dq = "\""; bt = "\140"
-      in_fence = 0; fence_len = 0; is_shell = 0
+      in_fence = 0; fence_ch = ""; fence_len = 0; is_shell = 0
+      lp_top = 0; w_cnt = 0
       re_timeout = "(^|[^A-Za-z0-9_])g?timeout[ \t]+((-[A-Za-z][ \t]+[^ \t]+[ \t]+|--[a-z-]+(=[^ \t]+)?[ \t]+|-[A-Za-z]+[ \t]+)*)([0-9]+|\\$)"
       re_alarm = "(^|[^A-Za-z0-9_])alarm([ \t]+|\\()[ \t]*[0-9]+"
       re_read_t = "(^|[^A-Za-z0-9_])read([ \t]+-[A-Za-z]+)*[ \t]+-[A-Za-z]*t[ \t]*[0-9]+"
@@ -282,8 +283,6 @@ docs_loop_without_timeout() { # stdin: Markdown 文件；印出缺超時保護�
       re_bc = "echo[ \t]+[^|]*-[^|]*(>=|>)[ \t]*[0-9][^|]*\\|[ \t]*bc"
       re_env = "[A-Za-z_][A-Za-z0-9_]*=(" dq "[^" dq "]*" dq "|" sq "[^" sq "]*" sq "|[^ \t;|&]*)"
       re_while_read = "(^|[^A-Za-z0-9_])while([ \t]+" re_env ")*[ \t]+read([^A-Za-z0-9_]|$)"
-      re_while_eol = "(^|[^A-Za-z0-9_])while([ \t]+" re_env ")*[ \t]*$"
-      re_lead_read = "^[ \t]*(" re_env "[ \t]+)*read([^A-Za-z0-9_]|$)"
     }
     function strip_sh_comment(s,    n, i, c, prev, isq, idq, out) {
       n = length(s); isq = 0; idq = 0; out = ""
@@ -305,31 +304,65 @@ docs_loop_without_timeout() { # stdin: Markdown 文件；印出缺超時保護�
       }
       return out
     }
-    function count_ticks(s,    t, k) {
-      t = s; sub(/^[ \t]*/, "", t); k = 0
-      while (substr(t, k + 1, 1) == bt) k++
+    function scan_while_read(s, lineno,    n, i, c, isq, idq, uq, cmd_pos, tok, j) {
+      n = length(s); isq = 0; idq = 0; uq = ""
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (isq) { if (c == sq) { uq = uq "Q"; isq = 0 }; continue }
+        if (idq) { if (c == "\\" && i < n) { i++ } else if (c == dq) { uq = uq "Q"; idq = 0 }; continue }
+        if (c == "\\" && i < n) { uq = uq "E"; i++; continue }
+        if (c == sq) { isq = 1; continue }
+        if (c == dq) { idq = 1; continue }
+        uq = uq c
+      }
+      cmd_pos = 1; i = 1; n = length(uq)
+      while (i <= n) {
+        c = substr(uq, i, 1)
+        if (c == " " || c == "\t") { i++; continue }
+        if (index(";|&({", c) > 0) { cmd_pos = 1; i++; continue }
+        if (c == ")" || c == "}") { cmd_pos = 0; i++; continue }
+        j = i
+        while (j <= n && index(" \t;|&(){}", substr(uq, j, 1)) == 0) j++
+        tok = substr(uq, i, j - i); i = j
+        if (!cmd_pos) continue
+        if (tok ~ /^[A-Za-z_][A-Za-z0-9_]*=/) continue
+        if (tok == "while") { lp_top++; lp_stk[lp_top] = "w"; w_cnt++; cmd_pos = 1 }
+        else if (tok == "for" || tok == "until") { lp_top++; lp_stk[lp_top] = "o"; cmd_pos = 0 }
+        else if (tok == "done") { if (lp_top > 0) { if (lp_stk[lp_top] == "w") w_cnt--; lp_top-- }; cmd_pos = 0 }
+        else if (tok == "do" || tok == "then" || tok == "else" || tok == "elif" || tok == "if" || tok == "!" || tok == "time") { cmd_pos = 1 }
+        else if (tok == "read") { if (w_cnt > 0) { if (!has_while_read) loop_line = lineno; has_while_read = 1 }; cmd_pos = 0 }
+        else { cmd_pos = 0 }
+      }
+    }
+    function fence_open(s,    t, ch, k) {
+      t = s; sub(/^[ \t]*/, "", t)
+      ch = substr(t, 1, 1)
+      if (ch != bt && ch != "~") { fch = ""; return 0 }
+      k = 0
+      while (substr(t, k + 1, 1) == ch) k++
+      fch = ch
       return k
     }
     {
       line = $0
-      k = count_ticks(line)
+      k = fence_open(line)
       if (!in_fence) {
         if (k >= 3) {
           rest = line; sub(/^[ \t]*/, "", rest); rest = substr(rest, k + 1)
-          if (index(rest, bt) == 0) {
+          if (fch != bt || index(rest, bt) == 0) {
             sub(/^[ \t]*/, "", rest)
-            in_fence = 1; fence_len = k; block_start = NR
+            in_fence = 1; fence_ch = fch; fence_len = k; block_start = NR
             is_shell = (rest ~ /^(sh|bash)([ \t]|$)/) ? 1 : 0
-            has_while_read = 0; has_timeout = 0; loop_line = 0; wait_read = 0
+            has_while_read = 0; has_timeout = 0; loop_line = 0; lp_top = 0; w_cnt = 0
           }
         }
         next
       }
-      if (k >= fence_len) {
+      if (fch == fence_ch && k >= fence_len) {
         rest = line; sub(/^[ \t]*/, "", rest); rest = substr(rest, k + 1)
         if (rest ~ /^[ \t]*$/) {
           if (is_shell && has_while_read && !has_timeout) print block_start ":" loop_line
-          in_fence = 0; is_shell = 0
+          in_fence = 0; fence_ch = ""; is_shell = 0
           next
         }
       }
@@ -338,16 +371,9 @@ docs_loop_without_timeout() { # stdin: Markdown 文件；印出缺超時保護�
       if (s ~ /^[ \t]*$/) next
       if (s ~ re_while_read) {
         if (!has_while_read) loop_line = NR
-        has_while_read = 1; wait_read = 0
-      } else if (wait_read) {
-        if (s ~ re_lead_read) {
-          if (!has_while_read) loop_line = NR
-          has_while_read = 1
-        }
-        wait_read = 0
-      } else if (s ~ re_while_eol) {
-        wait_read = 1
+        has_while_read = 1
       }
+      scan_while_read(s, NR)
       if (s ~ re_timeout || s ~ re_alarm || s ~ re_read_t || s ~ re_sec1 || s ~ re_sec2 ||
           s ~ re_sub1 || s ~ re_sub2 || s ~ re_date1 || s ~ re_date2 ||
           s ~ re_var1 || s ~ re_var2 || s ~ re_bc) {
@@ -387,18 +413,23 @@ guard_selftest() { # 參數：檢查函式、期望（hit 或 pass）、測試�
   [ -n "$out" ] && got=hit
   [ "$got" = "$2" ] || bad "進程防呆自測失敗（$1）：期望 $2，實際 $got"
 }
-guard_selftest shell_bg_without_trap pass $'set -eu\ncmd1 && cmd2\ncmd1 &>out.log\ncmd1 2>&1\ncmd1 &^ cmd2\necho "a & b"'
+guard_selftest shell_bg_without_trap pass $'set -eu\ncmd1 && cmd2\ncmd1 &>out.log\ncmd1 2>&1\ncmd1 &^ cmd2\ncmd1 |& cmd2\necho "a & b"'
 guard_selftest shell_bg_without_trap pass $'trap "kill $pid 2>/dev/null" EXIT INT TERM\nsleep 10 &\npid=$!'
 guard_selftest shell_bg_without_trap hit $'sleep 10 &\npid=$!'
 guard_selftest shell_bg_without_trap hit $'cmd 2>&1 &\nwait'
+guard_selftest shell_bg_without_trap hit $'cmd1 |& cmd2 &\nwait'
 guard_selftest shell_bg_without_trap hit $'# trap cleanup EXIT\ntrap "" EXIT\nsleep 10 &'
 guard_selftest docs_loop_without_timeout pass $'```sh\ntimeout 20 tail -F log | while IFS= read -r l; do echo "$l"; done\n```'
 guard_selftest docs_loop_without_timeout pass $'```bash\nperl -e '\''alarm 20; exec @ARGV'\'' sh -c '\''while read -r l; do echo "$l"; done'\''\n```'
 guard_selftest docs_loop_without_timeout pass $'```sh\nwhile IFS= read -r l; do [ $((now-armed)) -ge 15000 ] && break; done\n```'
 guard_selftest docs_loop_without_timeout pass $'```sh\nwhile IFS= read -r -t 5 l; do echo "$l"; done\n```'
+guard_selftest docs_loop_without_timeout pass $'~~~sh\nwhile :; do\n  IFS= read -r l || break\n  [ "$SECONDS" -ge 30 ] && break\ndone\n~~~'
+guard_selftest docs_loop_without_timeout pass $'```sh\nwhile kill -0 "$PID"; do sleep 1; done\nread -r confirm\n```'
 guard_selftest docs_loop_without_timeout hit $'```sh\ntail -F "$LOG" | while IFS= read -r l; do echo "+${SECONDS}s $l" > out.log; done\n```'
 guard_selftest docs_loop_without_timeout hit $'```bash\n# timeout 10\nwhile read -r l; do echo "no timeout here"; done\n```'
 guard_selftest docs_loop_without_timeout hit $'```sh\nwhile IFS='\'' '\'' read -r l; do echo "$l"; done\n```'
+guard_selftest docs_loop_without_timeout hit $'~~~sh\nwhile IFS= read -r l; do echo "$l"; done\n~~~'
+guard_selftest docs_loop_without_timeout hit $'```bash\nwhile :; do\n  IFS= read -r l || break\n  echo "$l"\ndone\n```'
 guard_selftest go_test_exec_command pass $'ctx, cancel := context.WithTimeout(t.Context(), time.Second)\nt.Cleanup(cancel)\ncmd := exec.CommandContext(ctx, "node", "-v")'
 guard_selftest go_test_exec_command pass $'// exec.Command("node")\ns := "exec.Command(" /* exec.Command("x") */'
 guard_selftest go_test_exec_command hit $'cmd := exec.Command("node", "-v")'
