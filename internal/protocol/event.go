@@ -158,20 +158,9 @@ type BackgroundFilter struct {
 // DefaultBackgroundFilter 只認顯式的 SIDEEYE_IGNORE。可靠的派工標記確認前不預設任何環境變數名，見 docs/SPEC.md 5.4。
 func DefaultBackgroundFilter() BackgroundFilter { return BackgroundFilter{} }
 
-// Skip 回報該環境下的 session 是否應被忽略。
+// Skip 回報該環境下的 session 是否應被忽略；沒有 session source 時只套用前兩層規則。
 func (f BackgroundFilter) Skip(getenv func(string) string) bool {
-	switch getenv("SIDEEYE_IGNORE") {
-	case "1":
-		return true
-	case "0":
-		return false
-	}
-	for _, name := range f.IgnoreEnv {
-		if getenv(name) != "" {
-			return true
-		}
-	}
-	return false
+	return f.SkipSource(getenv, SourceForeground)
 }
 
 // asciiDigits 排除 Atoi 會接受的正負號。

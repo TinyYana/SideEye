@@ -25,8 +25,14 @@
 
 | 路徑 | 職責 |
 |---|---|
-| `cmd/sideeye/` | 子命令路由：預設 GUI、`emit`、`eval`、`setup`、`version` |
-| `internal/protocol/` | `POST /v1/events` 與 `runtime.json` 型別、背景 worker 過濾 |
+| `cmd/sideeye/` | 子命令路由：預設 GUI、`emit`、`serve`（M1 過渡）、`eval`、`setup`、`version` |
+| `internal/protocol/` | `POST /v1/events` 與 `runtime.json` 型別、SessionSource 與背景 worker 過濾 |
+| `internal/server/` | 本機事件伺服器：loopback／UDS、Bearer Token、請求大小與讀取逾時 |
+| `internal/config/` | `~/.sideeye/config.toml` 與路徑解析 |
+| `internal/jsonl/` | JSONL 偏移量增量讀取、檔案身分與錨點換檔偵測 |
+| `internal/lockfile/` | runtime 與設定檔的跨程序所有權鎖 |
+| `internal/adapter/` | Codex／OMP 上游輸入寬鬆解碼與正規化 |
+| `internal/setup/` | Codex hooks 與 OMP 擴充的非破壞式冪等掛載 |
 | `internal/jsonx/` | 自有 schema 的嚴格 JSON 解碼：大小上限、拒絕未知欄位與尾隨內容 |
 | `internal/observer/` | Stage 1/2 輸出契約；之後加 prompt、驗證閘門、Critic |
 | `internal/pet/` | 角色包契約與 4 級 mood 狀態機；之後加繪製 |
@@ -36,7 +42,7 @@
 | `scripts/` | `harness-lint.sh`、`public-hygiene.allow`、`cross-build.sh` |
 | `.github/` | CI 與 PR 範本 |
 
-依賴方向：`observer` 引用 `pet`；`protocol`、`observer`、`pet` 只另外引用 `jsonx`。
+依賴方向：`observer` 引用 `pet`；`protocol`、`observer`、`pet` 只另外引用 `jsonx`；`server`、`adapter` 引用 `protocol`。
 
 ## 文件索引
 

@@ -7,7 +7,7 @@
 
 SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognitive Observer）。對標 Claude Code 官方外掛 `cc-plugin-you-should-know`，並加上原生桌寵（Neuro-sama 式微表情與吐槽節奏）作為周邊視覺通道。同一份程式另規劃公開 Web Demo 體驗殼，架構見 `ARCHITECTURE.md`。
 
-目前進度：`sideeye version` 與 `emit` 零阻斷骨架、`internal/protocol`、`internal/jsonx`、`internal/observer`、`internal/pet` 的契約型別與測試、依賴探針 `internal/spike/uiprobe` 與 macOS 視窗 Spike `internal/spike/windowprobe`（實測結果見 `MYGO_SPIKE_NOTES.md` 7.5）已實作。本文其餘內容（旁聽、模型審查、驗證閘門、桌寵 GUI、`setup`、`eval`、Web Demo）都是規劃，尚未實作，依第 8 節里程碑推進。
+目前進度：`sideeye version`、`emit`（含有上限的 stdin 與 HTTP 轉發）、`serve`（M1 過渡的無 GUI 事件伺服器）與 `setup`（Codex hooks 與 OMP 擴充的非破壞式冪等掛載）、本機事件協定與伺服器、JSONL 增量讀取、Codex 與 OMP 上游輸入的正規化、`internal/jsonx`、`internal/observer`、`internal/pet` 的契約型別與測試、依賴探針 `internal/spike/uiprobe` 與 macOS 視窗 Spike `internal/spike/windowprobe`（實測結果見 `MYGO_SPIKE_NOTES.md` 7.5）已實作。本文其餘內容（模型審查、驗證閘門、桌寵 GUI、`eval`、Web Demo）都是規劃，尚未實作，依第 8 節里程碑推進。
 
 ### 1.1 雙訊號
 
@@ -42,6 +42,7 @@ SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognit
 |---|---|
 | `sideeye` | GUI 常駐模式：本機事件伺服器、審查管線、桌寵 |
 | `sideeye emit --source <name> --event <type>` | 無 GUI，數毫秒內結束。事件由旗標識別，不等待 `stdin` EOF；M1 起再有上限地讀 `stdin` 轉發給本機常駐實例 |
+| `sideeye serve` | M1 過渡的無 GUI 常駐實例：只啟動本機事件伺服器，GUI 接上後移除 |
 | `sideeye eval` | 離線黃金集回測 |
 | `sideeye setup` | 安裝掛載。使用者主動執行才寫 adapter 設定（1.2 的唯一寫入例外），冪等且非破壞式 |
 | `sideeye version` | 版本 |
@@ -50,7 +51,7 @@ SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognit
 
 - 任何情況（常駐實例沒開、token 失效、逾時、旗標錯誤、輸入亂碼）都 exit 0。
 - 只有 `--source codex --event stop` 輸出 `{"continue":true}`；其他來源與事件 stdout 一律空白，避免宿主把 stdout 注入對話。
-- 不依賴 `stdin` 關閉。宿主送完 JSON 後不一定關閉寫端，等 EOF 會讓 hook 卡住。M1 加入 `stdin` 轉發時，必須有大小上限與讀取逾時，且逾時後照樣 exit 0。骨架已實作以上行為並有回歸測試（寫端保持開啟時仍立即退出）。
+- 不依賴 `stdin` 關閉。宿主送完 JSON 後不一定關閉寫端，等 EOF 會讓 hook 卡住。M1 加入 `stdin` 轉發時，必須有大小上限與讀取逾時，且逾時後照樣 exit 0。骨架已實作以上行為並有回歸測試（寫端保持開啟時仍立即退出）。M1-A 的轉發上限為 256 KiB、總期限 100 ms，HTTP 轉發上限 150 ms；收到完整 JSON 就繼續，超過上限或逾時視為無 payload，照樣 exit 0。
 
 ### 2.2 UI 框架
 
@@ -135,7 +136,8 @@ Stage 2 輸出欄位：`status`、`tag`、`attribution`、`severity`、`mood`、
 ### 5.1 協定
 
 - 常駐實例綁定 `127.0.0.1` 隨機埠（或平台 UDS 與 Named Pipe），產生隨機 Bearer Token。
-- 連線資訊寫入權限 `0600` 的 `~/.sideeye/runtime.json`；讀取端在 Unix 上權限更寬就拒絕。
+- 連線資訊寫入權限 `0600` 的 `~/.sideeye/runtime.json`；讀取端在 Unix 上權限更寬就拒絕。路徑可用 `SIDEEYE_HOME`（資料目錄）與 `SIDEEYE_RUNTIME`（完整檔案路徑）覆寫，僅供隔離與測試；預設仍是 `~/.sideeye`。
+- 伺服器限制單次請求 256 KiB、讀取逾時 2 秒；未帶或帶錯 Bearer Token 一律 401，事件佇列滿時丟棄而不是阻塞。啟動、發布與清理 socket／runtime.json 由跨程序所有權鎖保護；既有路徑不是 socket 時拒絕刪除，清理也只刪除仍屬於自己的檔案。殘留 UDS 只有在 runtime.json 指向它且原 PID 已不存在時才回收；任意 socket 連線失敗不足以證明所有權。
 - 端點 `POST /v1/events`，本文為 `internal/protocol.Event`：`source`、`session_id`、`type`、`cwd`、`ts`，加上依事件類型的 `prompt`、`tool`、`summary`、`transcript_path`。未知欄位一律拒絕。
 - `type` 列舉：`session_start`、`prompt_submit`、`tool_step`、`turn_stop`、`session_end`。
 
@@ -176,7 +178,8 @@ Stage 2 輸出欄位：`status`、`tag`、`attribution`、`severity`、`mood`、
 - 絕不整檔讀入。以 `(session_id, file)` 為鍵，在 SQLite 記錄「最後一個完整列結尾」的 byte offset；每次從該 offset 讀到 EOF。
 - 只處理以換行結尾的完整列。檔案尾端未寫完的列保留不處理，offset 停在它之前，下次補讀。
 - 單列有大小上限；超過上限的列略過並記錄，但 offset 仍前進，避免卡死。不得使用預設 64 KB 上限的掃描器。
-- offset 與由這批列產生的稽核步驟在同一個資料庫交易內提交，中途失敗不會重複或遺漏步驟。
+- offset 與由這批列產生的稽核步驟在同一個資料庫交易內提交，中途失敗不會重複或遺漏步驟。重讀中的 checkpoint 帶 `Replaying`，callback 失敗或尾端半列尚未補齊時仍會用 `Locked` 去重；callback 錯誤路徑也要做來源改寫驗證。掃描期間若同 inode 改寫，錨點與實際交付位元組不符時丟棄 checkpoint 並要求重掃。
+- Codex JSONL 的 `response_item.function_call` 與 `function_call_output` 與 `custom_tool_call` 一樣正規化成工具呼叫與結果步驟。
 - 記錄檔案身分，不只看大小。每個 `(session_id, file)` 同時存：檔案身分（Unix 為 dev 與 inode，Windows 為 volume 序號與 file index）、檔頭錨點（檔案開頭 `min(offset, 4096)` bytes 的雜湊）、尾端錨點（結束於 offset 的最後 `min(offset, 4096)` bytes 的雜湊），兩者連同當時的位元組長度 `n` 一起存。每次讀取前，用存下來的 `n`（固定取自舊 checkpoint，不取新檔長度）去雜湊新檔對應範圍，再比對。短檔純 append 時舊範圍內容不變，不會誤判；任一項不符就視為檔案被換掉，從 0 重新同步，並以內容指紋避免重複產生已鎖定的步驟。
 - 需要處理「原子換檔」：OMP 等宿主會寫暫存檔再 rename 覆蓋同一路徑，新檔長度可能大於或等於舊 offset，只看大小會漏掉。身分變更或前綴雜湊不一致就是換檔訊號。
 - 測試要求：(a) 同路徑重寫後長度不變或變長且前段內容不同，必須偵測並重新同步；(b) 純 append 不得觸發重新同步，包含總長度不足 4096 bytes 的短檔；(c) 截斷到小於 offset 觸發重新同步；(d) 重新同步後已鎖定的稽核步驟不重複。
@@ -190,9 +193,10 @@ Stage 2 輸出欄位：`status`、`tag`、`attribution`、`severity`、`mood`、
 
 ### 5.3 Adapter 2：OhMyPi（`omp`）
 
-- 擴充檔 `~/.omp/agent/extensions/sideeye-omp.ts`（該目錄可能已有 Orca 的 extension，檔名不衝突）；寫入同樣只在使用者執行 `sideeye setup` 時發生，且只新增或更新自己的檔案。
-- fire-and-forget `fetch`，逾時至多 150 ms，任何失敗靜默吞掉。從 `runtime.json` 讀位址與 token。
+- 擴充檔 `~/.omp/agent/extensions/sideeye-omp.ts`（該目錄可能已有 Orca 的 extension，檔名不衝突）；寫入同樣只在使用者執行 `sideeye setup` 時發生，且只新增或更新自己的檔案。路徑以 `OMP_HOME` 優先，未設定才退回 `~/.omp`；既有同檔名但不是 SideEye 標記開頭的檔案一律拒絕覆寫。
+- fire-and-forget `node:http` request，連線＋回應總期限 150 ms，任何失敗靜默吞掉。從 `runtime.json` 讀位址與 token。
 - OMP 的 JSONL 在正規化成稽核日誌之前，先濾掉 `type="custom"` 的列（狀態雜訊）。`[STEP k]` 的編號與 Stage 2 的步數計數都在過濾之後計算，雜訊不得推進步數。同樣用第 5.2 的 offset 規則增量讀取。`type="custom"` 的語意尚未核對 OMP 原始碼。
+- 擴充的路徑解析與 Go 側一致：`SIDEEYE_HOME` 優先於 `~/.sideeye`，runtime 支援 TCP 與 `unix:` UDS；`node:http` 不跟隨重新導向，並以 `setTimeout` + `req.destroy` 加上涵蓋連線與回應的 150 ms 絕對總期限。
 
 ### 5.4 【補丁 #4】過濾無人背景 Worker 與多 Session 路由
 
@@ -201,6 +205,7 @@ Stage 2 輸出欄位：`status`、`tag`、`attribution`、`severity`、`mood`、
   2. 使用者在 `config.toml` 的 `[filter] ignore_env` 設定的環境變數名單（**預設為空**）：名單中任一變數有值就排除。互動來源（`cli`、`vscode`、`custom`）不會繞過這一條。
   3. Codex 的 `source` variant 為 `subagent` 或 `internal` 時排除。
   4. 其餘納入（含 `cli`、`vscode`、`custom` 與未知 variant，見 5.2）。
+- Codex hook 入口以 payload 的 `source` 或 transcript 開頭的 `session_meta.payload.source` 判定 variant；`SessionStart` 的 `source` 是 `startup`／`resume` 等啟動原因，解析成未知 variant 時必須回查 transcript。transcript 查詢有 25 ms 總期限與 8 MiB 掃描上限，且 `SIDEEYE_IGNORE=0` 不執行查詢。OMP extension 以 `SIDEEYE_HOME/config.toml` 的 `[filter].ignore_env` 與 `ctx.agentKind="sub"` 判定，並沿用相同優先序。
 - **`ORCA_PANE_KEY` 不得作為忽略依據。** 經實測（2026-12-07）：Orca 可見的前景互動 TTY 帶有 `ORCA_PANE_KEY`，結構化背景 worker 反而沒有，與最初假設相反。若拿它過濾，會排除使用者正在看的前景對話，同時漏掉背景 worker。回歸測試涵蓋這個情況。
 - 可靠的 Orca 派工標記尚未確認。候選是只出現在派工環境的變數（例如 `ORCA_AGENT_SESSION_SPAWN_TOKEN`），M1 要在前景面板、派工 worker、一般終端機三種情境各量一次實際環境變數，確認後才加進預設名單。實測前，Orca 背景 worker 要靠使用者設定 `SIDEEYE_IGNORE=1` 或自訂名單排除。
 - Core 以 `session_id` 獨立追蹤狀態。桌寵預設盯最新活躍的前景主對話，使用者可切換。
@@ -230,7 +235,13 @@ Claude Code、Antigravity、Custom Bot API 都走同一個 `POST /v1/events`，�
 
 ```
 cmd/sideeye/            子命令路由
-internal/protocol/      事件與 runtime.json 型別、背景過濾
+internal/protocol/      事件與 runtime.json 型別、SessionSource 與背景過濾
+internal/server/        本機事件伺服器：loopback／UDS、Bearer Token、請求上限
+internal/config/        config.toml 與資料目錄路徑
+internal/jsonl/         JSONL 偏移量增量讀取與換檔偵測
+internal/lockfile/      runtime 與設定檔的跨程序所有權鎖
+internal/adapter/       Codex／OMP 上游輸入正規化
+internal/setup/         Codex hooks 與 OMP 擴充的冪等掛載
 internal/jsonx/          自有 schema 的嚴格 JSON 解碼：大小上限、拒絕未知欄位與尾隨內容
 internal/observer/      Stage 1/2 輸出契約（之後加 prompt、閘門、Critic）
 internal/pet/           角色包契約與 mood 狀態機（之後加繪製）
@@ -239,7 +250,7 @@ internal/spike/windowprobe/ 透明穿透與 Panel 焦點 Spike，M2 落地後清
 assets/characters/      角色包
 ```
 
-依賴方向：`observer` 引用 `pet`（mood 列舉）；`protocol`、`observer`、`pet` 都只引用 `jsonx`；`jsonx` 不引用其他內部套件。
+依賴方向：`observer` 引用 `pet`（mood 列舉）；`protocol`、`observer`、`pet` 都只引用 `jsonx`；`server`、`adapter` 引用 `protocol`；`jsonx` 不引用其他內部套件。
 
 ## 8. 里程碑
 

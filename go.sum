@@ -1,3 +1,5 @@
+github.com/BurntSushi/toml v1.5.0 h1:W5quZX/G/csjUnuI8SUYlsHs9M38FC7znL0lIO+DvMg=
+github.com/BurntSushi/toml v1.5.0/go.mod h1:ukJfTF/6rtPPRCnwkur4qwRxa8vTRFBF0uk2lLoLwho=
 github.com/Cyenoch/mygoicons v0.3.0 h1:Zg8JZRG7oa+cK8gqTVYDHs255aDf28LHZf9LwREwAhU=
 github.com/Cyenoch/mygoicons v0.3.0/go.mod h1:Fk42f876uU5G9mFQLWBa8mmtCAJecfVpP8mcvxfqjQA=
 github.com/Cyenoch/mygoui v0.3.1 h1:a5YwJMIOHTZK1fq7+C7MqAtYw8aXb9p/HaZEvxHstiQ=
