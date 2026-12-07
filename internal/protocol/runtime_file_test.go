@@ -18,6 +18,10 @@ func TestSaveRuntimeIsAtomicAndPrivate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !got.Started.Equal(rt.Started) {
+		t.Fatalf("round trip Started = %v, want %v", got.Started, rt.Started)
+	}
+	got.Started = rt.Started
 	if got != rt {
 		t.Fatalf("round trip = %+v, want %+v", got, rt)
 	}

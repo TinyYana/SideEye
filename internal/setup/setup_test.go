@@ -2,6 +2,7 @@ package setup
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TinyYana/SideEye/internal/lockfile"
 )
@@ -486,7 +488,9 @@ func TestOMPIgnoreEnvUsesOnlyFilterSection(t *testing.T) {
 	if err != nil {
 		t.Skip("node 不可用")
 	}
-	if err := exec.Command(node, "--experimental-strip-types", "-e", "").Run(); err != nil {
+	probeCtx, probeCancel := context.WithTimeout(t.Context(), 10*time.Second)
+	t.Cleanup(probeCancel)
+	if err := exec.CommandContext(probeCtx, node, "--experimental-strip-types", "-e", "").Run(); err != nil {
 		t.Skip("node 不支援 --experimental-strip-types")
 	}
 	cases := []struct {
@@ -538,7 +542,9 @@ func TestOMPIgnoreEnvUsesOnlyFilterSection(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "runner.mjs"), []byte(runner), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.Command(node, "--experimental-strip-types", "runner.mjs")
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			t.Cleanup(cancel)
+			cmd := exec.CommandContext(ctx, node, "--experimental-strip-types", "runner.mjs")
 			cmd.Dir = dir
 			for _, entry := range os.Environ() {
 				if strings.HasPrefix(entry, "SIDEEYE_HOME=") || strings.HasPrefix(entry, "SIDEEYE_RUNTIME=") {

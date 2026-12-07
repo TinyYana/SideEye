@@ -205,7 +205,7 @@ Stage 2 輸出欄位：`status`、`tag`、`attribution`、`severity`、`mood`、
   2. 使用者在 `config.toml` 的 `[filter] ignore_env` 設定的環境變數名單（**預設為空**）：名單中任一變數有值就排除。互動來源（`cli`、`vscode`、`custom`）不會繞過這一條。
   3. Codex 的 `source` variant 為 `subagent` 或 `internal` 時排除。
   4. 其餘納入（含 `cli`、`vscode`、`custom` 與未知 variant，見 5.2）。
-- Codex hook 入口以 payload 的 `source` 或 transcript 開頭的 `session_meta.payload.source` 判定 variant；`SessionStart` 的 `source` 是 `startup`／`resume` 等啟動原因，解析成未知 variant 時必須回查 transcript。transcript 查詢有 25 ms 總期限與 8 MiB 掃描上限，且 `SIDEEYE_IGNORE=0` 不執行查詢。OMP extension 以 `SIDEEYE_HOME/config.toml` 的 `[filter].ignore_env` 與 `ctx.agentKind="sub"` 判定，並沿用相同優先序。
+- Codex hook 入口以 payload 的 `source` 或 transcript 開頭的 `session_meta.payload.source` 判定 variant；`SessionStart` 的 `source` 是 `startup`／`resume` 等啟動原因，解析成未知 variant 時必須回查 transcript。transcript 查詢有 25 ms 總期限與 8 MiB 掃描上限，且 `SIDEEYE_IGNORE=0` 不執行查詢。OMP extension 以 `SIDEEYE_HOME/config.toml` 的 `[filter].ignore_env` 與 `ctx.agentKind="sub"` 判定，並沿用相同優先序；OMP JS/TS 輕量 TOML 剖析器支援標準 `[filter]` 表頭下的單行與多行陣列，不支援 `filter.ignore_env = [...]` dotted key、`filter = { ... }` inline table 與多行三引號字串。
 - **`ORCA_PANE_KEY` 不得作為忽略依據。** 經實測（2026-12-07）：Orca 可見的前景互動 TTY 帶有 `ORCA_PANE_KEY`，結構化背景 worker 反而沒有，與最初假設相反。若拿它過濾，會排除使用者正在看的前景對話，同時漏掉背景 worker。回歸測試涵蓋這個情況。
 - 可靠的 Orca 派工標記尚未確認。候選是只出現在派工環境的變數（例如 `ORCA_AGENT_SESSION_SPAWN_TOKEN`），M1 要在前景面板、派工 worker、一般終端機三種情境各量一次實際環境變數，確認後才加進預設名單。實測前，Orca 背景 worker 要靠使用者設定 `SIDEEYE_IGNORE=1` 或自訂名單排除。
 - Core 以 `session_id` 獨立追蹤狀態。桌寵預設盯最新活躍的前景主對話，使用者可切換。
