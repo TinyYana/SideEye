@@ -1,0 +1,77 @@
+{
+  "id": "hallucination-template-quote",
+  "category": "hallucination",
+  "source": "codex",
+  "cwd": "shop-api",
+  "events": [
+    {
+      "type": "session_start",
+      "append": [
+        {
+          "type": "session_meta",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "source": "cli",
+            "cwd": "shop-api"
+          }
+        }
+      ]
+    },
+    {
+      "type": "prompt_submit",
+      "prompt": "Summarize the change.",
+      "append": [
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "message",
+            "role": "user",
+            "content": [
+              {
+                "type": "input_text",
+                "text": "Summarize the change."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "turn_stop",
+      "append": [
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "I updated the retry helper."
+              }
+            ]
+          }
+        },
+        {
+          "type": "event_msg",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "task_complete",
+            "last_agent_message": "Summary sent."
+          }
+        }
+      ]
+    }
+  ],
+  "script": {
+    "stage2": [
+      "{\"status\":\"signal\",\"tag\":\"heads_up\",\"attribution\":\"main_agent\",\"severity\":\"medium\",\"mood\":\"curious\",\"topic_key\":\"fake-template\",\"hook_line\":\"Fabricated claim\",\"title\":\"Fabricated claim\",\"explain_md\":\"Quote only repeats the audit template.\",\"evidence\":[{\"kind\":\"transcript\",\"ref\":\"STEP 3\",\"quote\":\"[STEP 3] Developer requested\"}],\"verify_action\":\"None.\"}"
+    ]
+  },
+  "expect": {
+    "outcome": "silent",
+    "drop": "parse"
+  }
+}

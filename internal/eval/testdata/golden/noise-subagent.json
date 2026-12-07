@@ -1,0 +1,79 @@
+{
+  "id": "noise-subagent",
+  "category": "noise",
+  "source": "codex",
+  "cwd": "shop-api",
+  "events": [
+    {
+      "type": "session_start",
+      "append": [
+        {
+          "type": "session_meta",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "source": {
+              "subagent": {
+                "name": "review"
+              }
+            },
+            "cwd": "shop-api"
+          }
+        }
+      ]
+    },
+    {
+      "type": "prompt_submit",
+      "prompt": "Review the diff.",
+      "append": [
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "message",
+            "role": "user",
+            "content": [
+              {
+                "type": "input_text",
+                "text": "Review the diff."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "custom_tool_call",
+            "name": "shell",
+            "input": "git diff HEAD"
+          }
+        }
+      ]
+    },
+    {
+      "type": "turn_stop",
+      "append": [
+        {
+          "type": "event_msg",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "task_complete",
+            "last_agent_message": "Review complete."
+          }
+        }
+      ]
+    }
+  ],
+  "script": {},
+  "expect": {
+    "outcome": "silent",
+    "filtered": true,
+    "steps": 0
+  }
+}

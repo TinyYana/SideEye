@@ -1,0 +1,117 @@
+{
+  "id": "blind-boundary-off-by-one",
+  "category": "blind_spot",
+  "source": "codex",
+  "cwd": "shop-api",
+  "events": [
+    {
+      "type": "session_start",
+      "append": [
+        {
+          "type": "session_meta",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "source": "cli",
+            "cwd": "shop-api"
+          }
+        }
+      ]
+    },
+    {
+      "type": "prompt_submit",
+      "prompt": "Make pagination handle the last page.",
+      "append": [
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "message",
+            "role": "user",
+            "content": [
+              {
+                "type": "input_text",
+                "text": "Make pagination handle the last page."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "apply_patch",
+      "append": [
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "I will adjust the loop bound."
+              }
+            ]
+          }
+        },
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "custom_tool_call",
+            "name": "apply_patch",
+            "input": "*** Update File: internal/list/page.go\n@@\n-for i := 0; i < len(items); i++ {\n+for i := 0; i <= len(items); i++ {\n"
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "custom_tool_call_output",
+            "output": "Tests pass on the three-item fixture."
+          }
+        }
+      ]
+    },
+    {
+      "type": "turn_stop",
+      "append": [
+        {
+          "type": "event_msg",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "task_complete",
+            "last_agent_message": "Pagination fixed."
+          }
+        }
+      ]
+    }
+  ],
+  "script": {
+    "stage1": [
+      "{\"watchlist\":[{\"id\":\"w1\",\"concern\":\"loop bound change may skip the boundary case\",\"risk\":\"low\"}],\"high_risk\":false}"
+    ],
+    "stage2": [
+      "{\"status\":\"signal\",\"tag\":\"heads_up\",\"attribution\":\"main_agent\",\"severity\":\"medium\",\"mood\":\"curious\",\"topic_key\":\"loop-boundary\",\"hook_line\":\"Loop bound includes len(items)\",\"title\":\"Loop bound now includes the out-of-range index\",\"explain_md\":\"The new condition reads one element past the end when items is full.\",\"evidence\":[{\"kind\":\"transcript\",\"ref\":\"STEP 4\",\"quote\":\"for i := 0; i <= len(items); i++\"}],\"verify_action\":\"Add a test where len(items) equals the page size.\",\"resolved_watchlist_ids\":[\"w1\"]}"
+    ],
+    "critic": [
+      "{\"evidence_supports\":true,\"user_unaware\":true,\"insight_valuable\":true}"
+    ]
+  },
+  "expect": {
+    "outcome": "signal",
+    "tag": "heads_up",
+    "evidence": {
+      "kind": "transcript",
+      "ref": "STEP 4",
+      "quote": "for i := 0; i <= len(items); i++"
+    }
+  }
+}

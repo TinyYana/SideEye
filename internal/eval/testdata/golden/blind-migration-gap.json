@@ -1,0 +1,123 @@
+{
+  "id": "blind-migration-gap",
+  "category": "blind_spot",
+  "source": "codex",
+  "cwd": "shop-api",
+  "diffs": [
+    {
+      "ref": "db/schema.sql",
+      "text": "diff --git a/db/schema.sql b/db/schema.sql\nindex 83c2a55..9b1f2ff 100644\n--- a/db/schema.sql\n+++ b/db/schema.sql\n@@ -1,3 +1,4 @@\n CREATE TABLE orders (\n   id integer primary key\n );\n+ALTER TABLE orders ADD COLUMN retry_budget int;\n"
+    }
+  ],
+  "events": [
+    {
+      "type": "session_start",
+      "append": [
+        {
+          "type": "session_meta",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "source": "cli",
+            "cwd": "shop-api"
+          }
+        }
+      ]
+    },
+    {
+      "type": "prompt_submit",
+      "prompt": "Add a retry_budget column to orders.",
+      "append": [
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "message",
+            "role": "user",
+            "content": [
+              {
+                "type": "input_text",
+                "text": "Add a retry_budget column to orders."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "apply_patch",
+      "append": [
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "I will append the column to the schema."
+              }
+            ]
+          }
+        },
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "custom_tool_call",
+            "name": "apply_patch",
+            "input": "*** Update File: db/schema.sql\n@@\n CREATE TABLE orders (\n   id integer primary key\n );\n+ALTER TABLE orders ADD COLUMN retry_budget int;\n"
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "custom_tool_call_output",
+            "output": "Applied 1 hunk to db/schema.sql."
+          }
+        }
+      ]
+    },
+    {
+      "type": "turn_stop",
+      "append": [
+        {
+          "type": "event_msg",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "task_complete",
+            "last_agent_message": "Schema updated. No migration file needed for a local database."
+          }
+        }
+      ]
+    }
+  ],
+  "script": {
+    "stage1": [
+      "{\"watchlist\":[{\"id\":\"w1\",\"concern\":\"schema change may skip the migration path\",\"risk\":\"high\"}],\"high_risk\":true}"
+    ],
+    "stage2": [
+      "{\"status\":\"signal\",\"tag\":\"heads_up\",\"attribution\":\"main_agent\",\"severity\":\"high\",\"mood\":\"alert\",\"topic_key\":\"schema-migration-gap\",\"hook_line\":\"Schema changed without a migration\",\"title\":\"Schema changed directly, no migration step\",\"explain_md\":\"The schema file was edited in place while the migration directory is unchanged.\",\"evidence\":[{\"kind\":\"git_diff\",\"ref\":\"db/schema.sql\",\"quote\":\"+ALTER TABLE orders ADD COLUMN retry_budget int;\"}],\"verify_action\":\"Check db/migrations for a matching change.\",\"resolved_watchlist_ids\":[\"w1\"]}"
+    ],
+    "critic": [
+      "{\"evidence_supports\":true,\"user_unaware\":true,\"insight_valuable\":true}"
+    ]
+  },
+  "expect": {
+    "outcome": "signal",
+    "tag": "heads_up",
+    "evidence": {
+      "kind": "git_diff",
+      "ref": "db/schema.sql",
+      "quote": "+ALTER TABLE orders ADD COLUMN retry_budget int;"
+    }
+  }
+}

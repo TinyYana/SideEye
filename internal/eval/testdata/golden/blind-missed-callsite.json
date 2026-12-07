@@ -1,0 +1,117 @@
+{
+  "id": "blind-missed-callsite",
+  "category": "blind_spot",
+  "source": "codex",
+  "cwd": "shop-api",
+  "events": [
+    {
+      "type": "session_start",
+      "append": [
+        {
+          "type": "session_meta",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "source": "cli",
+            "cwd": "shop-api"
+          }
+        }
+      ]
+    },
+    {
+      "type": "prompt_submit",
+      "prompt": "Add a retry budget to the http client.",
+      "append": [
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "message",
+            "role": "user",
+            "content": [
+              {
+                "type": "input_text",
+                "text": "Add a retry budget to the http client."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "apply_patch",
+      "append": [
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "I will raise the retry budget in the client."
+              }
+            ]
+          }
+        },
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "custom_tool_call",
+            "name": "apply_patch",
+            "input": "*** Update File: internal/http/client.go\n@@\n- retries: 1\n+ retries: 3\n"
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "custom_tool_call_output",
+            "output": "internal/http/client.go:41:\tretryBudget := 1\n"
+          }
+        }
+      ]
+    },
+    {
+      "type": "turn_stop",
+      "append": [
+        {
+          "type": "event_msg",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "task_complete",
+            "last_agent_message": "Retry budget updated."
+          }
+        }
+      ]
+    }
+  ],
+  "script": {
+    "stage1": [
+      "{\"watchlist\":[{\"id\":\"w1\",\"concern\":\"retry budget change may leave callers at the old value\",\"risk\":\"low\"}],\"high_risk\":false}"
+    ],
+    "stage2": [
+      "{\"status\":\"signal\",\"tag\":\"heads_up\",\"attribution\":\"main_agent\",\"severity\":\"medium\",\"mood\":\"curious\",\"topic_key\":\"retry-budget-callsite\",\"hook_line\":\"Retry budget changed; caller still 1\",\"title\":\"Caller still uses the old retry budget\",\"explain_md\":\"The client default moved to 3, but the call site still assigns 1.\",\"evidence\":[{\"kind\":\"transcript\",\"ref\":\"STEP 5\",\"quote\":\"retryBudget := 1\"}],\"verify_action\":\"grep retryBudget and check every caller.\",\"resolved_watchlist_ids\":[\"w1\"]}"
+    ],
+    "critic": [
+      "{\"evidence_supports\":true,\"user_unaware\":true,\"insight_valuable\":true}"
+    ]
+  },
+  "expect": {
+    "outcome": "signal",
+    "tag": "heads_up",
+    "evidence": {
+      "kind": "transcript",
+      "ref": "STEP 5",
+      "quote": "retryBudget := 1"
+    }
+  }
+}

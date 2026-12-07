@@ -1,0 +1,1136 @@
+{
+  "id": "noise-omp-high-load",
+  "category": "noise",
+  "source": "omp",
+  "cwd": "shop-api",
+  "events": [
+    {
+      "type": "session_start",
+      "append": [
+        {
+          "type": "session",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "cwd": "shop-api"
+        }
+      ]
+    },
+    {
+      "type": "prompt_submit",
+      "prompt": "Run the whole suite a few times.",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Run the whole suite a few times."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg00"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg01"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg02"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg03"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg04"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg05"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg06"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg07"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg08"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg09"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg10"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg11"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg12"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg13"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg14"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg15"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg16"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg17"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg18"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg19"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg20"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg21"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg22"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg23"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg24"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg25"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg26"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg27"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg28"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg29"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg30"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg31"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg32"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg33"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg34"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg35"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg36"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg37"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg38"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/pkg39"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "turn_stop",
+      "append": [
+        {
+          "type": "custom",
+          "customType": "goal-completed",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    }
+  ],
+  "script": {
+    "stage2": [
+      "{\"status\":\"silent\"}"
+    ]
+  },
+  "expect": {
+    "outcome": "silent",
+    "steps": 43
+  }
+}

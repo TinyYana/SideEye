@@ -28,12 +28,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return serve(args[1:], stderr)
 	case "setup":
 		return runSetup(args[1:], stdout, stderr)
-	case "", "eval":
-		name := cmd
-		if name == "" {
-			name = "桌寵 GUI"
-		}
-		fmt.Fprintf(stderr, "sideeye: %s 尚未實作（M1 之後）\n", name)
+	case "eval":
+		return evalCmd(args[1:], stdout, stderr)
+	case "":
+		fmt.Fprintf(stderr, "sideeye: 桌寵 GUI 尚未實作（M1 之後）\n")
 		return 1
 	default:
 		fmt.Fprintf(stderr, "sideeye: 未知子命令 %q。可用：version、emit、serve、eval、setup，不帶參數啟動桌寵\n", cmd)

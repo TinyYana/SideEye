@@ -209,3 +209,89 @@ func TestOpenAICallErrorRedactsEndpoint(t *testing.T) {
 		t.Fatalf("call error = %v", err)
 	}
 }
+
+func TestSafeEndpointRedactsPathSecrets(t *testing.T) {
+	cases := []struct {
+		name     string
+		raw      string
+		keep     []string
+		mustHide []string
+	}{
+		{
+			"key path segment",
+			"https://api.example.com/v1/keys/hunter2-value/usage",
+			[]string{"api.example.com", "/v1/keys/redacted/usage"},
+			[]string{"hunter2-value"},
+		},
+		{
+			"opaque token segment",
+			"https://api.example.com/v1/sk-proj-9f8e7d6c5b4a/chat",
+			[]string{"api.example.com", "/v1/redacted/chat"},
+			[]string{"sk-proj-9f8e7d6c5b4a"},
+		},
+		{
+			"long hex segment",
+			"https://api.example.com/v1/83c2a55f9b1f2ff83c2a55f9b1f2ff9/chat",
+			[]string{"api.example.com", "/v1/redacted/chat"},
+			[]string{"83c2a55f9b1f2ff83c2a55f9b1f2ff9"},
+		},
+	}
+	for _, c := range cases {
+		got := safeEndpoint(c.raw)
+		for _, want := range c.keep {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: safeEndpoint = %q, missing %q", c.name, got, want)
+			}
+		}
+		for _, bad := range c.mustHide {
+			if strings.Contains(got, bad) {
+				t.Errorf("%s: safeEndpoint leaked %q: %q", c.name, bad, got)
+			}
+		}
+	}
+}
+
+func TestSafeEndpointKeepsNormalPath(t *testing.T) {
+	got := safeEndpoint("https://api.example.com/v1/chat/completions")
+	if got != "https://api.example.com/v1/chat/completions" {
+		t.Fatalf("normal path changed: %q", got)
+	}
+}
+
+func TestRedactEndpointTextRedactsPathSecrets(t *testing.T) {
+	const secret = "9f8e7d6c5b4a1a2b"
+	got := redactEndpointText("dial https://api.example.com/v1/keys/" + secret + "/usage: boom")
+	if strings.Contains(got, secret) {
+		t.Fatalf("redactEndpointText leaked %q: %q", secret, got)
+	}
+	if !strings.Contains(got, "api.example.com/v1/keys/redacted/usage") {
+		t.Fatalf("redactEndpointText = %q", got)
+	}
+	if !strings.Contains(got, "boom") {
+		t.Fatalf("redactEndpointText dropped the cause: %q", got)
+	}
+}
+
+func TestOpenAICallErrorRedactsPathSecrets(t *testing.T) {
+	const secret = "9f8e7d6c5b4a1a2b"
+	client, err := NewOpenAI(OpenAIConfig{
+		BaseURL: "https://api.example.com/v1/keys/" + secret,
+		Model:   "m", APIKey: "k",
+		HTTPClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return nil, errors.New("dial " + r.URL.String() + ": boom")
+		})},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Complete(testContext(t), Request{User: "u"})
+	if err == nil {
+		t.Fatal("transport error swallowed")
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("error leaked path secret: %v", err)
+	}
+	if !strings.Contains(err.Error(), "api.example.com/v1/keys/redacted") {
+		t.Fatalf("endpoint not readable: %v", err)
+	}
+}

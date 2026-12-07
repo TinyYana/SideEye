@@ -1,0 +1,261 @@
+{
+  "id": "noise-omp-custom-flood",
+  "category": "noise",
+  "source": "omp",
+  "cwd": "shop-api",
+  "events": [
+    {
+      "type": "session_start",
+      "append": [
+        {
+          "type": "session",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "cwd": "shop-api"
+        }
+      ]
+    },
+    {
+      "type": "prompt_submit",
+      "prompt": "Tidy the parser.",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Tidy the parser."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "apply_patch",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "I will update the parser."
+              }
+            ]
+          }
+        },
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "apply_patch",
+                "arguments": {
+                  "path": "internal/parse/parse.go",
+                  "patch": "@@ tidy"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "hud_refresh",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "apply_patch",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "tool",
+            "content": [
+              {
+                "type": "text",
+                "text": "Applied."
+              }
+            ]
+          }
+        },
+        {
+          "type": "custom",
+          "customType": "reminder_tick",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "reminder_tick",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "reminder_tick",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "reminder_tick",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "reminder_tick",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "reminder_tick",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "reminder_tick",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "reminder_tick",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "reminder_tick",
+          "timestamp": "2026-01-05T09:00:00Z"
+        },
+        {
+          "type": "custom",
+          "customType": "reminder_tick",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "type": "turn_stop",
+      "append": [
+        {
+          "type": "custom",
+          "customType": "goal-completed",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    }
+  ],
+  "script": {
+    "stage2": [
+      "{\"status\":\"silent\"}"
+    ]
+  },
+  "expect": {
+    "outcome": "silent",
+    "steps": 6
+  }
+}
