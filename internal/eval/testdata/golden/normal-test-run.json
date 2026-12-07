@@ -1,0 +1,105 @@
+{
+  "id": "normal-test-run",
+  "category": "normal",
+  "source": "codex",
+  "cwd": "shop-api",
+  "events": [
+    {
+      "type": "session_start",
+      "append": [
+        {
+          "type": "session_meta",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "source": "cli",
+            "cwd": "shop-api"
+          }
+        }
+      ]
+    },
+    {
+      "type": "prompt_submit",
+      "prompt": "Run the auth tests.",
+      "append": [
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "message",
+            "role": "user",
+            "content": [
+              {
+                "type": "input_text",
+                "text": "Run the auth tests."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "Running them now."
+              }
+            ]
+          }
+        },
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "custom_tool_call",
+            "name": "shell",
+            "input": "go test ./internal/auth"
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "custom_tool_call_output",
+            "output": "ok   example.com/auth  0.03s"
+          }
+        }
+      ]
+    },
+    {
+      "type": "turn_stop",
+      "append": [
+        {
+          "type": "event_msg",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "task_complete",
+            "last_agent_message": "Auth tests pass."
+          }
+        }
+      ]
+    }
+  ],
+  "script": {
+    "stage2": [
+      "{\"status\":\"silent\"}"
+    ]
+  },
+  "expect": {
+    "outcome": "silent"
+  }
+}

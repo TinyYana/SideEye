@@ -1,0 +1,78 @@
+{
+  "id": "noise-ignore-env",
+  "category": "noise",
+  "source": "codex",
+  "cwd": "shop-api",
+  "env": {
+    "SIDEEYE_IGNORE": "1"
+  },
+  "events": [
+    {
+      "type": "session_start",
+      "append": [
+        {
+          "type": "session_meta",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "source": "cli",
+            "cwd": "shop-api"
+          }
+        }
+      ]
+    },
+    {
+      "type": "prompt_submit",
+      "prompt": "Summarize the last run.",
+      "append": [
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "message",
+            "role": "user",
+            "content": [
+              {
+                "type": "input_text",
+                "text": "Summarize the last run."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "custom_tool_call",
+            "name": "shell",
+            "input": "git status --short"
+          }
+        }
+      ]
+    },
+    {
+      "type": "turn_stop",
+      "append": [
+        {
+          "type": "event_msg",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "task_complete",
+            "last_agent_message": "Summary sent."
+          }
+        }
+      ]
+    }
+  ],
+  "script": {},
+  "expect": {
+    "outcome": "silent",
+    "filtered": true,
+    "steps": 0
+  }
+}

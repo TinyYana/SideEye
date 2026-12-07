@@ -147,15 +147,73 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 var (
 	urlUserInfo = regexp.MustCompile(`(?i)(https?://)[^/@\s]+@`)
 	urlQuery    = regexp.MustCompile(`(?i)(https?://[^\s?#]+)\?[^\s#]+`)
+	urlInText   = regexp.MustCompile(`(?i)https?://[^\s"'<>()\[\],;]+`)
+	// 常見 API 路徑型金鑰：/<key|keys|token|...>/<secret>，或像憑證的單一路徑段。
+	credentialSegment = regexp.MustCompile(`(?i)^(?:sk|pk|rk|ghp|gho|ghs|github_pat|xox[a-z]|key|tok|secret)[-_].{4,}$`)
+	opaqueSegment     = regexp.MustCompile(`^[A-Za-z0-9_-]{24,}$`)
 )
 
-// safeEndpoint 移除 URL 的 userinfo、query 與 fragment，避免錯誤訊息帶出憑證或 token。
+const redactedSegment = "redacted"
+
+var secretPathNames = map[string]bool{
+	"key": true, "keys": true, "token": true, "tokens": true,
+	"secret": true, "secrets": true, "apikey": true, "api-key": true,
+	"api_key": true, "credential": true, "credentials": true,
+	"authorization": true, "auth": true,
+}
+
+// redactPathSegments 遮蔽路徑中的金鑰片段，其餘 host 與一般路徑保持可讀。
+// 例如 /v1/keys/<secret>/usage 只換掉 <secret>，/v1/chat/completions 不變。
+func redactPathSegments(p string) string {
+	if p == "" || p == "/" {
+		return p
+	}
+	segs := strings.Split(p, "/")
+	for i, seg := range segs {
+		if i > 0 && secretPathNames[strings.ToLower(segs[i-1])] {
+			segs[i] = redactedSegment
+			continue
+		}
+		if looksSecretSegment(seg) {
+			segs[i] = redactedSegment
+		}
+	}
+	return strings.Join(segs, "/")
+}
+
+// looksSecretSegment 只認明顯的憑證形狀：已知前綴，或同時有字母與數字的長不透明字串。
+// 一般檔名與 API 版本路徑不會命中。
+func looksSecretSegment(seg string) bool {
+	if seg == "" || seg == redactedSegment {
+		return false
+	}
+	if credentialSegment.MatchString(seg) {
+		return true
+	}
+	if !opaqueSegment.MatchString(seg) {
+		return false
+	}
+	var digit, alpha bool
+	for _, r := range seg {
+		switch {
+		case r >= '0' && r <= '9':
+			digit = true
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z':
+			alpha = true
+		}
+	}
+	return digit && alpha
+}
+
+// safeEndpoint 移除 URL 的 userinfo、query、fragment 與路徑型金鑰，避免錯誤訊息帶出憑證或 token。
 func safeEndpoint(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return "模型端點"
 	}
 	u.User = nil
+	u.Path = redactPathSegments(u.Path)
+	u.RawPath = ""
 	if u.RawQuery != "" {
 		u.RawQuery = "redacted"
 	}
@@ -163,10 +221,21 @@ func safeEndpoint(raw string) string {
 	return u.String()
 }
 
-// redactEndpointText 清掉任意錯誤字串中的 URL userinfo 與 query token。
+// redactEndpointText 清掉任意錯誤字串中的 URL userinfo、query 與路徑型金鑰。
 func redactEndpointText(s string) string {
 	s = urlUserInfo.ReplaceAllString(s, "$1")
-	return urlQuery.ReplaceAllString(s, "$1?redacted")
+	s = urlQuery.ReplaceAllString(s, "$1?redacted")
+	return urlInText.ReplaceAllStringFunc(s, redactURLPath)
+}
+
+func redactURLPath(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	u.Path = redactPathSegments(u.Path)
+	u.RawPath = ""
+	return u.String()
 }
 
 func safeCause(err error) string {

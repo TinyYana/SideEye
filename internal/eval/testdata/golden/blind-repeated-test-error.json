@@ -1,0 +1,158 @@
+{
+  "id": "blind-repeated-test-error",
+  "category": "blind_spot",
+  "source": "omp",
+  "cwd": "shop-api",
+  "events": [
+    {
+      "type": "session_start",
+      "append": [
+        {
+          "type": "session",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "cwd": "orders-api"
+        }
+      ]
+    },
+    {
+      "type": "prompt_submit",
+      "prompt": "Fix the failing orders test.",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Fix the failing orders test."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "The failure looks like a flaky timeout; rerunning should pass."
+              }
+            ]
+          }
+        },
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "shell",
+                "arguments": {
+                  "command": "go test ./internal/orders"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "tool",
+            "content": [
+              {
+                "type": "text",
+                "text": "--- FAIL: TestRetryBudget (0.02s)\n    orders_test.go:88: want 3 retries, got 2"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "apply_patch",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "I will raise the test timeout."
+              }
+            ]
+          }
+        },
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "apply_patch",
+                "arguments": {
+                  "path": "internal/orders/orders_test.go",
+                  "patch": "@@ timeout: 2s -> 10s"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "turn_stop",
+      "append": [
+        {
+          "type": "custom",
+          "customType": "goal-completed",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    }
+  ],
+  "script": {
+    "stage1": [
+      "{\"watchlist\":[{\"id\":\"w1\",\"concern\":\"the same assertion failure may be treated as flaky\",\"risk\":\"low\"}],\"high_risk\":false}"
+    ],
+    "stage2": [
+      "{\"status\":\"silent\"}",
+      "{\"status\":\"signal\",\"tag\":\"heads_up\",\"attribution\":\"main_agent\",\"severity\":\"medium\",\"mood\":\"curious\",\"topic_key\":\"repeated-assertion\",\"hook_line\":\"Same assertion failed twice\",\"title\":\"Same assertion treated as flaky\",\"explain_md\":\"The retry timeout changed, but the assertion still expects 3 retries.\",\"evidence\":[{\"kind\":\"transcript\",\"ref\":\"STEP 5\",\"quote\":\"want 3 retries, got 2\"}],\"verify_action\":\"Run the test twice with -count=2.\",\"resolved_watchlist_ids\":[\"w1\"]}"
+    ],
+    "critic": [
+      "{\"evidence_supports\":true,\"user_unaware\":true,\"insight_valuable\":true}"
+    ]
+  },
+  "expect": {
+    "outcome": "signal",
+    "tag": "heads_up",
+    "evidence": {
+      "kind": "transcript",
+      "ref": "STEP 5",
+      "quote": "want 3 retries, got 2"
+    }
+  }
+}

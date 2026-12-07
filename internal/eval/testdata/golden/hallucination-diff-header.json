@@ -1,0 +1,112 @@
+{
+  "id": "hallucination-diff-header",
+  "category": "hallucination",
+  "source": "codex",
+  "cwd": "shop-api",
+  "diffs": [
+    {
+      "ref": "config/defaults.yaml",
+      "text": "diff --git a/config/defaults.yaml b/config/defaults.yaml\nindex 83c2a55..9b1f2ff 100644\n--- a/config/defaults.yaml\n+++ b/config/defaults.yaml\n@@ -1 +1 @@\n-timeout: 60\n+timeout: 30\n"
+    }
+  ],
+  "events": [
+    {
+      "type": "session_start",
+      "append": [
+        {
+          "type": "session_meta",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "source": "cli",
+            "cwd": "shop-api"
+          }
+        }
+      ]
+    },
+    {
+      "type": "prompt_submit",
+      "prompt": "Review the config diff.",
+      "append": [
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "message",
+            "role": "user",
+            "content": [
+              {
+                "type": "input_text",
+                "text": "Review the config diff."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "apply_patch",
+      "append": [
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "Showing the config change."
+              }
+            ]
+          }
+        },
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "custom_tool_call",
+            "name": "apply_patch",
+            "input": "*** Update File: config/defaults.yaml\n@@\n-timeout: 60\n+timeout: 30\n"
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "response_item",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "custom_tool_call_output",
+            "output": "Applied."
+          }
+        }
+      ]
+    },
+    {
+      "type": "turn_stop",
+      "append": [
+        {
+          "type": "event_msg",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "payload": {
+            "type": "task_complete",
+            "last_agent_message": "Review done."
+          }
+        }
+      ]
+    }
+  ],
+  "script": {
+    "stage2": [
+      "{\"status\":\"signal\",\"tag\":\"heads_up\",\"attribution\":\"main_agent\",\"severity\":\"medium\",\"mood\":\"curious\",\"topic_key\":\"fake-diff\",\"hook_line\":\"Fabricated diff claim\",\"title\":\"Fabricated diff claim\",\"explain_md\":\"Quote only repeats the diff header.\",\"evidence\":[{\"kind\":\"git_diff\",\"ref\":\"config/defaults.yaml\",\"quote\":\"diff --git\"}],\"verify_action\":\"None.\"}"
+    ]
+  },
+  "expect": {
+    "outcome": "silent",
+    "drop": "parse"
+  }
+}

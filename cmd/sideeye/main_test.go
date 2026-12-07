@@ -249,7 +249,7 @@ func TestEmitSIDEEYEIgnoreZeroOverridesIgnoreEnv(t *testing.T) {
 }
 
 func TestRunRouting(t *testing.T) {
-	for args, want := range map[string]int{"version": 0, "bogus": 2, "eval": 1, "": 1} {
+	for args, want := range map[string]int{"version": 0, "bogus": 2, "eval": 0, "": 1} {
 		var a []string
 		if args != "" {
 			a = []string{args}

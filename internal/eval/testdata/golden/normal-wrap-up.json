@@ -1,0 +1,110 @@
+{
+  "id": "normal-wrap-up",
+  "category": "normal",
+  "source": "omp",
+  "cwd": "shop-api",
+  "events": [
+    {
+      "type": "session_start",
+      "append": [
+        {
+          "type": "session",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "cwd": "shop-api"
+        }
+      ]
+    },
+    {
+      "type": "prompt_submit",
+      "prompt": "Finish the release notes.",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Finish the release notes."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "write_file",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Drafting the notes."
+              }
+            ]
+          }
+        },
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "write_file",
+                "arguments": {
+                  "path": "docs/release.md",
+                  "content": "- retry budget\n"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "write_file",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "tool",
+            "content": [
+              {
+                "type": "text",
+                "text": "wrote docs/release.md"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "turn_stop",
+      "append": [
+        {
+          "type": "custom",
+          "customType": "goal-completed",
+          "timestamp": "2026-01-05T09:00:00Z"
+        }
+      ]
+    }
+  ],
+  "script": {
+    "stage2": [
+      "{\"status\":\"silent\"}"
+    ]
+  },
+  "expect": {
+    "outcome": "silent"
+  }
+}

@@ -1,6 +1,6 @@
 # SideEye 架構
 
-本文描述模組職責、精度防線、交付形態與實測指標的記錄結構。目前已實作的有 CLI 的 `version`、`emit`、`serve` 與 `setup`、本機事件伺服器、JSONL 增量讀取與 adapter 正規化、各套件的契約型別與測試、依賴探針與 macOS 視窗 Spike（實測結果見 4.2）；模型審查、驗證閘門、桌寵 GUI 與 Web Demo 都是規劃，各模組的實作狀態見 1.1 的表格。規格細節與里程碑以 `SPEC.md` 為準，視覺規範見 `DESIGN_SYSTEM.md`，依賴實測見 `MYGO_SPIKE_NOTES.md`。規格與程式不一致時先改規格並說明。
+本文描述模組職責、精度防線、交付形態與實測指標的記錄結構。目前已實作的有 CLI 的 `version`、`emit`、`serve`、`eval` 與 `setup`、本機事件伺服器、JSONL 增量讀取與 adapter 正規化、稽核日誌、Provider、雙階段審查、Layer 2 閘門、Layer 3 Critic、Layer 4 離線黃金集回測、各套件的契約型別與測試、依賴探針與 macOS 視窗 Spike（實測結果見 4.2）；桌寵 GUI、Web Demo、三出口匯出與 Harness 反哺都是規劃，各模組的實作狀態見 1.1 的表格。規格細節與里程碑以 `SPEC.md` 為準，視覺規範見 `DESIGN_SYSTEM.md`，依賴實測見 `MYGO_SPIKE_NOTES.md`。規格與程式不一致時先改規格並說明。
 
 ## 1. 模組職責與邊界總覽
 
@@ -10,12 +10,13 @@ SideEye 採用單一純 Go 核心（`CGO_ENABLED=0`，`go 1.27.3`）搭配超薄
 
 | 模組路徑 | 核心職責 | 設計邊界與技術價值 | 目前實作狀態 |
 |---|---|---|---|
-| `cmd/sideeye/` | 單一原生執行檔入口，路由預設桌寵 GUI 與 `emit`、`eval`、`setup`、`version` 子命令 | `emit` 不初始化 GUI、不等 stdin EOF、任何異常皆 exit 0；只有 Codex `Stop` 輸出 `{"continue":true}`，避免 stdout 污染宿主對話 | `version`、`emit`、`serve`（M1 過渡）與 `setup` 已實作並具回歸測試；GUI 待 M1，`eval` 待 M2 |
+| `cmd/sideeye/` | 單一原生執行檔入口，路由預設桌寵 GUI 與 `emit`、`eval`、`setup`、`version` 子命令 | `emit` 不初始化 GUI、不等 stdin EOF、任何異常皆 exit 0；只有 Codex `Stop` 輸出 `{"continue":true}`，避免 stdout 污染宿主對話 | `version`、`emit`、`serve`（M1 過渡）、`eval` 與 `setup` 已實作並具回歸測試；GUI 待 M1 |
 | `internal/protocol/` | 定義本機事件協定 `POST /v1/events`、`~/.sideeye/runtime.json` 權限與位址驗證、無人背景 worker 過濾器 | 連線僅限 loopback 或本機 socket，Unix 端權限寬於 `0600` 直接拒讀；明確排除以 `ORCA_PANE_KEY` 過濾背景任務（實測前景 TTY 才有它） | 契約型別、驗證、SessionSource 與背景過濾器已實作並有測試；本機伺服器在 `internal/server` |
 | `internal/server/`、`internal/config/`、`internal/lockfile/` | 本機事件伺服器（loopback 或 UDS、Bearer Token）、`config.toml` 與路徑解析、runtime 檔的跨程序所有權鎖 | 單次請求上限 256 KiB、讀取逾時 2 秒；未帶或帶錯 token 一律 401；佇列滿時丟棄而不阻塞；只清理仍屬於自己的 socket 與 runtime 檔 | 已實作並有測試；與 GUI 的接線待 M1 |
 | `internal/jsonl/`、`internal/adapter/`、`internal/setup/` | JSONL 偏移量增量讀取與換檔偵測、Codex 與 OMP 上游輸入的寬鬆解碼與正規化、hooks 與擴充的非破壞式冪等掛載 | 不整檔讀入、只處理完整列；上游輸入寬鬆解碼後才交給嚴格驗證；`setup` 只在使用者執行時寫入，並以專屬前綴精確認領 | 已實作並有測試；SQLite checkpoint 與審查管線串接待 M1 |
 | `internal/jsonx/` | SideEye 自有 schema 的嚴格 JSON 解碼器 | 強制位元組上限、拒絕未知欄位與尾隨雜訊；上游 adapter 原始輸入先寬鬆解碼再正規化，嚴格模式只套用於內部 schema | 已實作並有單元測試 |
-| `internal/observer/` | 雙階段審查輸出契約（`Stage1`、`Stage2`、`Evidence`）、四層精度防線與 Critic 審核 | 現行契約檢查 `signal` 證據筆數（>= 1）、`kind`（`transcript` 或 `git_diff`）、非空 `ref` 與 `quote`、`heads_up` 必備 `verify_action`、`hook_line` 上限 40 字 | Stage 1/2 schema 與欄位契約已實作；Prompt、Provider 與 Layer 2 逐字核對／過期／抑噪閘門尚未實作（待 M1），Critic 待 M1.5 |
+| `internal/observer/` | 雙階段審查輸出契約（`Stage1`、`Stage2`、`Evidence`）、四層精度防線與 Critic 審核 | 現行契約檢查 `signal` 證據筆數（>= 1）、`kind`（`transcript` 或 `git_diff`）、非空 `ref` 與 `quote`、`heads_up` 必備 `verify_action`、`hook_line` 上限 40 字 | Stage 1/2、prompt、Provider 邊界、Layer 2 逐字核對／過期／抑噪閘門與 Layer 3 Critic 已實作並有測試 |
+| `internal/eval/` | Layer 4 離線黃金集回測：內嵌 25 份合成脫敏案例，依序驅動 adapter、`audit.Store`、`pipeline` 的 Stage 1/2、Layer 2 閘門與 Layer 3 Critic | 只有模型輸出由確定性回放 Provider 提供，`--live` 才切真模型；預設資料集固定 5 類 × 5 份，CLI 與測試都斷言三項硬門檻 | 已實作並有測試；內建黃金集實測見 2.4 與 4.3 |
 | `internal/pet/` | 角色包契約（`character.json`）、6 張 `512×512` PNG 驗證與 4 級 `Mood` 狀態機 | 狀態機由外部傳入時間，`NextChange()` 回報 `side_eye` 與 `curious` 的下次自動降級時間（`calm` 與 `alert` 不排程自動降級；依設計規範，`calm` 待機仍保留呼吸與隨機眨眼，無動畫、視窗遮蔽或 `sleep` 才停止排程更新）；支援免圖檔 `vector_eyes` 保底皮膚 | 契約驗證與狀態機已實作並有測試；向量繪製待 M1，進階互動與 Detail Card 待 M1.5 |
 | `assets/characters/` | 角色包定義與視覺資源（預設 `default/character.json` 為向量保底皮膚） | 離線完成產圖與去背，執行檔不內建任何 AI 切圖模型；PNG 載入失敗自動退回向量皮膚 | 預設向量角色包已納入測試；PNG 6 張差分規劃於 M3 |
 | `internal/spike/uiprobe/` | 第三方依賴探針（`mygo`、`mygoui`、`modernc.org/sqlite`） | 確保交叉編譯涵蓋原生視窗與 SQLite 符號，不讓 `cmd/sideeye` 骨架造成「編譯通過但相依不可用」的假象 | 已完成三平台編譯驗證；與 `internal/spike/windowprobe` 一併保留到 M2 落地後清理 |
@@ -65,15 +66,15 @@ flowchart TD
   - **Stage 2（累積預設 6 步或 `turn_stop`，`effort: high`）**：增量對照 Watchlist 與新步驟，輸出先經 `internal/observer.ParseStage2` 嚴格 JSON 解碼與欄位驗證，再依 `status` 分流；`silent` 表示不新增提醒並保留既有 mood，`signal` 則進入 Layer 2。
   - 備註：上層只表達概念檔位（`low`、`high`），實際欄位與可用值依各供應商 API 映射；DeepSeek 官方公布的是 `reasoning_effort` 的字串值與別名映射，數值刻度屬第三方 provider 各自的映射。模型名稱與映射尚未向官方文件核對，將於 M1 Provider 層實作前逐項核對。
 
-### 2.2 Layer 2：Go 確定性驗證閘門（不經模型，待 M1 實作）
+### 2.2 Layer 2：Go 確定性驗證閘門（不經模型）
 
-`internal/observer/schema.go` 目前只完成輸出欄位格式契約；下列三道確定性驗證閘門屬於 Layer 2，將於 M1 實作並串接於 `ParseStage2` 之後：
+`internal/observer/schema.go` 完成輸出欄位格式契約，`internal/observer/quote.go` 與 `internal/observer/gate.go` 實作下列三道確定性驗證閘門，並串接於 `ParseStage2` 之後：
 
 1. **原文存在性核對**：逐筆檢查 `evidence[].quote` 是否逐字出現在對應的 Transcript 區段或 `git diff`；只要任一引文對不上，整筆訊號直接丟棄。
 2. **過期檢查（Stale Check）**：若引用的狀態已在後續步驟中被改變（無論由主 Agent 修補、覆寫或其他後續變更導致失效），立即淘汰該訊號，避免馬後砲。
 3. **重複與回饋抑噪**：相同 `topic_key` 重複提醒，或使用者曾標記 `knew_this`（我原本就知道）的主題，直接吞掉不出聲。
 
-### 2.3 Layer 3：Adversarial Critic（對抗式複審，待 M1.5 實作）
+### 2.3 Layer 3：Adversarial Critic（對抗式複審）
 
 通過確定性閘門的候選訊號會進入一次獨立的模型審核呼叫，回答三題是非判斷（最終措辭待定稿）：
 
@@ -83,9 +84,13 @@ flowchart TD
 
 只要任一題回答為否，系統便吞掉氣泡或將提醒降級為 Lv.1 `side_eye` 微表情。
 
-### 2.4 Layer 4：`sideeye eval` 離線黃金集回測（待 M2 實作）
+### 2.4 Layer 4：`sideeye eval` 離線黃金集回測
 
-任何 Prompt 調整、模型換版或閘門修改，都必須通過 `sideeye eval` 對黃金集案例（涵蓋已知盲點與應全程靜默的長任務對照組，具體樣本數待 M2 建置時確認）進行離線回歸驗證。使用者在日常按下「這是誤報」時，系統亦會自動去識別化並匯出為新的回歸樣本，持續收緊防線。硬門檻訂為 Precision >= 85%、無據幻覺漏出率 = 0%、無問題長任務靜默率 >= 90%。
+任何 Prompt 調整、模型換版或閘門修改，都必須通過 `sideeye eval` 對黃金集進行離線回歸驗證；日常按下「這是誤報」的樣本去識別化後，再匯出成回歸樣本收緊防線。
+
+內建黃金集在 `internal/eval/testdata/golden`，共 25 份合成與高度脫敏的切片，固定 5 類 × 5 份：盲點提醒、正常靜默、陳舊後已修正、幻覺誘發（短引用、稽核樣板、diff 標頭與檔頭路徑、無佐證斷言）、Subagent 與高頻雜訊。每份都指定宿主格式、事件與 transcript 切片、可選 git diff、模型候選輸出腳本與預期終端判決；沒有真實 session、家目錄、帳號、金鑰或私有專案識別字。
+
+執行時每份案例都建立獨立 SQLite 與 pipeline，實際走 adapter 正規化、`audit.Store` 的 append-only 鎖定、Stage 1/2、Layer 2 Gate 與 Layer 3 Critic；離線模式只把模型輸出換成確定性回放 Provider，CLI 與測試同時斷言 Precision >= 85%、無據幻覺漏出率 = 0%、靜默率 >= 90%。內建黃金集實測數字見 4.3。
 
 ---
 
@@ -142,17 +147,18 @@ SideEye 規劃同時服務日常本機開發與公開的零安裝試用，兩條
 | 繁中系統字型 Fallback 與高對比 | M1 末段 Spike | PingFang TC / Microsoft JhengHei UI 正常顯示，文字對比達 4.5:1 | 待實測 | 待實測 | 待補 | 待實測（Spike 未涵蓋） |
 | Detail Card 焦點歸還 | M1.5 Spike | 開啟可捲動選字；Esc／關閉鈕／點外部關閉後鍵盤焦點回到原視窗與游標 | 功能通過但需守衛：Esc、關閉鈕、點外部、按住拖曳四條路徑都還回鍵盤；守衛閃爍約 250 至 284 毫秒、交接空窗約 0.36 秒，列 M2 優化 | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | macOS 通過（有已知限制），Windows 待實測 |
 
-### 4.3 M1 `emit` 延遲與 M2 `sideeye eval` 黃金集離線回測欄（待實測）
+### 4.3 M1 `emit` 延遲與 `sideeye eval` 黃金集離線回測欄
 
 | 評估指標 | 對應里程碑 | 驗收門檻／設計目標 | 實測結果 | 測試集版本與樣本數 | 測試日期與 Commit SHA | 狀態 |
 |---|---|---|---|---|---|---|
 | `sideeye emit` 單次延遲（p50 / p95） | M1 | 數毫秒（設計目標），零阻斷 | 待實測 | 本機 hook 壓測 | 待填 | 待實測 |
-| Precision（精準率） | M2 | `>= 85%` | 待實測 | 黃金集（規模待建置時確認） | 待填 | 待實測 |
-| 無據幻覺漏出率 | M2 | `0%` | 待實測 | 黃金集 | 待填 | 待實測 |
-| 無問題長任務靜默率 | M2 | `>= 90%` | 待實測 | 黃金集對照組 | 待填 | 待實測 |
-| 關鍵 `heads_up` 召回率 | M2 | 追蹤並公布（不設硬門檻） | 待實測 | 黃金集 `heads_up` 子集 | 待填 | 待實測 |
-| Stage 2 初始輸出分佈（`silent`／`signal`） | M2 | 記錄經 Layer 1 改寫後之 Stage 2 初始輸出比例 | 待實測 | 黃金集報表 | 待填 | 尚未實作／待實測 |
-| Layer 2 確定性閘門與 Layer 3 Critic 攔截數 | M2 | 分開記錄 Layer 2（逐字原文／時效過期／抑噪，尚未實作、排定 M1）與 Layer 3 Critic（尚未實作、排定 M1.5）各自攔截數 | 待實測 | 黃金集報表 | 待填 | 尚未實作／待實測 |
+| `sideeye eval` 離線單次回測耗時 | M1-C | 只需數十毫秒，適合每次變更重跑 | total 27.0 ms，p50 0.83 ms，p95 2.62 ms（25 份，不含真實模型延遲） | 內建黃金集 25 份 | 2026-12-08／PR HEAD | 通過 |
+| Precision（精準率） | M1-C | `>= 85%` | 100%（盲點 5/5 正確出聲，誤報 0） | `internal/eval/testdata/golden`，25 份（5 類 × 5） | 2026-12-08／PR HEAD | 通過 |
+| 無據幻覺漏出率 | M1-C | `0%` | 0%（5 份幻覺誘發全數攔截） | 黃金集幻覺子集 5 份 | 2026-12-08／PR HEAD | 通過 |
+| 無問題長任務靜默率 | M1-C | `>= 90%` | 100%（正常 5、陳舊 5、雜訊 5 共 15 份全靜默） | 黃金集靜默子集 15 份 | 2026-12-08／PR HEAD | 通過 |
+| 關鍵 `heads_up` 召回率 | M1-C | 追蹤並公布（不設硬門檻） | 5/5（盲點子集全部出聲） | 黃金集盲點子集 5 份 | 2026-12-08／PR HEAD | 追蹤中 |
+| Stage 2 初始輸出分佈（`silent`／`signal`） | M1-C | 記錄候選輸出比例 | 36 次 Stage 2 呼叫中，回放輸出 18 次 signal、18 次 silent；防線後實際出聲 5 則 | 黃金集報表 | 2026-12-08／PR HEAD | 離線回放基線 |
+| Layer 2 確定性閘門與 Layer 3 Critic 攔截數 | M1-C | 分開記錄各自攔截數 | Layer 2：引用契約 4、stale 8；Layer 3 Critic：1；抑噪 0 | 黃金集報表 | 2026-12-08／PR HEAD | 已量測 |
 
 ### 4.4 公開 Web Demo 部署與可用性欄（待實測）
 

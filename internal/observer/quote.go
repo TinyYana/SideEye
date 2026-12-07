@@ -14,7 +14,11 @@ const MinEvidenceQuoteRunes = 6
 var (
 	transcriptStepPrefix = regexp.MustCompile(`(?i)^\[STEP\s+[0-9]+\]\s*`)
 	transcriptTemplate   = regexp.MustCompile(`(?i)^(?:Developer requested|Participant said|MainAgent said|MainAgent ran[^\n:]*|Tool result|Session metadata|Session started|Session ended|Goal completed|MainAgent started a task|MainAgent finished the task|Event [a-z_]+)(?::\s*)?`)
-	gitDiffTemplateLine  = regexp.MustCompile(`^(?:diff --git(?:\s|$)|index(?:\s|$)|---(?:\s|$)|\+\+\+(?:\s|$)|@@(?:\s|$))`)
+	// diff 的 metadata 只有檔案標頭、hunk 標頭、a/ 與 b/ 路徑前綴；純路徑行不能單獨充當證據。
+	gitDiffHeaderLine = regexp.MustCompile(`^(?:diff --git(?:\s|$)|@@(?:\s|$)|(?:---|\+\+\+)(?:\s|$)|a/|b/)`)
+	// index 行只在真的是 "<hash>..<hash>( <mode>)?" 時才算 metadata。
+	// 不能只比對前綴，否則 "index := 0" 這類真實程式碼會被剝離而誤拒。
+	gitDiffIndexLine = regexp.MustCompile(`(?i)^index\s+[0-9a-f]{7,64}\.\.[0-9a-f]{7,64}(?:\s+[0-7]{6})?\s*$`)
 )
 
 // quoteForMatch 回傳可用來比對原文的實質引用；樣板前綴會被移除，過短或只剩樣板時 false。
@@ -39,7 +43,8 @@ func quotePayload(kind, quote string) string {
 		lines := strings.Split(quote, "\n")
 		kept := make([]string, 0, len(lines))
 		for _, line := range lines {
-			if gitDiffTemplateLine.MatchString(strings.TrimSpace(line)) {
+			trimmed := strings.TrimSpace(line)
+			if gitDiffHeaderLine.MatchString(trimmed) || gitDiffIndexLine.MatchString(trimmed) {
 				continue
 			}
 			kept = append(kept, line)

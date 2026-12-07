@@ -7,7 +7,7 @@
 
 SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognitive Observer）。對標 Claude Code 官方外掛 `cc-plugin-you-should-know`，並加上原生桌寵（Neuro-sama 式微表情與吐槽節奏）作為周邊視覺通道。同一份程式另規劃公開 Web Demo 體驗殼，架構見 `ARCHITECTURE.md`。
 
-目前進度：`sideeye version`、`emit`（含有上限的 stdin 與 HTTP 轉發）、`serve`（M1 過渡的無 GUI 事件伺服器）與 `setup`（Codex hooks 與 OMP 擴充的非破壞式冪等掛載）、本機事件協定與伺服器、JSONL 增量讀取、Codex 與 OMP 上游輸入的正規化、`internal/jsonx`、`internal/observer`、`internal/pet` 的契約型別與測試、依賴探針 `internal/spike/uiprobe` 與 macOS 視窗 Spike `internal/spike/windowprobe`（實測結果見 `MYGO_SPIKE_NOTES.md` 7.5）已實作。本文其餘內容（模型審查、驗證閘門、桌寵 GUI、`eval`、Web Demo）都是規劃，尚未實作，依第 8 節里程碑推進。
+目前進度：`sideeye version`、`emit`（含有上限的 stdin 與 HTTP 轉發）、`serve`（M1 過渡的無 GUI 事件伺服器）與 `setup`（Codex hooks 與 OMP 擴充的非破壞式冪等掛載）、本機事件協定與伺服器、JSONL 增量讀取、Codex 與 OMP 上游輸入的正規化、`internal/jsonx`、`internal/audit`、`internal/pipeline`、`internal/provider`、`internal/observer`（Stage 1/2、Layer 2 Gate、Layer 3 Critic）、`internal/eval` 與 `sideeye eval`（Layer 4 離線黃金集回測）、`internal/pet` 的契約型別與測試、依賴探針 `internal/spike/uiprobe` 與 macOS 視窗 Spike `internal/spike/windowprobe`（實測結果見 `MYGO_SPIKE_NOTES.md` 7.5）已實作。本文其餘內容（桌寵 GUI、Web Demo、三出口匯出與 Harness 反哺）都是規劃，尚未實作，依第 8 節里程碑推進。
 
 ### 1.1 雙訊號
 
@@ -129,6 +129,8 @@ Stage 2 輸出欄位：`status`、`tag`、`attribution`、`severity`、`mood`、
 | 無問題長任務靜默率 | 至少 90% |
 | 追蹤關鍵 `heads_up` 召回率 | 只追蹤並公布，不設門檻 |
 
+`internal/eval` 已實作，內嵌 `testdata/golden` 的 25 份合成脫敏案例（5 類各 5 份：盲點、正常靜默、陳舊修正、幻覺誘發、Subagent 與雜訊隔離）。每份都經過 adapter 正規化、`audit.Store` append-only 鎖定、`pipeline` 的 Stage 1/2、Layer 2 Gate 與 Layer 3 Critic，只有模型輸出由確定性回放 Provider 提供；`--live` 才切換真實 Provider。CLI 與測試都直接斷言三項硬門檻，實測數字記在 `ARCHITECTURE.md` 4.3。
+
 日常按下「這是誤報」的樣本自動去識別化後匯出成回歸樣本。
 
 ## 5. 統一本地事件協定與 Adapters
@@ -243,14 +245,15 @@ internal/lockfile/      runtime 與設定檔的跨程序所有權鎖
 internal/adapter/       Codex／OMP 上游輸入正規化
 internal/setup/         Codex hooks 與 OMP 擴充的冪等掛載
 internal/jsonx/          自有 schema 的嚴格 JSON 解碼：大小上限、拒絕未知欄位與尾隨內容
-internal/observer/      Stage 1/2 輸出契約（之後加 prompt、閘門、Critic）
+internal/observer/      Stage 1/2 輸出契約、prompt、Layer 2 確定性閘門與 Layer 3 Critic
+internal/eval/          Layer 4 離線黃金集回測與內嵌 25 份合成案例
 internal/pet/           角色包契約與 mood 狀態機（之後加繪製）
 internal/spike/uiprobe/ 依賴探針，M2 落地後清理
 internal/spike/windowprobe/ 透明穿透與 Panel 焦點 Spike，M2 落地後清理
 assets/characters/      角色包
 ```
 
-依賴方向：`observer` 引用 `pet`（mood 列舉）；`protocol`、`observer`、`pet` 都只引用 `jsonx`；`server`、`adapter` 引用 `protocol`；`jsonx` 不引用其他內部套件。
+依賴方向：`pipeline` 引用 `audit`、`observer`、`provider`、`pet`、`protocol`、`adapter`、`jsonl`；`eval` 引用 `audit`、`observer`、`pipeline`、`pet`、`protocol`、`provider`；`observer` 引用 `pet`（mood 列舉）；`protocol`、`observer`、`pet` 都只引用 `jsonx`；`server`、`adapter` 引用 `protocol`；`jsonx` 不引用其他內部套件。
 
 ## 8. 里程碑
 
@@ -260,7 +263,8 @@ assets/characters/      角色包
 |---|---|---|
 | M1 | 事件伺服器與 `runtime.json`、`emit` 轉發、Codex adapter 與 `setup` 合併、Stage 1/2 與閘門第 1、2 層、vector 皮膚桌寵與氣泡；透明穿透 Spike（macOS 已完成，Windows 11 待補測） | Codex 對話能在桌寵上看到一則有據的氣泡；Windows 11 的 Spike 結論寫回 `MYGO_SPIKE_NOTES.md` |
 | M1.5 | Detail Card 雙視窗、回饋列、SQLite 帳本、Critic 層、OMP adapter；焦點歸還 Spike（2.3，macOS 已完成，Windows 11 待補測） | 4 個回饋按鈕都落到資料庫；Detail Card 的鍵盤焦點歸還行為在 Windows 11 實測並寫回 `MYGO_SPIKE_NOTES.md` |
-| M2 | `sideeye eval` 與黃金集、三出口匯出、Harness 反哺草稿；公開 Web Demo 體驗殼（見 `ARCHITECTURE.md`） | 第 4 層硬門檻有數字；公開 Demo 網址可用 |
+| M1-C | Layer 4 `sideeye eval`、25 份離線黃金集與 CLI 回歸；Stage 1/2、Layer 2 Gate 與 Layer 3 Critic 的防線實測 | 三項硬門檻在 25 份黃金集上通過（已完成，數字見 `ARCHITECTURE.md` 4.3） |
+| M2 | 三出口匯出、Harness 反哺草稿；公開 Web Demo 體驗殼（見 `ARCHITECTURE.md`） | 公開 Demo 網址可用 |
 | M3 | PNG 差分皮膚、Claude Code 與 Antigravity adapter、Orca 插件邊界整理 | 依 `DESIGN_SYSTEM.md` 的 6 張差分載入通過 |
 
 ## 9. 未決事項
