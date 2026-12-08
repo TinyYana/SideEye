@@ -5,14 +5,14 @@
   var SE = (window.SE = window.SE || {});
 
   var RANK = { calm: 0, side_eye: 1, curious: 2, alert: 3 };
-  var root, body, canvas, ctx, bubble, bubbleText, popover;
+  var root, body, canvas, ctx, tuiEl, bubble, bubbleText, popover;
   var narrowMq = window.matchMedia('(max-width: 640px)');
   var motionMq = window.matchMedia('(prefers-reduced-motion: reduce)');
   var onOpen = function () {};
   var skins = {};
   var skinKey = '2d';
   var skin = null;
-  var dpr = 1, size = 128, drawW = 0, drawH = 0;
+  var dpr = 1, size = 128;
 
   var st = { mood: 'calm', reaction: null, sleeping: false, blink: false, breath: 0, bounce: 0, mouth: 0, lookX: 0, lookY: 0, dt: 0.016 };
   var target = { x: 0, y: 0 };
@@ -26,22 +26,33 @@
   function layout() {
     var narrow = narrowMq.matches;
     dpr = Math.min(window.devicePixelRatio || 1, 3);
-    var m;
-    if (skinKey === 'block') { size = narrow ? 2 : 5; } else { size = narrow ? 76 : 128; }
-    m = skin.metrics(size);
-    drawW = m.w; drawH = m.h;
-    canvas.width = Math.round(m.w * dpr);
-    canvas.height = Math.round(m.h * dpr);
-    canvas.style.setProperty('width', m.w + 'px');
-    canvas.style.setProperty('height', m.h + 'px');
-    ctx = canvas.getContext('2d');
-    ctx.imageSmoothingEnabled = skinKey !== 'block';
+    if (skin && skin.kind === 'tui') {
+      if (canvas) canvas.hidden = true;
+      if (tuiEl) {
+        tuiEl.hidden = false;
+        skin.mount(tuiEl);
+      }
+      dirty = true;
+      return;
+    }
+    if (tuiEl) tuiEl.hidden = true;
+    if (canvas) {
+      canvas.hidden = false;
+      size = narrow ? 76 : 128;
+      var m = skin.metrics(size);
+      canvas.width = Math.round(m.w * dpr);
+      canvas.height = Math.round(m.h * dpr);
+      canvas.style.setProperty('width', m.w + 'px');
+      canvas.style.setProperty('height', m.h + 'px');
+      ctx = canvas.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+    }
     dirty = true;
   }
 
   function pickSkin() {
-    if (skinKey === 'block') return skins.block;
-    return skins.parts || skins.frames || skins.vector;
+    if (skinKey === 'tui') return skins.tui || skins.orb;
+    return skins.parts || skins.frames || skins.orb;
   }
 
   function schedule() {
@@ -79,7 +90,11 @@
     st.lookX += (tx - st.lookX) * k;
     st.lookY += (ty - st.lookY) * k;
 
-    skin.draw(ctx, st, size, dpr);
+    if (skin.kind === 'tui') {
+      if (tuiEl) skin.draw(tuiEl, st);
+    } else if (ctx) {
+      skin.draw(ctx, st, size, dpr);
+    }
     dirty = false;
     schedule();
   }
@@ -163,10 +178,12 @@
   function closePopover() { if (popover) popover.hidden = true; }
 
   function setSkin(key) {
-    skinKey = key === 'block' ? 'block' : '2d';
-    if (!root) return skinKey === 'block' ? 'block' : 'vector';
+    skinKey = key === 'tui' ? 'tui' : '2d';
+    if (root) root.dataset.skin = skinKey;
+    if (!root) return skinKey;
     skin = pickSkin();
     layout();
+    schedule();
     return skin.kind;
   }
 
@@ -202,14 +219,19 @@
   }
 
   function loadManifest(manifest) {
-    // 優先載入分件模型，缺分件時才下載整張差分圖，載入失敗就維持內建向量皮膚，不丟錯
+    // 優先載入分件模型與 TUI 字符包，缺分件時才下載整張差分圖，載入失敗就退回極簡狀態圓點
     if (!manifest) return Promise.resolve();
-    return SE.skins.loadParts(manifest).then(function (parts) {
+    var p2d = SE.skins.loadParts(manifest).then(function (parts) {
       skins.parts = parts || null;
       return parts ? null : SE.skins.loadFrames(manifest);
     }).then(function (frames) {
       skins.frames = frames || null;
-      if (root && skinKey === '2d') { skin = pickSkin(); layout(); }
+    });
+    var ptui = SE.skins.loadTUI(manifest).then(function (tui) {
+      skins.tui = tui || null;
+    });
+    return Promise.all([p2d, ptui]).then(function () {
+      if (root) { skin = pickSkin(); layout(); schedule(); }
     });
   }
 
@@ -218,14 +240,15 @@
     root = document.getElementById('pet');
     body = document.getElementById('pet-body');
     canvas = document.getElementById('pet-canvas');
+    tuiEl = document.getElementById('pet-tui');
     bubble = document.getElementById('pet-bubble');
     bubbleText = document.getElementById('pet-bubble-text');
     popover = document.getElementById('evidence');
     onOpen = opts.onOpen || onOpen;
-    skins.vector = SE.skins.createVector();
-    skins.block = SE.skins.createBlock();
+    skins.orb = SE.skins.createOrb();
     skin = pickSkin();
     layout();
+    root.dataset.skin = skinKey;
     root.hidden = false;
     setSleeping(st.sleeping);
     body.addEventListener('click', function () { if (!suppressClick) onOpen('pet'); });
@@ -243,6 +266,6 @@
     init: init, loadManifest: loadManifest, setSkin: setSkin, setMood: setMood, react: react, say: say, hideBubble: hideBubble,
     setSleeping: setSleeping, openPopover: openPopover, closePopover: closePopover,
     mood: function () { return st.mood; },
-    skinKind: function () { return skin ? skin.kind : 'vector'; }
+    skinKind: function () { return skin ? skin.kind : 'orb'; }
   };
 })();

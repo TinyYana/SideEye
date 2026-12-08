@@ -1,127 +1,191 @@
-/* 方塊精靈：以實心 Unicode 方塊字元定義像素，用整數像素 canvas 繪製
-   每個字元是 2x2 個象限，每個象限是 u 個 CSS 像素；相鄰矩形共用同一條取整邊界，所以沒有橫縫 */
+/* TUI 字符皮膚：從同源 tui.json 載入 28x32 像素格，以真實等寬半塊字元（▀ / ▄ / █）搭配 fg/bg 色票渲染 */
 (function () {
   'use strict';
   var SE = (window.SE = window.SE || {});
 
-  // 象限遮罩：1 左上、2 右上、4 左下、8 右下
-  var MASK = {
-    ' ': 0, '█': 15, '▀': 3, '▄': 12, '▌': 5, '▐': 10,
-    '▘': 1, '▝': 2, '▖': 4, '▗': 8, '▛': 7, '▜': 11, '▙': 13, '▟': 14
+  var DEFAULT_MOODS = {
+    calm: 'idle_open',
+    side_eye: 'side_eye',
+    curious: 'curious',
+    alert: 'alert',
+    blink: 'idle_blink',
+    sleep: 'idle_blink',
+    talk: 'talk_open',
+    smug: 'smug'
   };
-  var QUAD = [[1, 0, 0], [2, 1, 0], [4, 0, 1], [8, 1, 1]];
 
-  // sprite:begin
-  var BODY = [
-    '   ▗▄██████▄▖   ',
-    '  ▟██████████▙  ',
-    ' ▐████████████▌ ',
-    '▗▟████████████▙▖',
-    '▐██████████████▌',
-    '▝▜████████████▛▘',
-    ' ▜████████████▛ ',
-    '  ▀██████████▀  ',
-    '   ▐█▌    ▐█▌   '
-  ];
-  var FEET_FROM = 7;
+  function validColor(v) {
+    return v === '' || (typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v));
+  }
 
-  // 每個表情拆成圖層：eyes 與 mouth 與 brow 各自一組，eyes 可整體位移做視線跟隨
-  // ink 是深色，white 是眼白或高光，accent 是警覺時的語意色，左眼在 4 到 5 欄，右眼在 10 到 11 欄
-  var EYE_L2 = '    ▄▄    ▄▄  ';
-  var EYE_FULL = '    ██    ██  ';
-  var EYE_LOW = '    ▀▀    ▀▀  ';
-  var FACES = {
-    calm: {
-      layers: [['ink', ['', '', EYE_L2, EYE_FULL, EYE_FULL, EYE_LOW]], ['white', ['', '', '', '    ▘     ▘     ']]],
-      mouth: ['', '', '', '', '', '       ▀▀       ']
-    },
-    blink: {
-      layers: [['ink', ['', '', '', '', EYE_LOW]]],
-      mouth: ['', '', '', '', '', '       ▀▀       ']
-    },
-    side_eye: {
-      layers: [
-        ['white', ['', '', '', EYE_FULL, EYE_FULL]],
-        ['ink', ['', '', EYE_L2, '     █     █  ', '     █     █  ']]
-      ],
-      mouth: ['', '', '', '', '', '       ▀▀       ']
-    },
-    curious: {
-      layers: [['ink', ['', '', EYE_L2, EYE_FULL, EYE_FULL, EYE_LOW]], ['white', ['', '', '    ▘     ▘     ', '    ▘     ▘     ']]],
-      mouth: ['', '', '', '', '', '       ▄▄       ']
-    },
-    alert: {
-      layers: [
-        ['white', ['', '', EYE_L2, EYE_FULL, EYE_FULL, EYE_LOW]],
-        ['accent', ['', '', '', '    ▐▌    ▐▌  ', '    ▐▌    ▐▌  ']],
-        ['ink', ['', '   ▄▄▄    ▄▄▄  ']]
-      ],
-      mouth: ['', '', '', '', '', '      ▀▀▀▀      ']
-    },
-    smug: {
-      layers: [['ink', ['', '', '', EYE_L2, EYE_LOW]]],
-      mouth: ['', '', '', '', '', '      ▘▄▄▝      ']
-    },
-    sleep: {
-      layers: [['ink', ['', '', '', '', EYE_LOW]]],
-      mouth: ['', '', '', '', '', '       ▀▀       ']
-    }
-  };
-  var TALK = ['', '', '', '', '', '       ██       '];
-  // sprite:end
-
-  var COLS = 16;
-  var ROWS = BODY.length;
-  var PALETTE = { body: '#00a2c7', feet: '#007491', ink: '#1c2024', white: '#fcfcfd', accent: '#e54d2e' };
-
-  function layer(ctx, rows, color, ox, oy, edge, u0, yBase) {
-    ctx.fillStyle = color;
-    for (var r = 0; r < rows.length; r++) {
-      var row = rows[r];
-      for (var c = 0; c < row.length; c++) {
-        var m = MASK[row.charAt(c)];
-        if (!m) continue;
-        for (var q = 0; q < 4; q++) {
-          if (!(m & QUAD[q][0])) continue;
-          var x0 = (c + ox) * 2 + QUAD[q][1];
-          var y0 = (r + oy) * 2 + QUAD[q][2] + yBase;
-          var px0 = edge(x0), py0 = edge(y0);
-          ctx.fillRect(px0, py0, edge(x0 + 1) - px0, edge(y0 + 1) - py0);
+  function validPack(data) {
+    if (!data || data.schema !== 1 || typeof data.width !== 'number' || typeof data.height !== 'number') return false;
+    if (data.width < 8 || data.height < 8 || data.height % 2 !== 0) return false;
+    if (!data.poses || !Array.isArray(data.poses.idle_open)) return false;
+    var req = ['idle_open', 'idle_blink', 'talk_open', 'side_eye', 'curious', 'smug'];
+    for (var i = 0; i < req.length; i++) {
+      var rows = data.poses[req[i]];
+      if (!Array.isArray(rows) || rows.length !== data.height) return false;
+      for (var y = 0; y < rows.length; y++) {
+        if (!Array.isArray(rows[y]) || rows[y].length !== data.width) return false;
+        for (var x = 0; x < rows[y].length; x++) {
+          if (!validColor(rows[y][x])) return false;
         }
       }
     }
+    return true;
   }
 
-  // 子像素位移用整數單位，視線跟隨最多偏移 1 單位，維持像素銳利
-  function draw(ctx, st, unit, dpr) {
-    var scale = unit * dpr;
-    var edge = function (v) { return Math.round(v * scale); };
-    var W = COLS * 2, H = ROWS * 2 + 4;
-    ctx.clearRect(0, 0, edge(W), edge(H));
-    var key = st.reaction === 'smug' ? 'smug' : st.sleeping ? 'sleep' : (st.blink && st.mood !== 'alert') ? 'blink' : (FACES[st.mood] ? st.mood : 'calm');
-    var face = FACES[key];
-    var yBase = 4 - Math.round(st.breath || 0) - Math.round(st.bounce || 0) * 2; // 往上位移，保留頂部空間
-    var dx = Math.round(Math.max(-1, Math.min(1, (st.lookX || 0) * 1.4)));
-    var dy = 0;
-    ctx.globalAlpha = st.sleeping ? 0.7 : 1;
-    var bodyRows = BODY.slice(0, FEET_FROM), feetRows = BODY.slice(FEET_FROM);
-    layer(ctx, bodyRows, PALETTE.body, 0, 0, edge, 0, yBase);
-    layer(ctx, [].concat(new Array(FEET_FROM).fill(''), feetRows), PALETTE.feet, 0, 0, edge, 0, yBase);
-    for (var i = 0; i < face.layers.length; i++) {
-      layer(ctx, face.layers[i][1], PALETTE[face.layers[i][0]], dx * 0.5, dy, edge, 0, yBase);
+  function parseHalfBlocks(grid, w, h) {
+    var rows = [];
+    for (var r = 0; r < h / 2; r++) {
+      var topRow = grid[2 * r];
+      var botRow = grid[2 * r + 1];
+      var line = [];
+      for (var x = 0; x < w; x++) {
+        var top = topRow[x] || '';
+        var bot = botRow[x] || '';
+        if (!top && !bot) {
+          line.push({ ch: ' ', fg: '', bg: '' });
+        } else if (top && top === bot) {
+          line.push({ ch: '█', fg: top, bg: '' });
+        } else if (top && !bot) {
+          line.push({ ch: '▀', fg: top, bg: '' });
+        } else if (!top && bot) {
+          line.push({ ch: '▄', fg: bot, bg: '' });
+        } else {
+          line.push({ ch: '▀', fg: top, bg: bot });
+        }
+      }
+      rows.push(line);
     }
-    layer(ctx, st.mouth > 0.5 ? TALK : face.mouth, PALETTE.ink, 0, 1, edge, 0, yBase); // 嘴往下一列，離開眼睛底線
-    ctx.globalAlpha = 1;
+    return rows;
   }
 
-  SE.sprite = {
-    cols: COLS,
-    rows: ROWS,
-    width: function (unit) { return COLS * 2 * unit; },
-    height: function (unit) { return (ROWS * 2 + 4) * unit; },
-    draw: draw,
-    faces: FACES,
-    body: BODY,
-    mask: MASK
-  };
+  function resolvePose(pack, st) {
+    var poses = pack.poses;
+    var moods = pack.moods || DEFAULT_MOODS;
+    if (st.sleeping) return poses.idle_blink ? 'idle_blink' : 'idle_open';
+    var serious = st.mood === 'curious' || st.mood === 'alert';
+    if (st.blink) {
+      if (st.mood === 'alert' && poses.alert && poses.idle_blink) return 'alert_blink';
+      if ((serious || st.mood === 'side_eye') && poses.idle_blink) return 'serious_blink';
+      return poses.idle_blink ? 'idle_blink' : 'idle_open';
+    }
+    if (st.reaction === 'smug' && poses.smug) return 'smug';
+    var base = moods[st.mood] && poses[moods[st.mood]] ? moods[st.mood] : (poses[st.mood] ? st.mood : 'idle_open');
+    // curious 與 alert 提醒狀態維持嚴肅神情與一字嘴，不被 talk_open 閃幀覆蓋
+    if (serious) return base;
+    if (st.mouth > 0.5 && poses.talk_open) return 'talk_open';
+    return base;
+  }
+
+  function mergeBlinkRows(topPose, blinkPose, mouthPose) {
+    return topPose.map(function (row, y) {
+      if (y <= 6) return topPose[y];
+      if (y <= 17) return blinkPose[y];
+      return mouthPose[y];
+    });
+  }
+
+  function create(data) {
+    if (!validPack(data)) return null;
+    var w = data.width, h = data.height, halfH = h / 2;
+    var compiled = {};
+    Object.keys(data.poses).forEach(function (name) {
+      compiled[name] = parseHalfBlocks(data.poses[name], w, h);
+    });
+    var mouthSrc = data.poses.curious || data.poses.side_eye || data.poses.idle_open;
+    if (data.poses.idle_blink && mouthSrc) {
+      compiled.serious_blink = parseHalfBlocks(mergeBlinkRows(data.poses.idle_blink, data.poses.idle_blink, mouthSrc), w, h);
+    }
+    if (data.poses.alert && data.poses.idle_blink) {
+      compiled.alert_blink = parseHalfBlocks(mergeBlinkRows(data.poses.alert, data.poses.idle_blink, data.poses.alert), w, h);
+    }
+
+    var mountedHost = null, preEl = null;
+    var cells = null, prevState = null, lastPose = '', lastTransform = '';
+
+    function ensureDom(host) {
+      if (mountedHost === host && preEl) return;
+      mountedHost = host;
+      host.textContent = '';
+      preEl = document.createElement('pre');
+      preEl.className = 'tui-grid';
+      cells = [];
+      prevState = [];
+      for (var r = 0; r < halfH; r++) {
+        var rowEl = document.createElement('div');
+        rowEl.className = 'tui-row';
+        var rowCells = [];
+        var rowPrev = [];
+        for (var x = 0; x < w; x++) {
+          var sp = document.createElement('span');
+          sp.className = 'tui-cell';
+          sp.textContent = ' ';
+          rowEl.appendChild(sp);
+          rowCells.push(sp);
+          rowPrev.push({ ch: ' ', fg: '', bg: '' });
+        }
+        preEl.appendChild(rowEl);
+        cells.push(rowCells);
+        prevState.push(rowPrev);
+      }
+      host.appendChild(preEl);
+      lastPose = '';
+      lastTransform = '';
+    }
+
+    function paintPose(poseName) {
+      if (poseName === lastPose) return;
+      var grid = compiled[poseName] || compiled.idle_open;
+      for (var r = 0; r < halfH; r++) {
+        var row = grid[r];
+        var domRow = cells[r];
+        var prevRow = prevState[r];
+        for (var x = 0; x < w; x++) {
+          var next = row[x];
+          var prev = prevRow[x];
+          if (next.ch === prev.ch && next.fg === prev.fg && next.bg === prev.bg) continue;
+          var el = domRow[x];
+          if (next.ch !== prev.ch) el.textContent = next.ch;
+          if (next.fg !== prev.fg) {
+            if (next.fg) el.style.setProperty('color', next.fg); else el.style.removeProperty('color');
+          }
+          if (next.bg !== prev.bg) {
+            if (next.bg) el.style.setProperty('background-color', next.bg); else el.style.removeProperty('background-color');
+          }
+          prev.ch = next.ch; prev.fg = next.fg; prev.bg = next.bg;
+        }
+      }
+      lastPose = poseName;
+    }
+
+    return {
+      kind: 'tui',
+      width: w,
+      height: h,
+      metrics: function (narrow) {
+        var cw = narrow ? 3 : 4, ch = narrow ? 6 : 8;
+        return { w: w * cw, h: halfH * ch };
+      },
+      mount: function (host) {
+        ensureDom(host);
+        paintPose(lastPose || 'idle_open');
+      },
+      draw: function (host, st) {
+        ensureDom(host);
+        paintPose(resolvePose(data, st));
+        var tx = Math.round((st.lookX || 0) * 3);
+        var ty = Math.round(-((st.bounce || 0) * 14) - (st.breath || 0) * 2);
+        var tr = 'translate(' + tx + 'px, ' + ty + 'px)';
+        if (tr !== lastTransform) {
+          preEl.style.setProperty('transform', tr);
+          lastTransform = tr;
+        }
+      }
+    };
+  }
+
+  SE.sprite = { create: create, parseHalfBlocks: parseHalfBlocks, resolvePose: resolvePose, validPack: validPack };
 })();

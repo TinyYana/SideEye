@@ -14,9 +14,9 @@
   --accent-text: #007491;
   --amber-text: #9e5c00;
   --add-bg: #e6f6eb;
-  --add-text: #218358;
+  --add-text: #18794e;
   --del-bg: #feebe7;
-  --del-text: #d13415;
+  --del-text: #be280c;
   --shadow: 0 8px 28px rgba(28, 32, 36, 0.14);
   --hair: 1px;
   --font: -apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei UI", "Segoe UI", system-ui, sans-serif;
@@ -169,7 +169,18 @@ button[disabled] { opacity: 0.5; cursor: default; }
 .pet-body { padding: 0; border: 0; background: transparent; cursor: grab; display: block; line-height: 0; border-radius: 12px; }
 .pet-body:active { cursor: grabbing; }
 .pet-body canvas { display: block; }
-.pet[data-sleeping="true"] { opacity: 0.6; transform: scale(0.75); transform-origin: right bottom; pointer-events: none; transition: opacity 250ms var(--ease), transform 250ms var(--ease); }
+.pet-body canvas[hidden], .tui-pet[hidden] { display: none; }
+.tui-pet { padding: 16px 4px 0; overflow: visible; position: relative; text-align: left; }
+.tui-grid {
+  margin: 0; padding: 0; overflow: visible;
+  font-family: "SF Mono", Menlo, Monaco, Consolas, ui-monospace, monospace;
+  font-size: 8px; line-height: 1; letter-spacing: 0;
+  font-variant-ligatures: none; font-feature-settings: "liga" 0;
+}
+.tui-row { display: flex; width: 112px; height: 8px; line-height: 8px; white-space: pre; }
+.tui-cell { display: block; flex: none; width: 4px; height: 8px; line-height: 8px; text-align: center; overflow: hidden; }
+.pet[data-sleeping="true"] { opacity: 0.6; pointer-events: none; transition: opacity 250ms var(--ease); }
+.pet[data-sleeping="true"]:not([data-skin="tui"]) { transform: scale(0.75); transform-origin: right bottom; transition: opacity 250ms var(--ease), transform 250ms var(--ease); }
 .bubble { max-width: 280px; background: var(--bg-2); border: var(--hair) solid var(--line-strong); border-radius: 14px 14px 4px 14px; box-shadow: var(--shadow); animation: pop-in 200ms var(--ease); }
 .bubble[hidden], .popover[hidden] { display: none; }
 .bubble-text { display: block; width: 100%; min-height: 44px; padding: 10px 14px; border: 0; background: transparent; text-align: left; font-size: 14px; border-radius: inherit; }
@@ -242,6 +253,10 @@ button[disabled] { opacity: 0.5; cursor: default; }
   .task { min-height: 56px; }
   .tool > summary { min-height: 44px; }
   .pet { right: 12px; bottom: calc(var(--composer-h) + 8px); }
+  .tui-pet { padding: 16px 3px 0; }
+  .tui-grid { font-size: 6px; }
+  .tui-row { width: 84px; height: 6px; line-height: 6px; }
+  .tui-cell { width: 3px; height: 6px; line-height: 6px; }
   .bubble { max-width: min(240px, calc(100vw - 32px)); }
   .popover { position: fixed; left: 12px; right: 12px; bottom: 12px; top: auto; width: auto; max-width: none; max-height: calc(100vh - 96px); overflow-y: auto; }
   .pet[data-flip="down"] .popover { top: auto; bottom: 12px; }

@@ -1,109 +1,64 @@
-/* 角色皮膚，每個皮膚都實作同一個介面，對應後端的 CharacterRenderer 概念：
-     skin.metrics(size)         回傳 { w, h }，單位為 CSS 像素
-     skin.draw(ctx, st, size, dpr)   依狀態 st 繪製；st 的欄位見 pet.js
+/* 角色皮膚，每個皮膚都實作同一個介面：
+     skin.kind                'parts' | 'frames' | 'tui' | 'orb'
+     skin.metrics(size)       回傳 { w, h }，單位為 CSS 像素
+     skin.draw(target, st, size, dpr)   依狀態 st 繪製；st 的欄位見 pet.js
    皮膚只決定怎麼畫，mood、氣泡與動效節奏由 pet.js 共用 */
 (function () {
   'use strict';
   var SE = (window.SE = window.SE || {});
 
-  var INK = '#1c2024', EYE_WHITE = '#fcfcfd', FACE = '#f0f0f3', BODY = '#d9d9e0', RIM = '#e54d2e';
-  var EYE = 72, EYE_Y = 168, EYE_X = [168, 272], PUPIL = 32, BASE = 464;
-
-  // 與 internal/pet 的 VectorRenderer 同一組參數
-  var FACES = {
-    calm: { scale: 1, lid: 0, lx: 0, ly: 0, brow: 0, mw: 24, mh: 8 },
-    side_eye: { scale: 1, lid: 0.3, lx: 0.7, ly: 0, brow: 0, mw: 16, mh: 8 },
-    curious: { scale: 1.1, lid: 0, lx: 0, ly: -0.5, brow: 0, mw: 20, mh: 20 },
-    alert: { scale: 1.2, lid: 0, lx: 0, ly: 0, brow: 1, mw: 32, mh: 8 },
-    smug: { scale: 1, lid: 0.45, lx: 0, ly: -0.3, brow: 0, mw: 40, mh: 12 }
+  var BASE = 464;
+  var ORB_STATUS = {
+    calm: { color: '#b0b4ba', dot: 32, ring: 4, alpha: 0.35 },
+    side_eye: { color: '#00a2c7', dot: 40, ring: 6, alpha: 0.85 },
+    curious: { color: '#ffc53d', dot: 52, ring: 8, alpha: 1 },
+    alert: { color: '#e54d2e', dot: 64, ring: 10, alpha: 1 }
   };
 
-  function lerp(a, b, t) { return a + (b - a) * t; }
-  function rr(ctx, x, y, w, h, r) {
-    ctx.beginPath();
-    ctx.moveTo(x + r, y);
-    ctx.arcTo(x + w, y, x + w, y + h, r);
-    ctx.arcTo(x + w, y + h, x, y + h, r);
-    ctx.arcTo(x, y + h, x, y, r);
-    ctx.arcTo(x, y, x + w, y, r);
-    ctx.closePath();
-  }
-  function stage(ctx, st, size, dpr, drawInner) {
-    var s = (size * dpr) / 512;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, size * dpr, size * dpr);
-    ctx.globalAlpha = st.sleeping ? 0.8 : 1;
-    // 呼吸以腳底為基準做垂直縮放，彈跳往上位移
-    ctx.setTransform(s, 0, 0, s, 0, 0);
-    ctx.translate(256, BASE);
-    ctx.scale(1, 1 + 0.015 * (st.breath || 0));
-    ctx.translate(-256, -BASE - (st.bounce || 0) * 28);
-    drawInner();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.globalAlpha = 1;
-  }
-
-  // 內建向量皮膚：免外部圖檔，永遠可用
-  function createVector() {
-    var cur = null;
+  // 極端無圖邊界下的極簡深色 Radix 狀態圓點（只含深色圓底、狀態環與中心色點，絕不繪製五官或人形輪廓）
+  function createOrb() {
     return {
-      kind: 'vector',
+      kind: 'orb',
       metrics: function (size) { return { w: size, h: size }; },
       draw: function (ctx, st, size, dpr) {
-        var target = FACES[st.reaction === 'smug' ? 'smug' : st.mood] || FACES.calm;
-        var t = cur ? Math.min(1, (st.dt || 0.016) / 0.12) : 1;
-        if (!cur) cur = {};
-        for (var k in target) cur[k] = cur[k] === undefined ? target[k] : lerp(cur[k], target[k], t);
-        var closed = st.blink || st.sleeping;
-        stage(ctx, st, size, dpr, function () {
-          ctx.lineWidth = 4; ctx.strokeStyle = INK; ctx.lineJoin = 'round';
-          // 身體、手、腳
-          ctx.fillStyle = BODY;
-          rr(ctx, 208, 336, 96, 112, 28); ctx.fill(); ctx.stroke();
-          rr(ctx, 196, 440, 52, 24, 12); ctx.fill(); ctx.stroke();
-          rr(ctx, 264, 440, 52, 24, 12); ctx.fill(); ctx.stroke();
-          ctx.beginPath(); ctx.arc(188, 392, 18, 0, 7); ctx.fill(); ctx.stroke();
-          ctx.beginPath(); ctx.arc(324, 392, 18, 0, 7); ctx.fill(); ctx.stroke();
-          // 大頭
-          ctx.fillStyle = FACE;
-          rr(ctx, 96, 80, 320, 256, 64); ctx.fill(); ctx.stroke();
-          // 眼睛
-          for (var i = 0; i < 2; i++) {
-            var cx = EYE_X[i] + EYE / 2, cy = EYE_Y + EYE / 2, e = EYE * cur.scale;
-            ctx.save();
-            if (closed) {
-              ctx.beginPath(); ctx.moveTo(cx - 28, cy + 4); ctx.lineTo(cx + 28, cy + 4); ctx.stroke();
-            } else {
-              ctx.fillStyle = EYE_WHITE; ctx.strokeStyle = cur.brow > 0.5 ? RIM : INK;
-              rr(ctx, cx - e / 2, cy - e / 2, e, e, 24); ctx.fill(); ctx.stroke();
-              ctx.save();
-              rr(ctx, cx - e / 2, cy - e / 2, e, e, 24); ctx.clip();
-              var travel = (e / 2 - PUPIL / 2) * 0.8;
-              var lx = Math.max(-1, Math.min(1, cur.lx + (st.lookX || 0) * 0.5));
-              var ly = Math.max(-1, Math.min(1, cur.ly + (st.lookY || 0) * 0.5));
-              ctx.fillStyle = INK;
-              ctx.beginPath(); ctx.arc(cx + lx * travel, cy + ly * travel, PUPIL / 2, 0, 7); ctx.fill();
-              if (cur.lid > 0.01) {
-                ctx.fillStyle = FACE;
-                ctx.fillRect(cx - e / 2 - 2, cy - e / 2 - 2, e + 4, e * cur.lid + 2);
-                ctx.strokeStyle = INK; ctx.beginPath();
-                ctx.moveTo(cx - e / 2, cy - e / 2 + e * cur.lid); ctx.lineTo(cx + e / 2, cy - e / 2 + e * cur.lid); ctx.stroke();
-              }
-              ctx.restore();
-            }
-            ctx.restore();
-          }
-          // 眉線：外高內低
-          if (cur.brow > 0.05) {
-            ctx.strokeStyle = INK; ctx.globalAlpha *= cur.brow;
-            ctx.beginPath(); ctx.moveTo(160, 148); ctx.lineTo(236, 164); ctx.moveTo(352, 148); ctx.lineTo(276, 164); ctx.stroke();
-            ctx.globalAlpha = st.sleeping ? 0.8 : 1;
-          }
-          // 嘴：說話時高度隨 st.mouth 開合
-          var mh = cur.mh + (st.mouth || 0) * 20;
-          ctx.fillStyle = INK;
-          rr(ctx, 256 - cur.mw / 2, 280 - mh / 2, cur.mw, mh, Math.min(mh / 2, 10)); ctx.fill();
-        });
+        var s = (size * dpr) / 512;
+        var spec = ORB_STATUS[st.mood] || ORB_STATUS.calm;
+        var baseAlpha = st.sleeping ? 0.75 : 1;
+        var ringAlpha = st.sleeping ? 0.35 : spec.alpha;
+        var dotAlpha = st.sleeping ? 0.45 : 1;
+        var dotD = spec.dot + (st.sleeping ? 0 : (st.mouth || 0) * 12);
+
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, size * dpr, size * dpr);
+        ctx.setTransform(s, 0, 0, s, 0, 0);
+        ctx.translate(256, BASE);
+        ctx.scale(1, 1 + 0.015 * (st.breath || 0));
+        ctx.translate(-256, -BASE - (st.bounce || 0) * 28);
+
+        ctx.globalAlpha = baseAlpha;
+        ctx.fillStyle = '#161a22';
+        ctx.strokeStyle = '#646f83';
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.arc(256, 256, 128, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.globalAlpha = ringAlpha;
+        ctx.strokeStyle = spec.color;
+        ctx.lineWidth = spec.ring;
+        ctx.beginPath();
+        ctx.arc(256, 256, 128, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.globalAlpha = dotAlpha;
+        ctx.fillStyle = spec.color;
+        ctx.beginPath();
+        ctx.arc(256, 256, dotD / 2, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.globalAlpha = 1;
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
       }
     };
   }
@@ -236,14 +191,13 @@
     }).catch(function () { return null; });
   }
 
-  function createBlock() {
-    var sp = SE.sprite;
-    return {
-      kind: 'block',
-      metrics: function (unit) { return { w: sp.width(unit), h: sp.height(unit) }; },
-      draw: function (ctx, st, unit, dpr) { ctx.setTransform(1, 0, 0, 1, 0, 0); sp.draw(ctx, st, unit, dpr); }
-    };
+  function loadTUI(manifest) {
+    if (!manifest || !manifest.tui) return Promise.resolve(null);
+    return fetch(manifest.tui)
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) { return data && SE.sprite ? SE.sprite.create(data) : null; })
+      .catch(function () { return null; });
   }
 
-  SE.skins = { createVector: createVector, createBlock: createBlock, loadFrames: loadFrames, loadParts: loadParts };
+  SE.skins = { createOrb: createOrb, loadTUI: loadTUI, loadFrames: loadFrames, loadParts: loadParts };
 })();

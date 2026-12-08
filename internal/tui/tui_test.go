@@ -1,0 +1,236 @@
+package tui
+
+import (
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func defaultPack(t *testing.T) *Pack {
+	t.Helper()
+	p, err := LoadDir(filepath.Join("..", "..", "assets", "characters", "default"))
+	if err != nil {
+		t.Fatalf("LoadDir default tui.json: %v", err)
+	}
+	return p
+}
+
+func TestDefaultTUIPackIntegrityAndPalette(t *testing.T) {
+	p := defaultPack(t)
+	if p.Width < 28 || p.Width > 32 || p.Height < 28 || p.Height > 32 || p.Height%2 != 0 {
+		t.Fatalf("dimensions = %dx%d, want 28-32 cols x even 28-32 rows", p.Width, p.Height)
+	}
+
+	total := p.Width * p.Height
+	idle := p.Poses["idle_open"]
+
+	transparent := 0
+	var hasHair, hasMint, hasAmber, hasSkin, hasHoodie bool
+	for y, row := range idle {
+		for _, hex := range row {
+			if hex == "" {
+				transparent++
+				continue
+			}
+			r, g, b := parseHex(hex)
+			lum := 0.299*float64(r) + 0.587*float64(g) + 0.114*float64(b)
+			if lum < 75 && y < 14 {
+				hasHair = true
+			}
+			if int(g) > int(r)+20 && g > 125 && b > 100 && y >= 9 && y <= 14 {
+				hasMint = true
+			}
+			if r > 145 && g > 75 && b < 115 && int(r)-int(b) > 55 && y >= 14 && y <= 18 {
+				hasAmber = true
+			}
+			if r > 200 && g > 165 && b > 140 && y >= 13 && y <= 21 {
+				hasSkin = true
+			}
+			if int(b) > int(g)+8 && r > 90 && y >= 24 {
+				hasHoodie = true
+			}
+		}
+	}
+
+	ratio := float64(transparent) / float64(total)
+	if ratio < 0.20 || ratio > 0.70 {
+		t.Fatalf("transparent ratio = %.2f, want [0.20, 0.70]", ratio)
+	}
+	if !hasHair || !hasMint || !hasAmber || !hasSkin || !hasHoodie {
+		t.Fatalf("missing character palette features: hair=%v mint=%v amber=%v skin=%v hoodie=%v",
+			hasHair, hasMint, hasAmber, hasSkin, hasHoodie)
+	}
+
+	// 頂部呆毛與底部外套錨點不可為空。
+	topPixels := 0
+	for _, c := range idle[0] {
+		if c != "" {
+			topPixels++
+		}
+	}
+	botPixels := 0
+	for _, c := range idle[p.Height-1] {
+		if c != "" {
+			botPixels++
+		}
+	}
+	if topPixels == 0 || botPixels < p.Width/2 {
+		t.Fatalf("topPixels=%d botPixels=%d, silhouette anchor looks broken", topPixels, botPixels)
+	}
+}
+
+func TestDefaultTUIPackPoseAndExpressionDifferences(t *testing.T) {
+	p := defaultPack(t)
+	idle := p.Poses["idle_open"]
+
+	diffCount := func(a, b [][]string, x0, y0, x1, y1 int) int {
+		n := 0
+		for y := y0; y <= y1; y++ {
+			for x := x0; x <= x1; x++ {
+				if a[y][x] != b[y][x] {
+					n++
+				}
+			}
+		}
+		return n
+	}
+
+	// 每張姿態必須在眼睛（y=14..18）或嘴巴（y=19..20）區域與 idle_open 有實質差異。
+	eyeDiffMin := map[string]int{
+		"idle_blink": 8,
+		"side_eye":   8,
+		"curious":    1,
+		"smug":       8,
+		"alert":      1,
+	}
+	for pose, minDiff := range eyeDiffMin {
+		got := diffCount(idle, p.Poses[pose], 6, 14, 21, 18)
+		if got < minDiff {
+			t.Fatalf("%s eye region diff vs idle_open = %d, want >= %d", pose, got, minDiff)
+		}
+	}
+	for _, pose := range []string{"talk_open", "side_eye", "curious", "smug", "alert"} {
+		got := diffCount(idle, p.Poses[pose], 11, 19, 16, 20)
+		if got < 1 {
+			t.Fatalf("%s mouth region has no diff vs idle_open", pose)
+		}
+	}
+
+	// curious 與 alert 不得保留 idle_open 的微笑弧度，且兩者皆須為與 side_eye 相同的嚴肅一字嘴（y=20 嘴部為乾淨膚色）。
+	for _, pose := range []string{"curious", "alert"} {
+		if diffCount(idle, p.Poses[pose], 11, 19, 16, 20) < 2 {
+			t.Fatalf("%s mouth too similar to idle_open smile", pose)
+		}
+		if diffCount(p.Poses["side_eye"], p.Poses[pose], 11, 18, 16, 20) != 0 {
+			t.Fatalf("%s must share side_eye serious straight mouth", pose)
+		}
+	}
+
+	// curious 與 alert 不可 896 格完全相同：alert 應於眼部對比與右上角警示徽記做出明確區隔。
+	if diffCount(p.Poses["curious"], p.Poses["alert"], 0, 0, p.Width-1, p.Height-1) < 6 {
+		t.Fatalf("curious and alert must be visually distinct")
+	}
+	if diffCount(p.Poses["curious"], p.Poses["alert"], 6, 14, 21, 18) < 3 {
+		t.Fatalf("curious and alert eye region must differ")
+	}
+	for _, y := range []int{3, 4, 6} {
+		if got := p.Poses["alert"][y][25]; got != "#e54d2e" {
+			t.Fatalf("alert badge at (25,%d) = %q, want #e54d2e", y, got)
+		}
+	}
+
+	// 髮夾 '<' (21,10;20,11;21,12) 與 '>' (23,10;24,11;23,12) 須清晰且被 col 22 深髮隔開。
+	for _, pt := range [][2]int{{21, 10}, {20, 11}, {21, 12}, {23, 10}, {24, 11}, {23, 12}} {
+		r, g, b := parseHex(idle[pt[1]][pt[0]])
+		if int(g) <= int(r)+20 || g <= 125 || b <= 100 {
+			t.Fatalf("hairpin pixel (%d,%d) = %s is not mint", pt[0], pt[1], idle[pt[1]][pt[0]])
+		}
+	}
+	for y := 10; y <= 12; y++ {
+		r, g, _ := parseHex(idle[y][22])
+		if int(g) > int(r)+15 {
+			t.Fatalf("hairpin separator (%d,%d) = %s merged chevrons", 22, y, idle[y][22])
+		}
+	}
+
+	// idle_open / talk_open / smug 臉頰（y=18, x=9..10 與 x=17..18）不得出現深色雀斑或貓鬚雜點。
+	for _, pose := range []string{"idle_open", "talk_open", "smug"} {
+		for _, x := range []int{9, 10, 17, 18} {
+			r, g, b := parseHex(p.Poses[pose][18][x])
+			lum := 0.299*float64(r) + 0.587*float64(g) + 0.114*float64(b)
+			if lum < 96 {
+				t.Fatalf("%s cheek (%d,18) = %s is dark freckle noise (lum=%.1f)", pose, x, p.Poses[pose][18][x], lum)
+			}
+		}
+	}
+
+	// idle_blink 左眼不可出現 (8,16)/(10,16) 深色空心方框；y=16 (9,16) 與 (10,16) 須為乾淨膚色。
+	blink := p.Poses["idle_blink"]
+	for _, x := range []int{9, 10, 17, 18} {
+		r, g, b := parseHex(blink[16][x])
+		lum := 0.299*float64(r) + 0.587*float64(g) + 0.114*float64(b)
+		if lum < 120 {
+			t.Fatalf("idle_blink (%d,16) = %s broke closed-eye smoothness", x, blink[16][x])
+		}
+	}
+
+	// 最外圈紫黑髮絲應比內層髮色略亮，確保深色終端背景下輪廓可辨。
+	edgeR, edgeG, edgeB := parseHex(idle[11][1])
+	inR, inG, inB := parseHex(idle[11][3])
+	edgeLum := 0.299*float64(edgeR) + 0.587*float64(edgeG) + 0.114*float64(edgeB)
+	inLum := 0.299*float64(inR) + 0.587*float64(inG) + 0.114*float64(inB)
+	if edgeLum <= inLum {
+		t.Fatalf("outer hair edge lum %.1f should exceed inner hair lum %.1f", edgeLum, inLum)
+	}
+}
+
+func TestRenderANSIAndMoodResolution(t *testing.T) {
+	p := defaultPack(t)
+	for _, pose := range RequiredPoses {
+		out, err := p.RenderANSI(pose)
+		if err != nil {
+			t.Fatalf("RenderANSI(%s): %v", pose, err)
+		}
+		lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+		if len(lines) != p.Height/2 {
+			t.Fatalf("%s ANSI lines = %d, want %d", pose, len(lines), p.Height/2)
+		}
+		for _, want := range []string{"\x1b[38;2;", "\x1b[48;2;", "▀", "▄", "█", "\x1b[0m"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("%s ANSI output missing %q", pose, want)
+			}
+		}
+	}
+	for _, mood := range RequiredMoods {
+		out, err := p.RenderMoodANSI(mood)
+		if err != nil || out == "" {
+			t.Fatalf("RenderMoodANSI(%s) failed: %v", mood, err)
+		}
+	}
+}
+
+func TestParseValidationRejectsMalformedTUI(t *testing.T) {
+	validRow := `["#111111","#222222","#333333","#444444","#555555","#666666","#777777","#888888"]`
+	var rows []string
+	for i := 0; i < 8; i++ {
+		rows = append(rows, validRow)
+	}
+	grid := "[" + strings.Join(rows, ",") + "]"
+	base := `{"schema":1,"id":"test","width":8,"height":8,"moods":{"calm":"idle_open","side_eye":"side_eye","curious":"curious","alert":"curious"},"poses":{"idle_open":` + grid + `,"idle_blink":` + grid + `,"talk_open":` + grid + `,"side_eye":` + grid + `,"curious":` + grid + `,"smug":` + grid + `}}`
+	if _, err := Parse([]byte(base)); err != nil {
+		t.Fatalf("valid 8x8 pack rejected: %v", err)
+	}
+
+	cases := map[string]string{
+		"unknown field": strings.Replace(base, `"schema":1`, `"schema":1,"extra":true`, 1),
+		"odd height":    strings.Replace(base, `"height":8`, `"height":7`, 1),
+		"bad hex":       strings.Replace(base, `"#111111"`, `"red"`, 1),
+		"missing pose":  strings.Replace(base, `"smug":`+grid, `"other":`+grid, 1),
+	}
+	for name, raw := range cases {
+		if _, err := Parse([]byte(raw)); err == nil {
+			t.Errorf("case %s should have failed validation (len=%s)", name, strconv.Itoa(len(raw)))
+		}
+	}
+}

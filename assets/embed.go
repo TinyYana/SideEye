@@ -20,3 +20,8 @@ var DefaultCharacter embed.FS
 func DefaultPack() (fs.FS, error) {
 	return fs.Sub(DefaultCharacter, "characters/default")
 }
+
+// DefaultTUI 只內嵌同源半塊字符包 tui.json，供 cmd/sideeye tui-preview 輕量使用（不含 keshin 分件）。
+//
+//go:embed characters/default/tui.json
+var DefaultTUI []byte
