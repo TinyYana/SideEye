@@ -24,6 +24,7 @@ const (
 	DefaultReplayMaxConcurrency = 8
 	DefaultSessionMaxTurns      = 6
 	DefaultLLMTimeout           = 15 * time.Second
+	MinWriteTimeout             = 75 * time.Second
 	DefaultMaxInputRunes        = 800
 	DefaultAgentMaxTokens       = 512
 	DefaultMaxRequestBytes      = 32 << 10

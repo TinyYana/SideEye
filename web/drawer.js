@@ -4,14 +4,14 @@
   'use strict';
   var SE = (window.SE = window.SE || {});
   var $ = function (id) { return document.getElementById(id); };
-  var drawer, opener, scrim, getSession, lastKind = 'vector';
+  var drawer, opener, scrim, getSession, getToken, lastKind = 'vector';
 
   var GATE = { passed: '通過', dropped: '丟棄', skipped: '未觸發' };
   var REVIEW = { passed: '通過', dropped: '丟棄', downgraded: '降為側目', skipped: '未觸發' };
   var REASON = {
     evidence: '引文不在日誌裡', stale: '問題之後已被補上', cooldown: '同主題冷卻中', suppressed: '已標記知情',
-    silent: '審查後沒有要提醒的事', critic: '複核判定不值得打擾', provider: '模型沒有回應', parse: '模型輸出格式不合',
-    gate: '未通過閘門'
+    backoff: '退避間隔內，暫緩審查', silent: '審查後沒有要提醒的事', critic: '複核判定不值得打擾',
+    provider: '模型沒有回應', parse: '模型輸出格式不合', gate: '未通過閘門'
   };
   var SKIN_TEXT = {
     block: '方塊精靈，由程式內建繪製',
@@ -79,7 +79,19 @@
 
   function refresh() {
     if (drawer.dataset.open !== 'true') return Promise.resolve();
-    return fetch('/api/observer-log?session_id=' + encodeURIComponent(getSession()), { cache: 'no-store' })
+    var tok = getToken ? getToken() : '';
+    if (!tok) {
+      $('trace-empty').hidden = false;
+      $('trace-content').hidden = true;
+      return Promise.resolve();
+    }
+    return fetch('/api/observer-log', {
+      method: 'POST',
+      cache: 'no-store',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-SideEye-Token': tok },
+      body: JSON.stringify({ session_id: getSession() })
+    })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (snap) { if (snap) render(snap); })
       .catch(function () {});
@@ -116,7 +128,8 @@
   }
 
   function init(opts) {
-    drawer = $('drawer'); opener = $('log-open'); scrim = $('scrim'); getSession = opts.getSession;
+    drawer = $('drawer'); opener = $('log-open'); scrim = $('scrim');
+    getSession = opts.getSession; getToken = opts.getToken;
     drawer.dataset.open = 'false';
     opener.addEventListener('click', function () { if (drawer.dataset.open === 'true') close(); else open(); });
     $('log-close').addEventListener('click', close);

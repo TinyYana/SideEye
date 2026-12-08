@@ -539,3 +539,31 @@ func TestPipelineReviewEveryBackoffPerSession(t *testing.T) {
 		t.Fatalf("恢復預設後每步審查，實際 %d", n)
 	}
 }
+
+func TestPipelineTurnStopHonorsBackoff(t *testing.T) {
+	fake := newFakeLLM(t)
+	p, path := armedSession(t, fake, DefaultReviewEvery)
+	p.SetReviewEvery("s1", 10)
+	stage2Calls := func() int { return len(fake.captured("SIDEEYE/STAGE2")) }
+
+	// 累積 4 步（含 armedSession 的 2 步共 4 步 < 10）時，turn_stop 應延後審查。
+	for i := 0; i < 2; i++ {
+		appendTranscript(t, path, codexMessage("assistant", fmt.Sprintf("short turn %d", i)))
+		res := handle(t, p, event("codex", "s1", protocol.EventTurnStop, path, ""))
+		if res.Dropped != "backoff" {
+			t.Fatalf("turn %d dropped = %q, want backoff", i, res.Dropped)
+		}
+	}
+	if n := stage2Calls(); n != 0 {
+		t.Fatalf("退避未滿 10 步時 turn_stop 不應呼叫 Stage 2，實際 %d 次", n)
+	}
+
+	// 再補 6 步使總累積達 10 步，turn_stop 應正常觸發一次 Stage 2。
+	for i := 0; i < 6; i++ {
+		appendTranscript(t, path, codexMessage("assistant", fmt.Sprintf("fill %d", i)))
+	}
+	res := handle(t, p, event("codex", "s1", protocol.EventTurnStop, path, ""))
+	if res.Dropped == "backoff" || stage2Calls() != 1 {
+		t.Fatalf("累積滿 10 步應觸發 Stage 2：dropped=%q calls=%d", res.Dropped, stage2Calls())
+	}
+}

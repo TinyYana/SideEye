@@ -160,10 +160,15 @@
     var apply = button('套用變更', 'primary', function () { lock(); onApply(); });
     var check = button('先停下來檢查', '', function () { onCheck(); });
     function lock() { apply.disabled = true; check.disabled = true; }
+    function unlock() { apply.disabled = false; check.disabled = false; }
     row.appendChild(apply);
     row.appendChild(check);
     turn.append(row);
-    return { row: row, lock: lock, remove: function () { row.remove(); } };
+    return { row: row, lock: lock, unlock: unlock, remove: function () { row.remove(); } };
+  }
+
+  function lockDecisions() {
+    thread.querySelectorAll('.decide button').forEach(function (b) { b.disabled = true; });
   }
 
   // 沒有旁觀者時事後揭示剛才漏掉的代價
@@ -201,6 +206,6 @@
   SE.thread = {
     init: init, clear: clear, begin: begin, alive: alive, wait: wait, user: user, agent: agent,
     highlight: highlight, unhighlight: unhighlight, expandAll: expandAll, status: status,
-    decide: decide, retro: retro, nextTasks: nextTasks, button: button, el: el, toolBlock: toolBlock
+    decide: decide, lockDecisions: lockDecisions, retro: retro, nextTasks: nextTasks, button: button, el: el, toolBlock: toolBlock
   };
 })();

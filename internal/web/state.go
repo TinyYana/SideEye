@@ -1,6 +1,9 @@
 package web
 
 import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"sort"
 	"strconv"
 	"strings"
@@ -59,11 +62,24 @@ type VisitorSnapshot struct {
 }
 
 type visitorState struct {
+	token        string
 	suppressed   map[string]bool
 	dismissLevel int
 	feedback     map[string]int64
 	trace        *SessionTrace // 寫入後不可再修改，只整個替換
 	lastSeen     time.Time
+}
+
+const sessionTokenBytes = 32
+
+var dummyTokenBytes = make([]byte, sessionTokenBytes*2)
+
+func generateSessionToken() string {
+	b := make([]byte, sessionTokenBytes)
+	if _, err := rand.Read(b); err != nil {
+		panic("crypto/rand failed: " + err.Error())
+	}
+	return hex.EncodeToString(b)
 }
 
 // visitorStore 保存每個訪客會話的抑噪、退避與最近一次軌跡。只在記憶體，數量與存活時間都有上限。
@@ -119,7 +135,7 @@ func (v *visitorStore) lookupLocked(id string, now time.Time, create bool) *visi
 		}
 		delete(v.m, oldest)
 	}
-	st := &visitorState{suppressed: map[string]bool{}, feedback: map[string]int64{}}
+	st := &visitorState{token: generateSessionToken(), suppressed: map[string]bool{}, feedback: map[string]int64{}}
 	v.m[id] = st
 	return st
 }
@@ -157,6 +173,66 @@ func snapshotOf(id string, st *visitorState) VisitorSnapshot {
 
 func (v *visitorStore) setTrace(id string, now time.Time, tr *SessionTrace) {
 	v.update(id, now, func(st *visitorState) { st.trace = tr })
+}
+
+// clearTrace 在 SideEye 關閉時清除既有軌跡，且不為不存在的會話建立新項目。
+func (v *visitorStore) clearTrace(id string, now time.Time) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if st := v.lookupLocked(id, now, false); st != nil {
+		st.trace = nil
+		st.lastSeen = now
+	}
+}
+
+// tokenFor 在首次建立會話時核發隨機高熵憑證；若會話已存在，只在請求帶上相符憑證時才回傳，
+// 避免知道 session_id 的第三方重新取得他人會話憑證。
+func (v *visitorStore) tokenFor(id, presented string, now time.Time) (string, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if st := v.lookupLocked(id, now, false); st != nil {
+		st.lastSeen = now
+		if presented != "" && constantTimeTokenEqual(st.token, presented) {
+			return st.token, true
+		}
+		return "", false
+	}
+	st := v.lookupLocked(id, now, true)
+	st.lastSeen = now
+	return st.token, true
+}
+
+// verifySnapshot 以常數時間比對會話憑證，通過才回傳該會話的觀察者紀錄快照。
+func (v *visitorStore) verifySnapshot(id, presented string, now time.Time) (VisitorSnapshot, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	st := v.lookupLocked(id, now, false)
+	if st == nil {
+		_ = subtle.ConstantTimeCompare(dummyTokenBytes, []byte(presented))
+		return VisitorSnapshot{}, false
+	}
+	if !constantTimeTokenEqual(st.token, presented) {
+		return VisitorSnapshot{}, false
+	}
+	st.lastSeen = now
+	return snapshotOf(id, st), true
+}
+
+func constantTimeTokenEqual(expected, presented string) bool {
+	if len(expected) == 0 || len(expected) != len(presented) {
+		_ = subtle.ConstantTimeCompare(dummyTokenBytes, []byte(presented))
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(expected), []byte(presented)) == 1
+}
+
+// reviewEvery 回傳該會話目前生效的審查步距；不存在時回傳預設步距。
+func (v *visitorStore) reviewEvery(id string, now time.Time) int64 {
+	snap, ok := v.snapshot(id, now)
+	if !ok {
+		return reviewEveryFor(0)
+	}
+	return snap.ReviewEvery
 }
 
 // suppressedTopics 回傳該會話已抑噪的 topic_key，供新建管線時載入閘門。

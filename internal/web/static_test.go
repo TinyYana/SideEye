@@ -96,8 +96,25 @@ func TestInteractionCopyAndSessionId(t *testing.T) {
 		t.Errorf("session id must come from crypto, not Math.random")
 	}
 	drawer := readWeb(t, "drawer.js")
-	if !strings.Contains(drawer, "/api/observer-log") {
-		t.Errorf("drawer must read /api/observer-log")
+	if !strings.Contains(drawer, "/api/observer-log") || !strings.Contains(drawer, "X-SideEye-Token") || !strings.Contains(drawer, "method: 'POST'") {
+		t.Errorf("drawer must POST /api/observer-log with X-SideEye-Token header")
+	}
+	if strings.Contains(drawer, "?session_id=") || strings.Contains(drawer, "token=") {
+		t.Errorf("drawer must never pass session_id or token in URL query")
+	}
+	app := readWeb(t, "app.js")
+	bootAt := strings.Index(app, "function boot()")
+	if bootAt < 0 {
+		t.Fatalf("app.js missing boot()")
+	}
+	boot := app[bootAt:]
+	if strings.Index(boot, "SE.pet.init(") < 0 || strings.Index(boot, "SE.pet.init(") > strings.Index(boot, "wireControls()") {
+		t.Errorf("app.js must initialize pet before wiring interactive controls")
+	}
+	for _, want := range []string{"cancelObserver", "clearTimeout(revealTimer)", "sideeye_enabled", "lockDecisions", "再次請主代理補修"} {
+		if !strings.Contains(flow, want) {
+			t.Errorf("flow.js missing %q", want)
+		}
 	}
 }
 

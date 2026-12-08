@@ -147,7 +147,7 @@ func (s *Server) handleCharacterAsset(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveReplay 執行預錄任務或補修回合。限流與並行上限先於任何管線工作。
-func (s *Server) serveReplay(w http.ResponseWriter, r *http.Request, scenarioID, voice, sessionID string, remediate bool) {
+func (s *Server) serveReplay(w http.ResponseWriter, r *http.Request, scenarioID, voice, sessionID string, observe, remediate bool) {
 	if sessionID != "" && !sessionIDPattern.MatchString(sessionID) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_session", "session_id 格式不合法")
 		return
@@ -169,10 +169,20 @@ func (s *Server) serveReplay(w http.ResponseWriter, r *http.Request, scenarioID,
 		return
 	}
 	var suppressed []string
-	if sessionID != "" {
+	var reviewEvery int64
+	if sessionID != "" && observe {
 		suppressed = s.visitors.suppressedTopics(sessionID, now)
+		reviewEvery = s.visitors.reviewEvery(sessionID, now)
 	}
-	res, err := RunScenarioWith(r.Context(), RunOptions{ScenarioID: scenarioID, Voice: voice, Now: s.cfg.Now, Suppressed: suppressed, Remediate: remediate})
+	res, err := RunScenarioWith(r.Context(), RunOptions{
+		ScenarioID:   scenarioID,
+		Voice:        voice,
+		Now:          s.cfg.Now,
+		Suppressed:   suppressed,
+		ReviewEvery:  reviewEvery,
+		SkipObserver: !observe && !remediate,
+		Remediate:    remediate,
+	})
 	if err != nil {
 		if errors.Is(err, ErrNothingToFix) {
 			writeJSONError(w, http.StatusConflict, "nothing_to_fix", err.Error())
@@ -182,7 +192,14 @@ func (s *Server) serveReplay(w http.ResponseWriter, r *http.Request, scenarioID,
 		return
 	}
 	if sessionID != "" {
-		s.visitors.setTrace(sessionID, now, buildTrace("task", scenarioID, res.AuditSteps, res.Signal, res.Telemetry))
+		if !observe && !remediate {
+			s.visitors.clearTrace(sessionID, now)
+		} else {
+			if tok, ok := s.visitors.tokenFor(sessionID, strings.TrimSpace(r.Header.Get("X-SideEye-Token")), now); ok {
+				res.SessionToken = tok
+			}
+			s.visitors.setTrace(sessionID, now, buildTrace("task", scenarioID, res.AuditSteps, res.Signal, res.Telemetry))
+		}
 	}
 	if !remediate {
 		s.statsMu.Lock()
@@ -272,7 +289,7 @@ func (s *Server) handleRemediate(w http.ResponseWriter, r *http.Request) {
 	}
 	req.SessionID, req.ScenarioID, req.Voice = strings.TrimSpace(req.SessionID), strings.TrimSpace(req.ScenarioID), strings.TrimSpace(req.Voice)
 	if req.ScenarioID != "" {
-		s.serveReplay(w, r, req.ScenarioID, req.Voice, req.SessionID, true)
+		s.serveReplay(w, r, req.ScenarioID, req.Voice, req.SessionID, true, true)
 		return
 	}
 	if !sessionIDPattern.MatchString(req.SessionID) {
@@ -314,15 +331,35 @@ func remediationPrompt(sig *SignalPayload) string {
 	return b.String()
 }
 
+type observerLogRequest struct {
+	SessionID string `json:"session_id"`
+}
+
 func (s *Server) handleObserverLog(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "只允許 GET 請求")
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "只允許 POST 請求")
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	id := strings.TrimSpace(r.URL.Query().Get("session_id"))
+	if r.URL.RawQuery != "" {
+		writeJSONError(w, http.StatusBadRequest, "query_not_allowed", "憑證與會話識別不得透過 URL 傳遞")
+		return
+	}
+	if !s.verifyJSONPost(w, r) {
+		return
+	}
+	var req observerLogRequest
+	if !s.decodeRequest(w, r, &req) {
+		return
+	}
+	id := strings.TrimSpace(req.SessionID)
 	if !sessionIDPattern.MatchString(id) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_session", "session_id 格式不合法")
+		return
+	}
+	token := strings.TrimSpace(r.Header.Get("X-SideEye-Token"))
+	if token == "" {
+		writeJSONError(w, http.StatusUnauthorized, "missing_token", "缺少會話憑證")
 		return
 	}
 	now := s.cfg.Now().UTC()
@@ -330,9 +367,10 @@ func (s *Server) handleObserverLog(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusTooManyRequests, "rate_limited", "操作過於頻繁，請稍候再試")
 		return
 	}
-	snap, ok := s.visitors.snapshot(id, now)
+	snap, ok := s.visitors.verifySnapshot(id, token, now)
 	if !ok {
-		snap = VisitorSnapshot{SessionID: id, Suppressed: []string{}, ReviewEvery: reviewEveryFor(0), BackoffSteps: backoffSteps, Feedback: map[string]int64{}}
+		writeJSONError(w, http.StatusForbidden, "invalid_token", "會話憑證無效或已過期")
+		return
 	}
 	writeJSON(w, http.StatusOK, snap)
 }

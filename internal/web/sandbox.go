@@ -53,6 +53,7 @@ type ChatTurnResponse struct {
 	Message        string          `json:"message,omitempty"`
 	SuggestReplay  bool            `json:"suggest_replay,omitempty"`
 	SessionID      string          `json:"session_id,omitempty"`
+	SessionToken   string          `json:"session_token,omitempty"`
 	TurnsUsed      int             `json:"turns_used,omitempty"`
 	TurnsMax       int             `json:"turns_max,omitempty"`
 	Reply          string          `json:"reply,omitempty"`
@@ -206,6 +207,7 @@ func (m *sandboxManager) applyFeedback(id string, snap VisitorSnapshot) {
 		s.pipe.Suppress(topic)
 	}
 	s.pipe.SetReviewEvery(id, snap.ReviewEvery)
+	s.pipe.Ack(id)
 }
 
 func (m *sandboxManager) activeCount() int {
@@ -365,7 +367,7 @@ func generateSessionID() string {
 	return "sess-" + hex.EncodeToString(b[:])
 }
 
-func (m *sandboxManager) runTurn(ctx context.Context, sess *sandboxSession, userMsg, voice string, observe bool) (ChatTurnResponse, error) {
+func (m *sandboxManager) runTurn(ctx context.Context, sess *sandboxSession, userMsg, voice string, observe, remediation bool) (ChatTurnResponse, error) {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 
@@ -416,6 +418,9 @@ func (m *sandboxManager) runTurn(ctx context.Context, sess *sandboxSession, user
 	}
 
 	if !observe {
+		if m.visitors != nil {
+			m.visitors.clearTrace(sess.id, now)
+		}
 		return ChatTurnResponse{
 			Mode:           "live_sandbox",
 			SessionID:      sess.id,
@@ -425,6 +430,13 @@ func (m *sandboxManager) runTurn(ctx context.Context, sess *sandboxSession, user
 			SimulatedSteps: simSteps,
 			Mood:           pet.Calm,
 		}, nil
+	}
+
+	if remediation {
+		// 使用者主動點選「請主代理補修」時不受先前略過退避延遲，立刻驗證是否收斂。
+		prevEvery := sess.pipe.ReviewEvery(sess.id)
+		sess.pipe.SetReviewEvery(sess.id, 0)
+		defer sess.pipe.SetReviewEvery(sess.id, prevEvery)
 	}
 
 	// 建立僅存在於本次請求期間的短命 JSONL 切片，走真實 adapter + audit + pipeline 後立即刪除，不寫入永久對話資料庫。
@@ -547,7 +559,7 @@ func writeTurnTranscript(path string, includeMeta bool, ts time.Time, userMsg st
 	if includeMeta {
 		lines = append(lines, map[string]any{
 			"type":      "session_meta",
-			"timestamp": ts.Format(time.RFC3339),
+			"timestamp": ts.Format(time.RFC3339Nano),
 			"payload": map[string]any{
 				"source": "cli",
 				"cwd":    "/sandbox",
@@ -556,7 +568,7 @@ func writeTurnTranscript(path string, includeMeta bool, ts time.Time, userMsg st
 	}
 	lines = append(lines, map[string]any{
 		"type":      "response_item",
-		"timestamp": ts.Add(100 * time.Millisecond).Format(time.RFC3339),
+		"timestamp": ts.Add(100 * time.Millisecond).Format(time.RFC3339Nano),
 		"payload": map[string]any{
 			"type":    "message",
 			"role":    "user",
@@ -564,7 +576,7 @@ func writeTurnTranscript(path string, includeMeta bool, ts time.Time, userMsg st
 		},
 	})
 	for i, st := range steps {
-		t := ts.Add(time.Duration(200+i*100) * time.Millisecond).Format(time.RFC3339)
+		t := ts.Add(time.Duration(200+i*100) * time.Millisecond).Format(time.RFC3339Nano)
 		lines = append(lines, map[string]any{
 			"type":      "response_item",
 			"timestamp": t,
@@ -587,7 +599,7 @@ func writeTurnTranscript(path string, includeMeta bool, ts time.Time, userMsg st
 	}
 	lines = append(lines, map[string]any{
 		"type":      "response_item",
-		"timestamp": ts.Add(900 * time.Millisecond).Format(time.RFC3339),
+		"timestamp": ts.Add(900 * time.Millisecond).Format(time.RFC3339Nano),
 		"payload": map[string]any{
 			"type":    "message",
 			"role":    "assistant",
@@ -638,14 +650,7 @@ func (m *sandboxManager) recordTrace(ctx context.Context, sess *sandboxSession, 
 	for _, st := range locked {
 		rendered = append(rendered, strings.TrimRight(st.Rendered, "\n"))
 	}
-	tele := PipelineTelemetry{StepsLocked: int64(len(locked)), GateStatus: "skipped", CriticState: "skipped", DropReason: res.Dropped}
-	switch {
-	case sig != nil:
-		tele.GateStatus, tele.CriticState = "passed", "passed"
-	case res.Dropped == "critic":
-		tele.GateStatus, tele.CriticState = "passed", "dropped"
-	case res.Dropped != "" && res.Dropped != "silent":
-		tele.GateStatus = "dropped"
-	}
+	tele := PipelineTelemetry{StepsLocked: int64(len(locked))}
+	applyTelemetryVerdict(&tele, sig != nil, res.Downgraded, res.Dropped)
 	m.visitors.setTrace(sess.id, m.cfg.Now().UTC(), buildTrace("chat", "", rendered, sig, tele))
 }

@@ -97,14 +97,16 @@
 
   function setMood(mood) {
     if (!(mood in RANK)) mood = 'calm';
+    if (st.sleeping) return;
     var up = RANK[mood] > RANK[st.mood] && RANK[mood] >= RANK.curious;
     st.mood = mood;
-    root.dataset.state = mood;
+    if (root) root.dataset.state = mood;
     if (up && !reduce()) timers.bounceStart = now();
     dirty = true; schedule();
   }
 
   function react(name, ms) {
+    if (st.sleeping || !root) return;
     st.reaction = name;
     clearTimeout(timers.react);
     timers.react = setTimeout(function () { st.reaction = null; dirty = true; schedule(); }, ms || 1600);
@@ -114,12 +116,14 @@
 
   function hideBubble() {
     clearTimeout(timers.hide);
+    timers.talkUntil = 0;
+    if (!bubble) return;
     bubble.hidden = true;
     bubbleText.textContent = '';
-    timers.talkUntil = 0;
   }
 
   function say(text, opts) {
+    if (st.sleeping || !bubble) return;
     opts = opts || {};
     clearTimeout(timers.hide);
     bubbleText.textContent = text;
@@ -132,19 +136,31 @@
 
   function setSleeping(on) {
     st.sleeping = !!on;
+    if (on) {
+      clearTimeout(timers.hide);
+      clearTimeout(timers.react);
+      timers.bounceStart = -1;
+      timers.talkUntil = 0;
+      st.reaction = null;
+      st.bounce = 0;
+      st.mouth = 0;
+      st.mood = 'calm';
+    }
+    if (!root) return;
     root.dataset.sleeping = on ? 'true' : 'false';
-    if (on) { hideBubble(); closePopover(); st.mood = 'calm'; root.dataset.state = 'calm'; }
+    if (on) { hideBubble(); closePopover(); root.dataset.state = 'calm'; }
     if (on) body.setAttribute('tabindex', '-1'); else body.removeAttribute('tabindex');
     dirty = true; schedule();
   }
 
   function openPopover() {
+    if (!root || !popover) return;
     var rect = root.getBoundingClientRect();
     root.dataset.flip = rect.top < 400 && !narrowMq.matches ? 'down' : 'up';
     popover.hidden = false;
     bubble.hidden = true;
   }
-  function closePopover() { popover.hidden = true; }
+  function closePopover() { if (popover) popover.hidden = true; }
 
   function setSkin(key) {
     skinKey = key === 'block' ? 'block' : '2d';
@@ -185,7 +201,20 @@
     });
   }
 
+  function loadManifest(manifest) {
+    // 優先載入分件模型，缺分件時才下載整張差分圖，載入失敗就維持內建向量皮膚，不丟錯
+    if (!manifest) return Promise.resolve();
+    return SE.skins.loadParts(manifest).then(function (parts) {
+      skins.parts = parts || null;
+      return parts ? null : SE.skins.loadFrames(manifest);
+    }).then(function (frames) {
+      skins.frames = frames || null;
+      if (root && skinKey === '2d') { skin = pickSkin(); layout(); }
+    });
+  }
+
   function init(opts) {
+    opts = opts || {};
     root = document.getElementById('pet');
     body = document.getElementById('pet-body');
     canvas = document.getElementById('pet-canvas');
@@ -198,6 +227,7 @@
     skin = pickSkin();
     layout();
     root.hidden = false;
+    setSleeping(st.sleeping);
     body.addEventListener('click', function () { if (!suppressClick) onOpen('pet'); });
     bubbleText.addEventListener('click', function () { onOpen('bubble'); });
     document.addEventListener('pointermove', onPointerMove, { passive: true });
@@ -206,18 +236,11 @@
     motionMq.addEventListener('change', function () { dirty = true; schedule(); });
     wireDrag();
     schedule();
-    // 優先載入分件模型，缺分件時才下載整張差分圖，載入失敗就維持內建向量皮膚，不丟錯
-    return opts.manifest ? SE.skins.loadParts(opts.manifest).then(function (parts) {
-      skins.parts = parts || null;
-      return parts ? null : SE.skins.loadFrames(opts.manifest);
-    }).then(function (frames) {
-      skins.frames = frames || null;
-      if (skinKey === '2d') { skin = pickSkin(); layout(); }
-    }) : Promise.resolve();
+    return loadManifest(opts.manifest);
   }
 
   SE.pet = {
-    init: init, setSkin: setSkin, setMood: setMood, react: react, say: say, hideBubble: hideBubble,
+    init: init, loadManifest: loadManifest, setSkin: setSkin, setMood: setMood, react: react, say: say, hideBubble: hideBubble,
     setSleeping: setSleeping, openPopover: openPopover, closePopover: closePopover,
     mood: function () { return st.mood; },
     skinKind: function () { return skin ? skin.kind : 'vector'; }

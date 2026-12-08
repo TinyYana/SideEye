@@ -12,19 +12,26 @@
   }
 
   var state = {
-    mode: 'task', observer: true, voice: 'dry_wit', session: makeId(),
+    mode: 'task', observer: true, voice: 'dry_wit', session: makeId(), token: '',
     scenarios: [], live: false, busy: false, current: null, signal: null, onChange: function () {}
   };
   SE.state = state;
 
   var KNEW = { gremlin: '哼，那你怎麼不早說', dry_wit: '好，這題記在你頭上', mentor: '很好，這題你已經掌握了' };
+  var revealTimer = 0, observerEpoch = 0;
 
   function api(path, body) {
+    var headers = {};
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (state.token) headers['X-SideEye-Token'] = state.token;
     var opts = body === undefined
-      ? { cache: 'no-store', credentials: 'same-origin' }
-      : { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+      ? { cache: 'no-store', credentials: 'same-origin', headers: headers }
+      : { method: 'POST', credentials: 'same-origin', headers: headers, body: JSON.stringify(body) };
     return fetch(path, opts).then(function (r) {
-      return r.json().catch(function () { return {}; }).then(function (data) { return { ok: r.ok, status: r.status, data: data }; });
+      return r.json().catch(function () { return {}; }).then(function (data) {
+        if (data && data.session_token) state.token = data.session_token;
+        return { ok: r.ok, status: r.status, data: data };
+      });
     }).catch(function () { return { ok: false, status: 0, data: {} }; });
   }
   SE.api = api;
@@ -32,10 +39,14 @@
   function hook(sig) { return (sig.hook_lines && sig.hook_lines[state.voice]) || sig.hook_line; }
   function observing() { return state.observer; }
 
-  function resetPet() {
-    P.closePopover(); P.hideBubble(); P.setMood('calm'); T.unhighlight();
+  function cancelObserver() {
+    clearTimeout(revealTimer);
+    revealTimer = 0;
+    observerEpoch++;
     state.signal = null;
+    P.closePopover(); P.hideBubble(); P.setMood('calm'); T.unhighlight();
   }
+  function resetPet() { cancelObserver(); }
 
   // 依序播放條目：主代理的話、可展開的工具輸出，旁觀者開啟時，證據步驟一出現桌寵先無聲側目
   function play(entries, token, turn, sig) {
@@ -59,11 +70,17 @@
 
   function reveal(sig, token) {
     if (!observing() || !sig || !T.alive(token)) return Promise.resolve();
+    var epoch = observerEpoch;
     state.signal = sig;
-    return T.wait(300).then(function () {
-      if (!T.alive(token)) return;
-      P.setMood(sig.mood);
-      P.say(hook(sig), { sticky: sig.mood === 'alert', ms: 4000 });
+    clearTimeout(revealTimer);
+    return new Promise(function (resolve) {
+      revealTimer = setTimeout(function () {
+        revealTimer = 0;
+        if (!observing() || !T.alive(token) || epoch !== observerEpoch) { resolve(); return; }
+        P.setMood(sig.mood);
+        P.say(hook(sig), { sticky: sig.mood === 'alert', ms: 4000 });
+        resolve();
+      }, 300);
     });
   }
 
@@ -79,7 +96,7 @@
     state.onChange();
     var turn = T.agent();
     turn.busy(true);
-    api('/api/replay', { scenario_id: sc.id, voice: state.voice, session_id: state.session }).then(function (res) {
+    api('/api/replay', { scenario_id: sc.id, voice: state.voice, session_id: state.session, sideeye_enabled: state.observer }).then(function (res) {
       if (!T.alive(token)) return;
       if (!res.ok) { turn.busy(false); explain(turn, res.data.message || '任務沒有成功載入，請稍後再試'); state.busy = false; return; }
       var result = res.data;
@@ -97,6 +114,7 @@
 
   function showDecision(turn, token) {
     var cur = state.current;
+    T.lockDecisions();
     cur.decider = T.decide(turn,
       function () { applyChanges(turn); },
       function () { checkFirst(turn); });
@@ -132,7 +150,7 @@
     };
   }
 
-  function renderChat(resp, turn, token) {
+  function renderChat(resp, turn, token, prevSig) {
     turn.busy(false);
     if (resp.quota) $('composer-input').placeholder = '描述一個開發任務（今日剩餘 ' + resp.quota.ip_remaining + ' 次）';
     if (resp.degraded) {
@@ -148,8 +166,28 @@
     // 回覆先說，工具輸出接在後面
     var list = [{ kind: 'message', narration: resp.reply }].concat(entries);
     return play(list, token, turn, sig).then(function () { return reveal(sig, token); }).then(function () {
-      if (resp.remediation && resp.converged && T.alive(token)) {
-        resetPet(); explain(turn, '已補修，審查沒有再提醒');
+      if (resp.remediation && T.alive(token)) {
+        if (resp.converged) {
+          resetPet(); explain(turn, '已補修，審查沒有再提醒');
+        } else {
+          var retrySig = sig || prevSig || null;
+          state.signal = retrySig;
+          var atCap = resp.turns_max > 0 && resp.turns_used >= resp.turns_max;
+          if (atCap) {
+            explain(turn, '補修後仍有未確認的風險，本次對話已達輪數上限，可切換體驗任務或重新整理開始新對話');
+          } else {
+            explain(turn, sig ? '補修後仍偵測到風險，可再次請主代理補修' : '這次審查尚未確認收斂，可再試一次補修');
+            if (retrySig) {
+              var row = T.el('div', 'decide');
+              row.appendChild(T.button('再次請主代理補修', 'primary', function () { remediate(); }));
+              turn.append(row);
+              if (!sig && observing()) {
+                P.setMood(retrySig.mood);
+                P.say('這次還沒確認修好，點我可再補修', { sticky: true });
+              }
+            }
+          }
+        }
       }
       SE.drawer.refresh();
     });
@@ -159,16 +197,17 @@
     if (state.busy) return;
     if (!state.live) return;
     state.busy = true;
+    T.lockDecisions();
     resetPet();
     var token = T.begin();
     T.user(msg);
     state.onChange();
     var turn = T.agent();
     turn.busy(true);
-    api('/api/chat', { session_id: state.session, message: msg, voice: state.voice, observe: state.observer }).then(function (res) {
+    api('/api/chat', { session_id: state.session, message: msg, voice: state.voice, sideeye_enabled: state.observer }).then(function (res) {
       if (!T.alive(token)) return;
       if (!res.ok && !res.data.mode) { turn.busy(false); explain(turn, res.data.message || '送出失敗，請稍後再試'); return; }
-      return renderChat(res.data, turn, token);
+      return renderChat(res.data, turn, token, null);
     }).then(function () { state.busy = false; });
   }
 
@@ -221,32 +260,40 @@
     var sig = state.signal;
     if (!sig || state.busy) return;
     setBusy(true);
+    var prevDecider = cur && cur.decider;
+    T.lockDecisions();
     $('evidence-status').textContent = '主代理補修中';
     var body = state.mode === 'task' && cur ? { scenario_id: cur.sc.id, session_id: state.session, voice: state.voice } : { session_id: state.session, voice: state.voice };
     state.busy = true;
     api('/api/remediate', body).then(function (res) {
       if (!res.ok && !res.data.mode && !res.data.entries) {
         state.busy = false; setBusy(false);
+        if (prevDecider && prevDecider.unlock && cur && !cur.applied) prevDecider.unlock();
         $('evidence-status').textContent = res.data.message || '補修沒有成功，請稍後再試';
         return;
       }
-      P.closePopover(); T.unhighlight(); P.hideBubble(); P.setMood('calm'); state.signal = null;
+      cancelObserver();
       var token = T.begin();
       var turn;
       if (res.data.entries) {
         var first = res.data.entries[0];
         T.user(first && first.narration ? first.narration : '請補修剛才提醒的問題');
         turn = T.agent();
-        return play(res.data.entries, token, turn, null).then(function () {
-          explain(turn, res.data.remediation && res.data.remediation.converged ? '已補修，審查沒有再提醒' : '補修後還有需要留意的地方');
-          cur.checked = false;
-          showDecision(turn, token);
-          SE.drawer.refresh();
-        });
+        return play(res.data.entries, token, turn, res.data.signal || null).then(function () {
+          if (res.data.remediation && res.data.remediation.converged) {
+            explain(turn, '已補修，審查沒有再提醒');
+            cur.checked = false;
+            showDecision(turn, token);
+          } else {
+            state.signal = res.data.signal || sig;
+            explain(turn, '補修後還有需要留意的地方');
+            return reveal(res.data.signal || null, token);
+          }
+        }).then(function () { SE.drawer.refresh(); });
       }
       T.user('請補修剛才提醒的問題');
       turn = T.agent();
-      return renderChat(res.data, turn, token);
+      return renderChat(res.data, turn, token, sig);
     }).then(function () { state.busy = false; });
   }
 
@@ -258,7 +305,7 @@
       if (b.dataset.act === 'remediate') remediate(); else feedback(b.dataset.act);
     });
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && $('evidence').hidden === false) closeEvidence(); });
-    SE.flow = { runTask: runTask, sendChat: sendChat, onPetOpen: onPetOpen, resetPet: resetPet, hook: hook };
+    SE.flow = { runTask: runTask, sendChat: sendChat, onPetOpen: onPetOpen, resetPet: resetPet, cancelObserver: cancelObserver, hook: hook };
   }
   SE.flowInit = init;
 })();

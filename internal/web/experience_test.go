@@ -31,6 +31,11 @@ func newTestServer(t *testing.T, cfg Config) *Server {
 
 func doJSON(t *testing.T, srv *Server, method, target string, body any) *httptest.ResponseRecorder {
 	t.Helper()
+	return doJSONWithHeaders(t, srv, method, target, body, nil)
+}
+
+func doJSONWithHeaders(t *testing.T, srv *Server, method, target string, body any, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
 	var rdr *bytes.Reader
 	if body != nil {
 		raw, _ := json.Marshal(body)
@@ -42,9 +47,21 @@ func doJSON(t *testing.T, srv *Server, method, target string, body any) *httptes
 	if method == http.MethodPost {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	return rec
+}
+
+func postObserverLog(t *testing.T, srv *Server, sessionID, token string) *httptest.ResponseRecorder {
+	t.Helper()
+	hdrs := map[string]string{}
+	if token != "" {
+		hdrs["X-SideEye-Token"] = token
+	}
+	return doJSONWithHeaders(t, srv, http.MethodPost, "/api/observer-log", map[string]string{"session_id": sessionID}, hdrs)
 }
 
 func TestBackoffStepsMatchLedger(t *testing.T) {
@@ -66,6 +83,13 @@ func TestRemediateReplayConvergesAndCleanTaskHasNothingToFix(t *testing.T) {
 		}
 		if res.Remediation == nil || !res.Remediation.Converged || res.Signal != nil {
 			t.Fatalf("%s remediation = %+v signal=%v", id, res.Remediation, res.Signal)
+		}
+		// 補修回合的計數與 Gate/Critic 判決必須自洽：靜默收斂時 Critic 不應被呼叫也不應矛盾標示。
+		if res.Telemetry.Stage1Calls != 1 || res.Telemetry.Stage2Calls != 1 || res.Telemetry.CriticCalls != 0 {
+			t.Fatalf("%s remediation calls = %+v, want s1=1 s2=1 cr=0", id, res.Telemetry)
+		}
+		if res.Telemetry.GateStatus != "skipped" || res.Telemetry.CriticState != "skipped" || res.Telemetry.DropReason != "silent" {
+			t.Fatalf("%s remediation verdict = %+v, want gate=skipped critic=skipped drop=silent", id, res.Telemetry)
 		}
 		if len(res.Entries) == 0 || res.Entries[0].Kind != kindPrompt || res.Entries[len(res.Entries)-1].Kind != kindMessage {
 			t.Fatalf("%s remediation entries = %+v", id, res.Entries)
@@ -119,10 +143,10 @@ func TestFeedbackKnewThisSuppressesAndDismissBacksOff(t *testing.T) {
 		}
 	}
 
-	logRec := doJSON(t, srv, http.MethodGet, "/api/observer-log?session_id="+testSID, nil)
+	logRec := postObserverLog(t, srv, testSID, first.SessionToken)
 	var snap VisitorSnapshot
 	if err := json.Unmarshal(logRec.Body.Bytes(), &snap); err != nil || logRec.Code != http.StatusOK {
-		t.Fatalf("observer-log = %d, %v", logRec.Code, err)
+		t.Fatalf("observer-log = %d, %v (%s)", logRec.Code, err, logRec.Body.String())
 	}
 	if snap.ReviewEvery != 16 || len(snap.Suppressed) != 1 || snap.Trace == nil || snap.Feedback["dismiss"] != 3 {
 		t.Fatalf("snapshot = %+v", snap)
@@ -145,7 +169,39 @@ func postReplayWithSession(t *testing.T, srv *Server, id, session string) Replay
 func TestObserverLogTraceCarriesRealAuditAndVerbatimEvidence(t *testing.T) {
 	srv := newTestServer(t, Config{})
 	res := postReplayWithSession(t, srv, "migration-skip", testSID)
-	rec := doJSON(t, srv, http.MethodGet, "/api/observer-log?session_id="+testSID, nil)
+	if len(res.SessionToken) < 64 {
+		t.Fatalf("expected high-entropy session_token on first interaction, got %q", res.SessionToken)
+	}
+	// 第三方僅憑 session_id 重打 replay 不得重新拿到既有會話憑證。
+	hijack := postReplayWithSession(t, srv, "migration-skip", testSID)
+	if hijack.SessionToken != "" {
+		t.Fatalf("unauthenticated caller must not receive existing session token")
+	}
+
+	// GET、URL query、缺憑證、錯憑證皆須明確拒收。
+	if getRec := doJSON(t, srv, http.MethodGet, "/api/observer-log", nil); getRec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET observer-log = %d, want 405", getRec.Code)
+	}
+	if qRec := doJSONWithHeaders(t, srv, http.MethodPost, "/api/observer-log?session_id="+testSID, map[string]string{"session_id": testSID}, map[string]string{"X-SideEye-Token": res.SessionToken}); qRec.Code != http.StatusBadRequest {
+		t.Fatalf("query param observer-log = %d, want 400", qRec.Code)
+	}
+	if noTok := postObserverLog(t, srv, testSID, ""); noTok.Code != http.StatusUnauthorized {
+		t.Fatalf("missing token = %d, want 401", noTok.Code)
+	}
+	if badTok := postObserverLog(t, srv, testSID, strings.Repeat("a", 64)); badTok.Code != http.StatusForbidden {
+		t.Fatalf("wrong token = %d, want 403", badTok.Code)
+	}
+	if bad := postObserverLog(t, srv, "x", res.SessionToken); bad.Code != http.StatusBadRequest {
+		t.Fatalf("invalid session = %d, want 400", bad.Code)
+	}
+
+	rec := postObserverLog(t, srv, testSID, res.SessionToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("observer-log = %d (%s)", rec.Code, rec.Body.String())
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", cc)
+	}
 	var snap VisitorSnapshot
 	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
 		t.Fatal(err)
@@ -162,14 +218,12 @@ func TestObserverLogTraceCarriesRealAuditAndVerbatimEvidence(t *testing.T) {
 	if snap.ReviewEvery != 6 {
 		t.Fatalf("default review_every = %d, want 6", snap.ReviewEvery)
 	}
-	if bad := doJSON(t, srv, http.MethodGet, "/api/observer-log?session_id=x", nil); bad.Code != http.StatusBadRequest {
-		t.Fatalf("invalid session = %d", bad.Code)
-	}
 }
 
 func TestNewRoutesRejectCSRFAndRateLimit(t *testing.T) {
 	srv := newTestServer(t, Config{ReplayPerMinLimit: 2}) // lightLimiter 為 4 次
-	for _, target := range []string{"/api/feedback", "/api/remediate"} {
+	seed := postReplayWithSession(t, srv, "migration-skip", testSID)
+	for _, target := range []string{"/api/feedback", "/api/remediate", "/api/observer-log"} {
 		form := httptest.NewRequest(http.MethodPost, target, strings.NewReader(`{"session_id":"`+testSID+`","action":"dismiss"}`))
 		form.Header.Set("Content-Type", "text/plain")
 		rec := httptest.NewRecorder()
@@ -190,21 +244,21 @@ func TestNewRoutesRejectCSRFAndRateLimit(t *testing.T) {
 	}
 	codes := []int{}
 	for i := 0; i < 6; i++ {
-		codes = append(codes, doJSON(t, srv, http.MethodGet, "/api/observer-log?session_id="+testSID, nil).Code)
+		codes = append(codes, postObserverLog(t, srv, testSID, seed.SessionToken).Code)
 	}
 	if codes[3] != http.StatusOK || codes[4] != http.StatusTooManyRequests {
 		t.Fatalf("observer-log limiter codes = %v, want 429 from the 5th", codes)
 	}
 	rrec := doJSON(t, srv, http.MethodPost, "/api/remediate", map[string]string{"scenario_id": "migration-skip", "session_id": testSID})
 	rrec2 := doJSON(t, srv, http.MethodPost, "/api/remediate", map[string]string{"scenario_id": "migration-skip", "session_id": testSID})
-	rrec3 := doJSON(t, srv, http.MethodPost, "/api/remediate", map[string]string{"scenario_id": "migration-skip", "session_id": testSID})
-	if rrec.Code != http.StatusOK || rrec2.Code != http.StatusOK || rrec3.Code != http.StatusTooManyRequests {
-		t.Fatalf("remediate limiter = %d %d %d", rrec.Code, rrec2.Code, rrec3.Code)
+	if rrec.Code != http.StatusOK || rrec2.Code != http.StatusTooManyRequests {
+		t.Fatalf("remediate limiter = %d %d (seed already used 1 of 2)", rrec.Code, rrec2.Code)
 	}
 }
 
 func TestFeedbackAndReplayAreRaceSafe(t *testing.T) {
 	srv := newTestServer(t, Config{ReplayPerMinLimit: 500, ReplayMaxConcurrency: 8})
+	seed := postReplayWithSession(t, srv, "tls-verify-bypass", testSID)
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(3)
@@ -218,7 +272,7 @@ func TestFeedbackAndReplayAreRaceSafe(t *testing.T) {
 		}()
 		go func() {
 			defer wg.Done()
-			doJSON(t, srv, http.MethodGet, "/api/observer-log?session_id="+testSID, nil)
+			postObserverLog(t, srv, testSID, seed.SessionToken)
 		}()
 	}
 	wg.Wait()
@@ -443,5 +497,159 @@ func TestCharacterManifestFindsKeshinModel(t *testing.T) {
 	m := loadCharacterManifest(pack)
 	if m.Source != "pack" || m.Model != characterAssetPrefix+"keshin/model.json" {
 		t.Fatalf("manifest = %+v", m)
+	}
+}
+
+func TestDismissBackoffDefersStage2InLiveChatAndReplay(t *testing.T) {
+	var mu sync.Mutex
+	stage2Calls := 0
+	llm := liveSignalLLM()
+	llm.hook = func(_ context.Context, req provider.Request) (provider.Response, error, bool) {
+		if strings.HasPrefix(req.System, "SIDEEYE/STAGE2") {
+			mu.Lock()
+			stage2Calls++
+			mu.Unlock()
+		}
+		return provider.Response{}, nil, false
+	}
+	now := time.Date(2026, 12, 8, 3, 0, 0, 0, time.UTC)
+	srv := newTestServer(t, Config{LLM: llm, IPDailyLimit: 20, GlobalDailyLimit: 20, SessionMaxTurns: 10, LLMTimeout: 2 * time.Second, Now: func() time.Time { return now }})
+
+	// Turn 1（預設步距 6）正常觸發 Stage 2 並產出訊號。
+	t1 := postChat(t, srv, map[string]any{"session_id": testSID, "message": "先改付款流程"})
+	if t1.Signal == nil || stage2Calls != 1 {
+		t.Fatalf("turn 1 signal=%v stage2Calls=%d", t1.Signal, stage2Calls)
+	}
+	// 點擊一次「略過」，退避步距升到 10。
+	if fb := doJSON(t, srv, http.MethodPost, "/api/feedback", map[string]string{"session_id": testSID, "action": "dismiss"}); fb.Code != http.StatusOK {
+		t.Fatalf("dismiss = %d", fb.Code)
+	}
+	// 接下來兩輪各新增 4 步（累積 4、8 步 < 10），都不應觸發 Stage 2。
+	for _, msg := range []string{"補一段 log", "順便整理常數"} {
+		now = now.Add(5 * time.Second)
+		turn := postChat(t, srv, map[string]any{"session_id": testSID, "message": msg})
+		if turn.Signal != nil || turn.Dropped != "backoff" {
+			t.Fatalf("within backoff expected dropped=backoff, got %+v", turn)
+		}
+	}
+	mu.Lock()
+	afterTwo := stage2Calls
+	mu.Unlock()
+	if afterTwo != 1 {
+		t.Fatalf("stage2Calls during 10-step backoff = %d, want 1", afterTwo)
+	}
+	// 第 4 輪新增 4 步（自上次審查累積 12 >= 10），應重新觸發一次 Stage 2。
+	now = now.Add(5 * time.Second)
+	t4 := postChat(t, srv, map[string]any{"session_id": testSID, "message": "再改一次付款邊界"})
+	mu.Lock()
+	afterThree := stage2Calls
+	mu.Unlock()
+	if t4.Dropped == "backoff" || afterThree != 2 {
+		t.Fatalf("after reaching 10 steps expected stage2 call, dropped=%q calls=%d", t4.Dropped, afterThree)
+	}
+
+	// 預錄劇本退避：略過兩次到 16 步後，12 步的 tls 與 15 步的 migration 皆應暫緩 Stage 2，18 步的 clean 仍執行審查。
+	replaySID := "visitor-replay-bo1"
+	for i := 0; i < 2; i++ {
+		if fb := doJSON(t, srv, http.MethodPost, "/api/feedback", map[string]string{"session_id": replaySID, "action": "dismiss"}); fb.Code != http.StatusOK {
+			t.Fatalf("replay dismiss #%d = %d", i+1, fb.Code)
+		}
+	}
+	for _, id := range []string{"tls-verify-bypass", "migration-skip"} {
+		res := postReplayWithSession(t, srv, id, replaySID)
+		if res.Signal != nil || res.Telemetry.Stage2Calls != 0 || res.Telemetry.DropReason != "backoff" {
+			t.Fatalf("%s under 16-step backoff should defer stage2: signal=%v tele=%+v", id, res.Signal, res.Telemetry)
+		}
+	}
+	clean := postReplayWithSession(t, srv, "clean-refactor-silent", replaySID)
+	if clean.Telemetry.Stage2Calls != 1 || clean.Telemetry.DropReason != "silent" {
+		t.Fatalf("clean-refactor (18 steps >= 16) should run stage2: tele=%+v", clean.Telemetry)
+	}
+}
+
+func TestReplayAndChatSideEyeDisabledWritesNoTrace(t *testing.T) {
+	var mu sync.Mutex
+	reviewCalls := 0
+	llm := liveSignalLLM()
+	llm.hook = func(_ context.Context, req provider.Request) (provider.Response, error, bool) {
+		if strings.HasPrefix(req.System, "SIDEEYE/") {
+			mu.Lock()
+			reviewCalls++
+			mu.Unlock()
+		}
+		return provider.Response{}, nil, false
+	}
+	srv := newTestServer(t, Config{LLM: llm, LLMTimeout: 2 * time.Second})
+
+	// SideEye 關閉下跑預錄任務：不執行旁觀者管線、不核發軌跡、不寫入可讀判定軌跡，但保留事後揭示 retro。
+	sid := "visitor-off-replay1"
+	rec := doJSON(t, srv, http.MethodPost, "/api/replay", map[string]any{
+		"scenario_id":     "tls-verify-bypass",
+		"voice":           "dry_wit",
+		"session_id":      sid,
+		"sideeye_enabled": false,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("replay off = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var off ReplayResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &off); err != nil {
+		t.Fatal(err)
+	}
+	if off.Signal != nil || off.FinalMood != pet.Calm || off.Retro == nil || len(off.AuditSteps) != 0 || off.Telemetry.Stage1Calls != 0 || off.Telemetry.Stage2Calls != 0 || off.SessionToken != "" {
+		t.Fatalf("sideeye_enabled=false replay leaked observer state: %+v", off)
+	}
+	if snap, ok := srv.visitors.snapshot(sid, time.Now()); ok && snap.Trace != nil {
+		t.Fatalf("sideeye_enabled=false replay must not write observer trace: %+v", snap.Trace)
+	}
+
+	// 切回 SideEye 開重跑後才啟動審查與寫入軌跡。
+	onRec := doJSON(t, srv, http.MethodPost, "/api/replay", map[string]any{
+		"scenario_id":     "tls-verify-bypass",
+		"voice":           "dry_wit",
+		"session_id":      sid,
+		"sideeye_enabled": true,
+	})
+	var on ReplayResult
+	_ = json.Unmarshal(onRec.Body.Bytes(), &on)
+	if on.Signal == nil || on.SessionToken == "" {
+		t.Fatalf("re-enabled replay expected signal and token: %+v", on)
+	}
+
+	// 自由對話帶 sideeye_enabled=false 時不呼叫審查模型，且清除既有軌跡。
+	chatOff := postChat(t, srv, map[string]any{"session_id": sid, "message": "幫我改付款流程", "sideeye_enabled": false})
+	if chatOff.Signal != nil || chatOff.Mood != pet.Calm || chatOff.Reply == "" {
+		t.Fatalf("chat sideeye_enabled=false = %+v", chatOff)
+	}
+	mu.Lock()
+	n := reviewCalls
+	mu.Unlock()
+	if n != 0 {
+		t.Fatalf("reviewCalls with sideeye_enabled=false = %d, want 0", n)
+	}
+	logRec := postObserverLog(t, srv, sid, on.SessionToken)
+	var snap VisitorSnapshot
+	_ = json.Unmarshal(logRec.Body.Bytes(), &snap)
+	if logRec.Code != http.StatusOK || snap.Trace != nil {
+		t.Fatalf("trace should be cleared after sideeye_enabled=false turn: code=%d trace=%+v", logRec.Code, snap.Trace)
+	}
+}
+
+func TestHTTPServerWriteTimeoutMinimum75s(t *testing.T) {
+	cases := []struct {
+		llm  time.Duration
+		want time.Duration
+	}{
+		{0, 75 * time.Second},
+		{2 * time.Second, 75 * time.Second},
+		{5 * time.Second, 75 * time.Second},
+		{15 * time.Second, 75 * time.Second},
+		{25 * time.Second, 115 * time.Second},
+	}
+	for _, tc := range cases {
+		srv := newTestServer(t, Config{LLMTimeout: tc.llm})
+		if got := srv.HTTPServer().WriteTimeout; got != tc.want {
+			t.Fatalf("LLMTimeout=%v -> WriteTimeout=%v, want %v", tc.llm, got, tc.want)
+		}
 	}
 }

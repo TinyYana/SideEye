@@ -68,12 +68,13 @@
   };
 
   SE.setObserver = function (on) {
-    state.observer = on;
+    state.observer = !!on;
     var sw = $('observer-switch');
-    sw.setAttribute('aria-checked', String(on));
-    $('observer-state').textContent = on ? '開' : '關';
-    SE.pet.setSleeping(!on);
-    if (!on) SE.thread.unhighlight();
+    sw.setAttribute('aria-checked', String(state.observer));
+    $('observer-state').textContent = state.observer ? '開' : '關';
+    if (!state.observer && SE.flow && SE.flow.cancelObserver) SE.flow.cancelObserver();
+    if (SE.pet && SE.pet.setSleeping) SE.pet.setSleeping(!state.observer);
+    if (!state.observer) SE.thread.unhighlight();
   };
 
   function submit() {
@@ -124,7 +125,11 @@
     state = SE.state;
     SE.thread.init();
     SE.flowInit();
-    SE.drawer.init({ getSession: function () { return state.session; } });
+    SE.pet.init({ onOpen: function () { SE.flow.onPetOpen(); } });
+    SE.drawer.init({
+      getSession: function () { return state.session; },
+      getToken: function () { return state.token; }
+    });
     wireControls();
     trackComposerHeight();
     state.onChange = renderEmpty;
@@ -136,7 +141,7 @@
       state.scenarios = r[1].ok ? r[1].data.scenarios || [] : [];
       var manifest = r[2].ok ? r[2].data : null;
       renderTasks(); renderEmpty();
-      return SE.pet.init({ manifest: manifest, onOpen: function () { SE.flow.onPetOpen(); } });
+      return SE.pet.loadManifest(manifest);
     }).then(function () {
       SE.drawer.setSkinKind(SE.pet.skinKind());
       if (!state.observer) SE.pet.setSleeping(true);

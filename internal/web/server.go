@@ -127,11 +127,11 @@ func (s *Server) Handler() http.Handler {
 }
 
 // HTTPServer 回傳已設定完整讀寫與連線逾時的 *http.Server。
-// WriteTimeout 預留單輪最多 4 次序列模型呼叫（主代理 + Stage 1 + Stage 2 + Critic）與緩衝時間（預設 75s）。
+// WriteTimeout 預留單輪最多 4 次序列模型呼叫（主代理 + Stage 1 + Stage 2 + Critic）與緩衝時間，下限強制為 75s。
 func (s *Server) HTTPServer() *http.Server {
 	writeTimeout := s.cfg.LLMTimeout*4 + 15*time.Second
-	if writeTimeout < 45*time.Second {
-		writeTimeout = 45 * time.Second
+	if writeTimeout < MinWriteTimeout {
+		writeTimeout = MinWriteTimeout
 	}
 	return &http.Server{
 		Addr:              s.cfg.Addr,
@@ -188,7 +188,7 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 			h.Set("Access-Control-Allow-Origin", origin)
 			h.Set("Vary", "Origin")
 			h.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-			h.Set("Access-Control-Allow-Headers", "Content-Type")
+			h.Set("Access-Control-Allow-Headers", "Content-Type, X-SideEye-Token")
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
 				return
@@ -336,9 +336,21 @@ func (s *Server) handleScenarios(w http.ResponseWriter, r *http.Request) {
 }
 
 type replayRequest struct {
-	ScenarioID string `json:"scenario_id"`
-	Voice      string `json:"voice,omitempty"`
-	SessionID  string `json:"session_id,omitempty"`
+	ScenarioID     string `json:"scenario_id"`
+	Voice          string `json:"voice,omitempty"`
+	SessionID      string `json:"session_id,omitempty"`
+	Observe        *bool  `json:"observe,omitempty"`
+	SideEyeEnabled *bool  `json:"sideeye_enabled,omitempty"`
+}
+
+func resolveObserve(sideEyeEnabled, observe *bool) bool {
+	if sideEyeEnabled != nil {
+		return *sideEyeEnabled
+	}
+	if observe != nil {
+		return *observe
+	}
+	return true
 }
 
 func (s *Server) handleReplay(w http.ResponseWriter, r *http.Request) {
@@ -360,14 +372,16 @@ func (s *Server) handleReplay(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_request", "請指定 scenario_id")
 		return
 	}
-	s.serveReplay(w, r, req.ScenarioID, req.Voice, strings.TrimSpace(req.SessionID), false)
+	observe := resolveObserve(req.SideEyeEnabled, req.Observe)
+	s.serveReplay(w, r, req.ScenarioID, req.Voice, strings.TrimSpace(req.SessionID), observe, false)
 }
 
 type chatRequest struct {
-	SessionID string `json:"session_id,omitempty"`
-	Message   string `json:"message"`
-	Voice     string `json:"voice,omitempty"`
-	Observe   *bool  `json:"observe,omitempty"` // false 時 SideEye 關閉，不啟動審查管線
+	SessionID      string `json:"session_id,omitempty"`
+	Message        string `json:"message"`
+	Voice          string `json:"voice,omitempty"`
+	Observe        *bool  `json:"observe,omitempty"`         // false 時 SideEye 關閉，不啟動審查管線
+	SideEyeEnabled *bool  `json:"sideeye_enabled,omitempty"` // 與 observe 同義，優先採用
 }
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
@@ -406,7 +420,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.runLiveTurn(w, r, liveTurn{sessionID: sessionID, msg: msg, voice: voice, observe: req.Observe == nil || *req.Observe})
+	s.runLiveTurn(w, r, liveTurn{sessionID: sessionID, msg: msg, voice: voice, observe: resolveObserve(req.SideEyeEnabled, req.Observe)})
 }
 
 type liveTurn struct {
@@ -488,7 +502,11 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 	}
 	defer sess.release()
 
-	resp, err := s.sandbox.runTurn(r.Context(), sess, msg, voice, lt.observe)
+	var tok string
+	if lt.observe {
+		tok, _ = s.visitors.tokenFor(sess.id, strings.TrimSpace(r.Header.Get("X-SideEye-Token")), now)
+	}
+	resp, err := s.sandbox.runTurn(r.Context(), sess, msg, voice, lt.observe, lt.remediation)
 	s.sandbox.touch(sess.id, s.cfg.Now().UTC())
 	if err != nil {
 		writeJSON(w, http.StatusOK, ChatTurnResponse{
@@ -503,6 +521,9 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 			Quota:          quota,
 		})
 		return
+	}
+	if tok != "" && !resp.Degraded {
+		resp.SessionToken = tok
 	}
 	resp.Quota = quota
 	if lt.remediation && !resp.Degraded {

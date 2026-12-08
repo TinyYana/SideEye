@@ -90,27 +90,30 @@ type Remediation struct {
 
 // ReplayResult 是一次預錄任務經過真實核心管線後的完整輸出。
 type ReplayResult struct {
-	Mode        string            `json:"mode"` // demo_replay
-	ModeLabel   string            `json:"mode_label"`
-	Scenario    ScenarioMeta      `json:"scenario"`
-	Voice       string            `json:"voice"`
-	FinalMood   pet.Mood          `json:"final_mood"`
-	HoldMS      map[string]int    `json:"hold_ms"`
-	Entries     []ReplayEntry     `json:"entries"`
-	Signal      *SignalPayload    `json:"signal,omitempty"`
-	Retro       *Retro            `json:"retro,omitempty"`
-	Remediation *Remediation      `json:"remediation,omitempty"`
-	Telemetry   PipelineTelemetry `json:"telemetry"`
-	AuditSteps  []string          `json:"audit_steps"`
+	Mode         string            `json:"mode"` // demo_replay
+	ModeLabel    string            `json:"mode_label"`
+	SessionToken string            `json:"session_token,omitempty"`
+	Scenario     ScenarioMeta      `json:"scenario"`
+	Voice        string            `json:"voice"`
+	FinalMood    pet.Mood          `json:"final_mood"`
+	HoldMS       map[string]int    `json:"hold_ms"`
+	Entries      []ReplayEntry     `json:"entries"`
+	Signal       *SignalPayload    `json:"signal,omitempty"`
+	Retro        *Retro            `json:"retro,omitempty"`
+	Remediation  *Remediation      `json:"remediation,omitempty"`
+	Telemetry    PipelineTelemetry `json:"telemetry"`
+	AuditSteps   []string          `json:"audit_steps,omitempty"`
 }
 
 // RunOptions 控制一次劇本執行。
 type RunOptions struct {
-	ScenarioID string
-	Voice      string
-	Now        func() time.Time
-	Suppressed []string // 訪客按過「我原本就知道」的 topic_key
-	Remediate  bool     // 回放完整任務後再跑補修回合，只回傳補修的條目
+	ScenarioID   string
+	Voice        string
+	Now          func() time.Time
+	Suppressed   []string // 訪客按過「我原本就知道」的 topic_key
+	ReviewEvery  int64    // 訪客目前退避步距（6、10、16）；0 表示預設
+	SkipObserver bool     // SideEye 關閉時不啟動旁觀者管線，也不寫入判定軌跡
+	Remediate    bool     // 回放完整任務後再跑補修回合，只回傳補修的條目
 }
 
 // ErrNothingToFix 代表該任務沒有需要補修的問題。
@@ -156,6 +159,38 @@ func RunScenarioWith(ctx context.Context, opt RunOptions) (*ReplayResult, error)
 	}
 	if opt.Remediate && len(def.FixEvents) == 0 {
 		return nil, ErrNothingToFix
+	}
+	if opt.SkipObserver && !opt.Remediate {
+		entries := make([]ReplayEntry, 0, len(def.Events))
+		for _, ev := range def.Events {
+			actor := "main_agent"
+			if ev.EventType == protocol.EventPromptSubmit {
+				actor = "developer"
+			}
+			entries = append(entries, ReplayEntry{
+				EventType: ev.EventType,
+				Actor:     actor,
+				Kind:      ev.kind(),
+				Tool:      ev.Tool,
+				Narration: firstNonEmpty(ev.Narration, ev.Final, ev.Prompt),
+				Title:     ev.Title,
+				Detail:    ev.detail(),
+				MoodAfter: pet.Calm,
+			})
+		}
+		out := &ReplayResult{
+			Mode:      "demo_replay",
+			ModeLabel: "預錄任務",
+			Scenario:  def.Meta,
+			Voice:     voice,
+			FinalMood: pet.Calm,
+			HoldMS:    map[string]int{"side_eye": 1500, "curious": 4000},
+			Entries:   entries,
+		}
+		if def.Risky {
+			out.Retro = &Retro{WhatHappened: def.WhatHappened, WhyItMatters: def.WhyItMatters, VerifyAction: def.Verify}
+		}
+		return out, nil
 	}
 	now := opt.Now
 	if now == nil {
@@ -217,16 +252,24 @@ func RunScenarioWith(ctx context.Context, opt RunOptions) (*ReplayResult, error)
 		events = append(append([]scenarioEvent(nil), events...), def.FixEvents...)
 	}
 	var (
-		entries     []ReplayEntry
-		baseSignal  *observer.Stage2
-		fixSignal   *observer.Stage2
-		finalMood   = pet.Calm
-		dropReason  string
-		lastDropped string
-		prevSteps   int64
+		entries        []ReplayEntry
+		baseSignal     *observer.Stage2
+		fixSignal      *observer.Stage2
+		baseDowngraded bool
+		fixDowngraded  bool
+		finalMood      = pet.Calm
+		baseDropped    string
+		fixDropped     string
+		prevSteps      int64
+		baseS1         int
+		baseS2         int
+		baseCr         int
 	)
 	for i, ev := range events {
 		isFix := i >= baseCount
+		if i == baseCount {
+			baseS1, baseS2, baseCr = replayLLM.counts()
+		}
 		at := baseNow.Add(time.Duration(i) * 10 * time.Second)
 		for _, line := range ev.lines(at, i == 0) {
 			if _, err := transcript.WriteString(line + "\n"); err != nil {
@@ -246,9 +289,28 @@ func RunScenarioWith(ctx context.Context, opt RunOptions) (*ReplayResult, error)
 		if err := pev.Validate(); err != nil {
 			return nil, fmt.Errorf("劇本事件驗證失敗：%w", err)
 		}
-		res, err := p.Handle(ctx, pev)
-		if err != nil {
-			return nil, fmt.Errorf("核心審查管線失敗：%w", err)
+		var res pipeline.Result
+		if ev.EventType == protocol.EventTurnStop && !opt.Remediate && opt.ReviewEvery > pipeline.DefaultReviewEvery {
+			// 先同步最終回覆步驟以取得真實鎖定步數；若仍在退避步距內，暫緩 Stage 2。
+			syncEv := pev
+			syncEv.Type = protocol.EventToolStep
+			res, err = p.Handle(ctx, syncEv)
+			if err != nil {
+				return nil, fmt.Errorf("核心審查管線失敗：%w", err)
+			}
+			if res.Steps < opt.ReviewEvery {
+				res.Dropped = "backoff"
+			} else {
+				res, err = p.Handle(ctx, pev)
+				if err != nil {
+					return nil, fmt.Errorf("核心審查管線失敗：%w", err)
+				}
+			}
+		} else {
+			res, err = p.Handle(ctx, pev)
+			if err != nil {
+				return nil, fmt.Errorf("核心審查管線失敗：%w", err)
+			}
 		}
 		finalMood = res.Mood
 		if res.Signal != nil {
@@ -258,10 +320,18 @@ func RunScenarioWith(ctx context.Context, opt RunOptions) (*ReplayResult, error)
 				baseSignal = res.Signal
 			}
 		}
+		if res.Downgraded {
+			if isFix {
+				fixDowngraded = true
+			} else {
+				baseDowngraded = true
+			}
+		}
 		if res.Dropped != "" {
-			lastDropped = res.Dropped
-			if !isFix {
-				dropReason = res.Dropped
+			if isFix {
+				fixDropped = res.Dropped
+			} else {
+				baseDropped = res.Dropped
 			}
 		}
 		stepStart := res.Steps
@@ -301,14 +371,17 @@ func RunScenarioWith(ctx context.Context, opt RunOptions) (*ReplayResult, error)
 	}
 
 	s1, s2, cr := replayLLM.counts()
+	if opt.Remediate {
+		// 補修回合只統計本次補修實際執行的模型呼叫，避免與前一回合的計數和判決互相矛盾。
+		s1 -= baseS1
+		s2 -= baseS2
+		cr -= baseCr
+	}
 	telemetry := PipelineTelemetry{
 		StepsLocked: int64(len(lockedSteps)),
 		Stage1Calls: s1,
 		Stage2Calls: s2,
 		CriticCalls: cr,
-		GateStatus:  "skipped",
-		CriticState: "skipped",
-		DropReason:  dropReason,
 	}
 	out := &ReplayResult{
 		Mode:      "demo_replay",
@@ -325,24 +398,42 @@ func RunScenarioWith(ctx context.Context, opt RunOptions) (*ReplayResult, error)
 		out.Retro = &Retro{WhatHappened: def.WhatHappened, WhyItMatters: def.WhyItMatters, VerifyAction: def.Verify}
 	}
 	if opt.Remediate {
+		applyTelemetryVerdict(&out.Telemetry, fixSignal != nil, fixDowngraded, fixDropped)
 		// 補修回合結束後不該再有提醒；仍有提醒代表沒有收斂。
-		out.Remediation = &Remediation{Converged: fixSignal == nil && lastDropped == "silent", Summary: def.FixSummary}
-		out.FinalMood = pet.Calm
+		converged := fixSignal == nil && !fixDowngraded && fixDropped == "silent"
+		out.Remediation = &Remediation{Converged: converged, Summary: def.FixSummary}
+		if fixSignal != nil {
+			out.Signal = buildSignalPayload(fixSignal, voice, def.VoiceHooks, def.WhatHappened, def.WhyItMatters)
+			markEvidencedEntries(out.Entries, fixSignal.Evidence)
+			out.FinalMood = fixSignal.Mood
+		} else {
+			out.FinalMood = pet.Calm
+		}
 		return out, nil
 	}
-	switch {
-	case baseSignal != nil:
-		out.Telemetry.GateStatus = "passed"
-		out.Telemetry.CriticState = "passed"
+	applyTelemetryVerdict(&out.Telemetry, baseSignal != nil, baseDowngraded, baseDropped)
+	if baseSignal != nil {
 		out.Signal = buildSignalPayload(baseSignal, voice, def.VoiceHooks, def.WhatHappened, def.WhyItMatters)
 		markEvidencedEntries(out.Entries, baseSignal.Evidence)
-	case dropReason == "critic":
-		out.Telemetry.GateStatus = "passed"
-		out.Telemetry.CriticState = "dropped"
-	case dropReason != "" && dropReason != "silent":
-		out.Telemetry.GateStatus = "dropped"
 	}
 	return out, nil
+}
+
+// applyTelemetryVerdict 依當回合真實的防線結果統一填寫 Gate 與 Critic 狀態，避免呼叫次數與判決矛盾。
+func applyTelemetryVerdict(tele *PipelineTelemetry, hasSignal, downgraded bool, dropped string) {
+	tele.GateStatus = "skipped"
+	tele.CriticState = "skipped"
+	tele.DropReason = dropped
+	switch {
+	case hasSignal:
+		tele.GateStatus, tele.CriticState = "passed", "passed"
+	case downgraded:
+		tele.GateStatus, tele.CriticState = "passed", "downgraded"
+	case dropped == "critic":
+		tele.GateStatus, tele.CriticState = "passed", "dropped"
+	case dropped == "evidence" || dropped == "stale" || dropped == "cooldown" || dropped == "suppressed" || dropped == "gate":
+		tele.GateStatus = "dropped"
+	}
 }
 
 func firstNonEmpty(vals ...string) string {
