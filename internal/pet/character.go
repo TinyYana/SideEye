@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -50,8 +51,12 @@ const (
 	defaultHoldC      = 4000 // ms
 )
 
-// FrameNames 是 PNG 差分的固定 6 張：四種 mood 加眨眼與睡眠。
+// FrameNames 是 PNG 角色包必備的狀態鍵：四種 mood 加眨眼與睡眠。多個鍵可共用同一張圖。
 var FrameNames = []string{"calm", "curious", "side_eye", "alert", "blink", "sleep"}
+
+func validFrameName(name string) bool {
+	return name == "talk" || name == "smug" || slices.Contains(FrameNames, name)
+}
 
 var (
 	idPattern    = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
@@ -97,14 +102,14 @@ func loadCharacter(dir string) (*Character, map[string]string, error) {
 		return nil, nil, err
 	}
 	paths := make(map[string]string, len(c.Frames))
-	for _, name := range FrameNames {
-		file, ok := c.Frames[name]
-		if !ok {
-			continue
-		}
+	checked := make(map[string]bool, len(c.Frames))
+	for name, file := range c.Frames {
 		path := filepath.Join(dir, file)
-		if _, err := decodeFrame(path, c.Canvas); err != nil {
-			return nil, nil, fmt.Errorf("frames.%s（%s）：%w", name, file, err)
+		if !checked[path] {
+			if _, err := decodeFrame(path, c.Canvas); err != nil {
+				return nil, nil, fmt.Errorf("frames.%s（%s）：%w", name, file, err)
+			}
+			checked[path] = true
 		}
 		paths[name] = path
 	}
@@ -183,10 +188,10 @@ func (c *Character) validate() error {
 				return fmt.Errorf("frames.%s 缺少；PNG 皮膚需 6 張：%s", name, strings.Join(FrameNames, "、"))
 			}
 		}
-		if len(c.Frames) != len(FrameNames) {
-			return fmt.Errorf("frames 只允許 %s", strings.Join(FrameNames, "、"))
-		}
 		for name, file := range c.Frames {
+			if !validFrameName(name) {
+				return fmt.Errorf("frames.%s 不是支援的差分鍵", name)
+			}
 			if file != filepath.Base(file) || !strings.HasSuffix(file, ".png") {
 				return fmt.Errorf("frames.%s %q 需為角色包目錄內的 .png 檔名", name, file)
 			}

@@ -478,10 +478,6 @@ func TestLoadRendererWithoutAssetsNeverFails(t *testing.T) {
 	if l.FellBack || l.Err != nil || l.Renderer.Name() != "vector" {
 		t.Fatalf("無外部資產時應直接使用向量保底：%+v", l)
 	}
-	d := LoadRenderer(filepath.Join("..", "..", "assets", "characters", "default"), 1)
-	if d.FellBack || d.Renderer.Name() != "vector" {
-		t.Fatalf("預設角色包為向量皮膚：%+v", d)
-	}
 }
 
 // countingLoader 回傳 512×512 小圖並記錄每個名稱解碼了幾次；fail 內的名稱解碼時失敗。

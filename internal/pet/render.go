@@ -12,8 +12,7 @@ import (
 // 也不依賴牆上時鐘。實作者各自維護動畫狀態，同一個實例只由一個視窗的繪製執行緒呼叫。
 //
 // 目前的實作：VectorRenderer（免圖檔的 Q 版向量保底皮膚）與 SpriteRenderer（6 張 512×512 差分 PNG）。
-// 預留的 KeshinRenderer 需實作同一個介面：讀取相容 Keshin2D 的 model.json 與 parts/*.png，
-// 在原生 GPU 路徑繪製，常駐端不得引入 WebView 或本機 AI 切圖模型（見 docs/SPEC.md 2.4）。
+// 若日後擴充原生分件 renderer，須沿用這個介面。Web 分件格式見 docs/SPEC.md 2.4。
 type CharacterRenderer interface {
 	// Name 回傳實作名稱，例如 "vector" 或 "sprite"。
 	Name() string

@@ -7,7 +7,7 @@
 
 SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognitive Observer）。對標 Claude Code 官方外掛 `cc-plugin-you-should-know`，並加上原生桌寵（Neuro-sama 式微表情與吐槽節奏）作為周邊視覺通道。同一份程式另規劃公開 Web Demo 體驗殼，架構見 `ARCHITECTURE.md`。
 
-目前進度：`sideeye version`、`emit`（含有上限的 stdin 與 HTTP 轉發）、`serve`（M1 過渡的無 GUI 事件伺服器）與 `setup`（Codex hooks 與 OMP 擴充的非破壞式冪等掛載）、本機事件協定與伺服器、JSONL 增量讀取、Codex 與 OMP 上游輸入的正規化、`internal/jsonx`、`internal/audit`、`internal/pipeline`、`internal/provider`、`internal/observer`（Stage 1/2、Layer 2 Gate、Layer 3 Critic）、`internal/eval` 與 `sideeye eval`（Layer 4 離線黃金集回測）、`internal/pet` 的契約型別、`CharacterRenderer` 表現層（向量與 Sprite 兩種 renderer）、無頭視窗控制器與焦點守衛、`internal/gui`（mygo 與 mygoui 綁定的桌寵視窗與 Detail Card）、`internal/ledger`（四個回饋出口的決策帳本）、依賴探針 `internal/spike/uiprobe` 與 macOS 視窗 Spike `internal/spike/windowprobe`（實測結果見 `MYGO_SPIKE_NOTES.md` 7.5）已實作。桌寵與 Detail Card 的邏輯都有無頭單元測試，有頭的實機驗證（雙視窗、焦點歸還、截圖、記憶體與 FPS）尚未執行，一律標為待實測。Harness 反哺草稿與 `KeshinRenderer` 是規劃，依第 8 節里程碑推進。
+目前進度：`sideeye version`、`emit`（含有上限的 stdin 與 HTTP 轉發）、`serve`（M1 過渡的無 GUI 事件伺服器）與 `setup`（Codex hooks 與 OMP 擴充的非破壞式冪等掛載）、本機事件協定與伺服器、JSONL 增量讀取、Codex 與 OMP 上游輸入的正規化、`internal/jsonx`、`internal/audit`、`internal/pipeline`、`internal/provider`、`internal/observer`（Stage 1/2、Layer 2 Gate、Layer 3 Critic）、`internal/eval` 與 `sideeye eval`（Layer 4 離線黃金集回測）、`internal/pet` 的契約型別、`CharacterRenderer` 表現層（向量與 Sprite 兩種 renderer）、無頭視窗控制器與焦點守衛、`internal/gui`（mygo 與 mygoui 綁定的桌寵視窗與 Detail Card）、`internal/ledger`（四個回饋出口的決策帳本）、依賴探針 `internal/spike/uiprobe` 與 macOS 視窗 Spike `internal/spike/windowprobe`（實測結果見 `MYGO_SPIKE_NOTES.md` 7.5）已實作。桌寵與 Detail Card 的邏輯都有無頭單元測試，有頭的實機驗證（雙視窗、焦點歸還、截圖、記憶體與 FPS）尚未執行，一律標為待實測。Harness 反哺草稿與 `KeshinRenderer` 接線是規劃，依第 8 節里程碑推進。
 
 ### 1.1 雙訊號
 
@@ -114,7 +114,7 @@ type CharacterRenderer interface {
 }
 ```
 
-輸入 `RenderInput`：`Mood`、`Talking`（氣泡顯示中，嘴型照節奏開合）、游標座標 `Pointer`／`HasPointer`（512 畫布座標）、`Delta`（距離上一次繪製的幀間隔）、`ReduceMotion`、`Sleeping`、`Accent`（alert 細邊的語意色）。輸出 `Frame`：純資料的繪製指令 `Ops`（圓角矩形、線段、整張差分圖，顏色只用 `Token`，由 gui 依亮暗解析）與 `Next`（下一次排程間隔，0 代表沒有動畫，視窗不排程更新）。
+輸入 `RenderInput`：`Mood`、`Talking`（氣泡顯示中，嘴型照節奏開合）、游標座標 `Pointer`／`HasPointer`（512 畫布座標）、`Delta`（距離上一次繪製的幀間隔）、`ReduceMotion`、`Sleeping`、`Accent`（向量 alert 警示徽記的語意色）。輸出 `Frame` 含純資料的繪製指令 `Ops`（圓角矩形、線段、折線、整張差分圖）、下一次排程間隔 `Next`、靜止幀的延後上限 `Defer` 與供 GUI 同步快取的差分名稱 `Retain`。`Next` 為 0 時視窗停止排程，繪製色票由 GUI 解析。
 
 規則：
 
@@ -125,8 +125,8 @@ type CharacterRenderer interface {
 
 兩段式渲染路線：
 
-1. 現行優先：`SpriteRenderer`。6 張 `512×512` 差分 PNG（見 `DESIGN_SYSTEM.md` 第 6 節），mood 之間 crossfade 120 毫秒，呼吸、彈跳與游標微追隨用整張圖的位移與縮放完成。免外部圖檔的向量保底皮膚 `VectorRenderer` 是預設角色：固定格線的 Q 版二頭身，四級神情、說話嘴型、游標微追隨與眨眼（見 `DESIGN_SYSTEM.md` 第 8 節）。`pet.LoadRenderer` 永遠回傳可用的 renderer：目錄缺失、`character.json` 不合法、任一張 PNG 缺失、損壞、截斷或尺寸不符，都整套退回向量皮膚並回傳原因，不 panic，也不在待機時重試。6 張圖解碼後常駐記憶體約 6 MB（`512×512` RGBA 各 1 MiB），預算影響待實測。
-2. 後續擴充預留：`KeshinRenderer`。實作同一個 `CharacterRenderer` 介面，相容 MIT 授權的 `Keshin2D` 之 `model.json` 與 `parts/*.png`，在原生 GPU 路徑繪製。常駐端嚴禁 WebView 與本機 AI 切圖模型；離線產包工具 `partsgen` 只在作者端執行，不進執行檔。引用任何第三方角色包前，先核對該包的 `THIRD_PARTY_NOTICES` 與授權。`Keshin2D` 的檔案格式與授權細節尚未向上游核對，屬待實測；目前不寫任何對應程式碼，也不新增依賴。新增 `skin` 值時，`character.json` 的 schema 與 `internal/pet` 要一起改。
+1. 現行優先：`SpriteRenderer`。6 張 `512×512` 差分 PNG（見 `DESIGN_SYSTEM.md` 第 6 節），mood 之間 crossfade 120 毫秒，呼吸、彈跳與游標微追隨用整張圖的位移與縮放完成。使用 `--character assets/characters/default` 可載入原創半身角色的差分。未指定目錄時仍使用內建的 `VectorRenderer`：固定格線的 Q 版二頭身，四級神情、說話嘴型、游標微追隨與眨眼（見 `DESIGN_SYSTEM.md` 第 8 節）。`pet.LoadRenderer` 永遠回傳可用的 renderer：目錄缺失、`character.json` 不合法、任一張 PNG 缺失、損壞、截斷或尺寸不符，都整套退回向量皮膚並回傳原因，不 panic，也不在待機時重試。啟動驗證逐張解碼且不保留像素。繪製時按需解碼、最多同時常駐 2 張（CPU 解碼像素合計至多 2 MiB），GUI 依 `Frame.Retain` 同步釋放位圖拷貝。驗證後的檔案若在執行中損壞，首次讀取失敗即永久退回向量皮膚。修復後的整體記憶體與待機 CPU 待實機複測。
+2. 分件路線：預設角色包內的 `keshin/model.json` 與 `parts/*.png` 定義共同畫布、分件座標與狀態覆寫。Web `KeshinRenderer` 可依 [角色包說明](../assets/characters/default/README.md) 接線，載入失敗可用相同表情的整圖差分。角色包契約參考 Keshin2D 的公開格式，授權見 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。原生 GPU 分件路徑仍規劃中。常駐端不得引入 WebView、攝影機追蹤或本機 AI 切圖模型。
 
 ## 3. 雙階段審查管線
 
@@ -330,7 +330,7 @@ assets/characters/      角色包
 - Critic 3 題的最終措辭。
 - 實機有頭驗證（另一台機器）：雙視窗點擊與穿透、四條關卡路徑的焦點歸還、守衛閃爍是否改善、待機 `phys_footprint` 是否仍小於 50 MB、待機 FPS 是否落在 15 至 20、游標微追隨、PNG 皮膚在 `phys_footprint` 的增量。
 - Windows 11 的待機記憶體、CPU 與 FPS 實測值。
-- `Keshin2D` 的檔案格式、授權與 `THIRD_PARTY_NOTICES` 核對，`KeshinRenderer` 的實作。
+- `KeshinRenderer` Web 接線、動態和桌面目視驗收。分件契約與來源授權已核對。
 - Panel 守衛閃爍與焦點交接空窗的優化，或上游 PR。
 - Provider 參數對照（推理強度、快取）向官方文件核對。
 - `emit` 的 `stdin` 轉發（上限、逾時）與各宿主對 hook stdout 的處理，M1 實測。

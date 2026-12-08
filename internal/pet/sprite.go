@@ -11,11 +11,12 @@ import (
 // 呼吸、彈跳與游標微追隨用整張圖的位移與縮放完成，不重畫臉部。
 //
 // 記憶體：差分只在要畫時才解碼，常駐最多 maxResident 張（目前姿勢加 crossfade 的上一姿勢，
-// 或穩態的目前姿勢加 blink），其餘立刻丟掉讓 GC 回收，不再同時持有 6 份像素。
+// 或穩態的目前姿勢加 blink／另一個嘴型），其餘立刻丟掉讓 GC 回收。
 type SpriteRenderer struct {
 	a        *anim
 	seed     uint64
 	load     FrameLoader
+	hasTalk  bool
 	cache    map[string]image.Image
 	fallback *VectorRenderer // 執行中解碼失敗後永久改用向量保底，之後不再碰檔案
 	err      error
@@ -65,8 +66,8 @@ func (s *SpriteRenderer) get(name string, need map[string]bool) (image.Image, er
 }
 
 // settle 在一幀完成後丟掉不再需要的圖：只留本幀用到的，加上空位足夠時的 companion
-// （畫 mood 時是 blink，畫 blink 時是底下的 mood）。眨眼每 3 至 7 秒一次，兩張都留著，
-// 才不會每次眨眼都重新解碼、重建位圖與上傳貼圖。回傳仍常駐的名稱，供 gui 同步釋放位圖。
+// （底下的 mood、blink 或另一個嘴型）。兩張都留著可避免每次眨眼或嘴型切換都重新解碼與上傳貼圖。
+// 回傳仍常駐的名稱，供 gui 同步釋放位圖。
 func (s *SpriteRenderer) settle(used map[string]bool, companion string) []string {
 	if _, ok := s.cache[companion]; ok && !used[companion] && len(used) < maxResident {
 		used[companion] = true
@@ -101,6 +102,7 @@ func (s *SpriteRenderer) Render(in RenderInput) Frame {
 	var names [2]string // 繪製順序：底圖、（crossfade 中的）上層圖
 	n := 1
 	companion := "blink"
+	talk := in.Talking && st.mood == Calm && s.hasTalk
 	switch {
 	case st.asleep:
 		names[0] = "sleep"
@@ -108,6 +110,11 @@ func (s *SpriteRenderer) Render(in RenderInput) Frame {
 		cur := string(st.mood)
 		if st.blink >= 0.5 {
 			cur, companion = "blink", string(st.mood)
+		} else if talk {
+			companion = "talk"
+			if st.mouth >= 0.5 {
+				cur, companion = "talk", "calm"
+			}
 		}
 		names[0] = cur
 		if st.blend < 1 && st.prev != st.mood {
@@ -138,7 +145,10 @@ func (s *SpriteRenderer) Render(in RenderInput) Frame {
 		ops[i] = Op{Kind: OpSprite, R: full, Image: imgs[i], Name: names[i], Alpha: alpha}
 	}
 	dx := st.look.X * spriteLook
-	dy := st.look.Y*spriteLook + st.mouth*2 // 說話時整張圖輕微上下晃，沒有嘴型差分可換
+	dy := st.look.Y * spriteLook
+	if !talk {
+		dy += st.mouth * 2 // 未提供嘴型的狀態沿用輕微晃動
+	}
 	for i := range ops {
 		ops[i].R.X += dx
 		ops[i].R.Y += dy
@@ -179,5 +189,7 @@ func LoadRenderer(dir string, seed uint64) Loaded {
 	}
 	debug.FreeOSMemory() // 驗證時的暫時解碼已丟棄；趁常駐前把堆積的堆還給作業系統，壓低起始 footprint
 	load := func(name string) (image.Image, error) { return decodeFrame(paths[name], c.Canvas) }
-	return Loaded{Renderer: NewSpriteRenderer(load, seed), Character: c}
+	sr := NewSpriteRenderer(load, seed)
+	sr.hasTalk = paths["talk"] != ""
+	return Loaded{Renderer: sr, Character: c}
 }
