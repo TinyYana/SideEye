@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,7 +74,8 @@ type Options struct {
 type Ledger struct {
 	db       *sql.DB // 開啟後唯讀，Close 不改它：sql.DB.Close 本身冪等且執行緒安全
 	opts     Options
-	lockPath string
+	lockPath string // 空字串（唯讀開啟）時匯出不取檔鎖，仍靠 O_EXCL 不覆寫
+	readOnly bool
 
 	// mu 讓進行中的操作各持讀鎖，Close 持寫鎖：Close 會等進行中的 Apply 做完，
 	// 關閉後的呼叫在拿檔鎖與寫檔之前就回傳錯誤，不會留下沒有帳本列的匯出檔。
@@ -133,6 +135,50 @@ var schema = []string{
 	)`,
 }
 
+// sqliteDSN 把檔案路徑轉成 SQLite URI，路徑中的 ?、#、% 一律百分比編碼，
+// 避免驅動把檔名當成查詢字串截斷而另建新檔。mode 為空時用預設的讀寫建立。
+func sqliteDSN(path, mode string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	abs = filepath.ToSlash(abs)
+	if !strings.HasPrefix(abs, "/") { // Windows 的 C:/x 要寫成 /C:/x
+		abs = "/" + abs
+	}
+	dsn := (&url.URL{Scheme: "file", Path: abs}).String()
+	if mode != "" {
+		dsn += "?mode=" + mode // mode 可帶額外的 URI 參數
+	}
+	return dsn, nil
+}
+
+// withDefaults 補齊 Options 的預設值；匯出目錄預設都在資料庫所在目錄下。
+func (o Options) withDefaults(dir string) Options {
+	if o.Timeout <= 0 {
+		o.Timeout = DefaultTimeout
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.NotesDir == "" {
+		o.NotesDir = filepath.Join(dir, "notes")
+	}
+	if o.CandidatesDir == "" {
+		o.CandidatesDir = filepath.Join(dir, "regressions")
+	}
+	if o.ADRDir == "" {
+		o.ADRDir = filepath.Join(dir, "adr")
+	}
+	if o.DraftsDir == "" {
+		o.DraftsDir = filepath.Join(dir, "drafts")
+	}
+	if o.Home == "" {
+		o.Home, _ = os.UserHomeDir()
+	}
+	return o
+}
+
 // Open 開啟或建立帳本。path 通常與稽核日誌同為 ~/.sideeye/sideeye.db，兩邊各自一條連線，
 // 靠 WAL 與 busy_timeout 共存。
 func Open(path string, opts Options) (*Ledger, error) {
@@ -143,28 +189,12 @@ func Open(path string, opts Options) (*Ledger, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("建立資料庫目錄：%w", err)
 	}
-	if opts.Timeout <= 0 {
-		opts.Timeout = DefaultTimeout
+	opts = opts.withDefaults(dir)
+	dsn, err := sqliteDSN(path, "")
+	if err != nil {
+		return nil, err
 	}
-	if opts.Now == nil {
-		opts.Now = time.Now
-	}
-	if opts.NotesDir == "" {
-		opts.NotesDir = filepath.Join(dir, "notes")
-	}
-	if opts.CandidatesDir == "" {
-		opts.CandidatesDir = filepath.Join(dir, "regressions")
-	}
-	if opts.ADRDir == "" {
-		opts.ADRDir = filepath.Join(dir, "adr")
-	}
-	if opts.DraftsDir == "" {
-		opts.DraftsDir = filepath.Join(dir, "drafts")
-	}
-	if opts.Home == "" {
-		opts.Home, _ = os.UserHomeDir()
-	}
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -176,6 +206,38 @@ func Open(path string, opts Options) (*Ledger, error) {
 		}
 	}
 	return &Ledger{db: db, opts: opts, lockPath: filepath.Join(dir, "ledger.lock")}, nil
+}
+
+// OpenReadOnly 以 SQLite 的 mode=ro 開啟既有帳本，供 sideeye ledger 的查詢與匯出使用：
+// 不建立資料庫、目錄、資料表或 WAL，不寫任何位元組；檔案是 0 位元組或還沒有資料表時查詢回傳空。
+// 回傳的帳本拒絕 Apply，匯出不取檔鎖（仍以 O_EXCL 建立新檔）。
+func OpenReadOnly(path string, opts Options) (*Ledger, error) {
+	if path == "" || path == ":memory:" {
+		return nil, errors.New("帳本需要檔案路徑")
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	// 沒有 -wal 檔代表沒有人持有未檢查點的資料（常駐實例關閉時 SQLite 會清掉它），改用 immutable：
+	// 完全不碰鎖與 WAL，唯讀 WAL 資料庫不會留下 -shm／-wal。有 -wal 檔（常駐實例正在寫）時用 mode=ro 才讀得到最新資料。
+	mode := "ro&immutable=1"
+	if _, err := os.Stat(path + "-wal"); err == nil {
+		mode = "ro"
+	}
+	dsn, err := sqliteDSN(path, mode)
+	if err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`PRAGMA busy_timeout=5000`); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("開啟帳本：%w", err)
+	}
+	return &Ledger{db: db, opts: opts.withDefaults(filepath.Dir(path)), readOnly: true}, nil
 }
 
 // Close 關閉資料庫。可重複呼叫。
@@ -199,6 +261,9 @@ func (l *Ledger) Apply(ctx context.Context, card Card, act Action) (Outcome, err
 		return Outcome{}, err
 	}
 	defer release()
+	if l.readOnly {
+		return Outcome{}, errors.New("帳本以唯讀開啟，不能套用回饋")
+	}
 	if !act.Valid() {
 		return Outcome{}, fmt.Errorf("未知的回饋動作 %q", act)
 	}
@@ -295,6 +360,9 @@ func (l *Ledger) Apply(ctx context.Context, card Card, act Action) (Outcome, err
 
 // lock 取得匯出用的跨程序檔案鎖。鎖被其他程序持有時每 20 毫秒重試，直到 ctx 到期。
 func (l *Ledger) lock(ctx context.Context) (func(), error) {
+	if l.lockPath == "" {
+		return func() {}, nil
+	}
 	for {
 		lk, err := lockfile.Acquire(l.lockPath)
 		if err == nil {

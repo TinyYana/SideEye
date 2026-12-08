@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/TinyYana/SideEye/internal/observer"
 )
@@ -258,5 +259,227 @@ func TestRecordsRootCWDDoesNotMatchEmptyCWD(t *testing.T) {
 	recs, err := e.l.Records(context.Background(), "/", 0)
 	if err != nil || len(recs) != 1 || recs[0].TopicKey != "root" {
 		t.Fatalf("根目錄只該命中自己：%+v %v", recs, err)
+	}
+}
+
+func TestRecordsIsolatePOSIXTrailingBackslash(t *testing.T) {
+	if windowsPaths {
+		t.Skip("Windows 把反斜線當分隔符號")
+	}
+	e := open(t)
+	apply(t, e, cardIn(`/work/a`, "s1", "same", "q1"), Archive)
+	apply(t, e, cardIn(`/work/a\`, "s2", "same", "q2"), Archive)
+	apply(t, e, cardIn(`/work/a/`, "s3", "tail", "q3"), Archive) // 尾端斜線仍是同一專案
+	recs, err := e.l.Records(context.Background(), `/work/a`, 0)
+	if err != nil || len(recs) != 2 || recs[0].SessionID != "s1" || recs[1].SessionID != "s3" {
+		t.Fatalf("/work/a：%+v %v", recs, err)
+	}
+	if recs, _ = e.l.Records(context.Background(), `/work/a\`, 0); len(recs) != 1 || recs[0].SessionID != "s2" {
+		t.Fatalf(`/work/a\：%+v`, recs)
+	}
+	for _, cwd := range []string{`/work/a`, `/work/a\`} { // 兩個目錄各 1 次，不得合成草稿
+		if cs, _ := e.l.RuleCandidates(context.Background(), cwd, 2); len(cs) != 0 {
+			t.Fatalf("%s 誤合成草稿：%+v", cwd, cs)
+		}
+	}
+}
+
+func TestCanonCWDPerPlatform(t *testing.T) {
+	for _, c := range []struct {
+		in, posix, win string
+	}{
+		{"/a/b", "/a/b", "/a/b"}, {"/a/b/", "/a/b", "/a/b"}, {"/", "/", "/"}, {"", "", ""},
+		{`/a/b\`, `/a/b\`, "/a/b"}, {`C:\a\b\`, `C:\a\b\`, "C:/a/b"}, {`C:\`, `C:\`, "C:/"},
+	} {
+		if got := canonCWD(c.in, false); got != c.posix {
+			t.Errorf("posix %q = %q，要 %q", c.in, got, c.posix)
+		}
+		if got := canonCWD(c.in, true); got != c.win {
+			t.Errorf("windows %q = %q，要 %q", c.in, got, c.win)
+		}
+	}
+}
+
+func TestRecordsLatestByTimestampNotID(t *testing.T) {
+	e := open(t)
+	at := func(h int) { e.l.opts.Now = func() time.Time { return clock.Add(time.Duration(h) * time.Hour) } }
+	at(0)
+	apply(t, e, cardIn("/work/proj", "s1", "t", "q1"), Archive)
+	at(5)
+	newest := cardIn("/work/proj", "s2", "t", "q2")
+	newest.Signal.Title = "時間最新"
+	apply(t, e, newest, Archive)
+	at(-5) // 較晚寫入、時間戳較舊
+	late := cardIn("/work/proj", "s3", "t", "q3")
+	late.Signal.Title = "遲寫的舊紀錄"
+	apply(t, e, late, Archive)
+	recs, err := e.l.Records(context.Background(), "/work/proj", 1)
+	if err != nil || len(recs) != 1 || recs[0].Title != "時間最新" {
+		t.Fatalf("--limit 1 應取時間最新：%+v %v", recs, err)
+	}
+	all, _ := e.l.Records(context.Background(), "/work/proj", 0)
+	if len(all) != 3 || all[0].Title != "遲寫的舊紀錄" || all[2].Title != "時間最新" {
+		t.Fatalf("應依時間由舊到新：%+v", all)
+	}
+	cs, err := e.l.RuleCandidates(context.Background(), "/work/proj", 2)
+	if err != nil || len(cs) != 1 || cs[0].Title != "時間最新" || !cs[0].LastSeen.Equal(clock.Add(5*time.Hour)) {
+		t.Fatalf("草稿標題應取時間最新：%+v %v", cs, err)
+	}
+}
+
+func TestDraftsEvidenceOrderDedupeAndBadCards(t *testing.T) {
+	e := open(t)
+	ctx := context.Background()
+	two := func(session string, swap bool) Card {
+		c := cardIn("/work/proj", session, "dup", "")
+		ev := []observer.Evidence{{Kind: observer.EvidenceTranscript, Ref: "STEP 1", Quote: "a"}, {Kind: observer.EvidenceTranscript, Ref: "STEP 2", Quote: "b"}}
+		if swap {
+			ev[0], ev[1] = ev[1], ev[0]
+		}
+		c.Signal.Evidence = ev
+		return c
+	}
+	apply(t, e, two("s1", false), Archive)
+	apply(t, e, two("s1", true), Dismiss) // 同 session 同證據換順序：同一次觸發
+	if cs, _ := e.l.RuleCandidates(ctx, "/work/proj", 2); len(cs) != 0 {
+		t.Fatalf("換序不該算兩次：%+v", cs)
+	}
+	// 1 筆可驗證事件加 1 筆無法還原的卡片，不得過門檻。
+	if _, err := e.l.db.Exec(`INSERT INTO ledger_entries (created_at, session_id, cwd, topic_key, tag, attribution, severity, title, action, card)
+		VALUES (?, 's2', '/work/proj', 'dup', 'heads_up', 'main_agent', 'low', 'broken', 'archive', '{not json')`, clock.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	// 卡片可解析但沒有證據，同樣不算。
+	noEv := cardIn("/work/proj", "s3", "dup", "x")
+	noEv.Signal.Evidence = nil
+	apply(t, e, noEv, Archive)
+	blank := cardIn("/work/proj", "s4", "dup", "   ")
+	apply(t, e, blank, Archive)
+	if cs, _ := e.l.RuleCandidates(ctx, "/work/proj", 2); len(cs) != 0 {
+		t.Fatalf("壞卡片或無證據列誤過門檻：%+v", cs)
+	}
+	apply(t, e, cardIn("/work/proj", "s5", "dup", "real"), Archive)
+	cs, _ := e.l.RuleCandidates(ctx, "/work/proj", 2)
+	if len(cs) != 1 || cs[0].Triggers != 2 || cs[0].Sessions != 3 {
+		// Sessions 只統計有效觸發的 session：s1、s5
+		if len(cs) != 1 || cs[0].Triggers != 2 || cs[0].Sessions != 2 {
+			t.Fatalf("兩個有效事件才達標：%+v", cs)
+		}
+	}
+	// 壞卡片仍出現在 ADR（只是沒有證據），不讓整份匯出失敗。
+	if recs, err := e.l.Records(ctx, "/work/proj", 0); err != nil || len(recs) != 6 {
+		t.Fatalf("records %d %v", len(recs), err)
+	}
+}
+
+func TestFormatADRRedactsHomePaths(t *testing.T) {
+	e := open(t)
+	cwd := filepath.Join(e.home, "proj")
+	c := cardIn(cwd, "s1", "k", "see "+e.home+"/secret/file and /Us"+"ers/someone/else")
+	c.Signal.Title = "改了 " + e.home + "/x"
+	c.Signal.VerifyAction = "cat " + cwd + "/a.log " + e.home + "/b"
+	apply(t, e, c, Archive)
+	recs, _ := e.l.Records(context.Background(), cwd, 0)
+	got := e.l.FormatADR(cwd, recs, clock)
+	for _, bad := range []string{e.home, "/Us" + "ers/someone"} {
+		if strings.Contains(got, bad) {
+			t.Fatalf("殘留 %q：\n%s", bad, got)
+		}
+	}
+	for _, want := range []string{"改了 ~/x", "cat ./a.log ~/b", "> see ~/secret/file and ~/else"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("缺少 %q\n%s", want, got)
+		}
+	}
+}
+
+func TestOpenReadOnlyDoesNotMutate(t *testing.T) {
+	dir := t.TempDir()
+	// 0 位元組檔：不改檔案、不建立 WAL 或 SHM，查詢回傳空。
+	empty := filepath.Join(dir, "empty.db")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l, err := OpenReadOnly(empty, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs, err := l.Records(context.Background(), "/work/proj", 0)
+	if err != nil || len(recs) != 0 {
+		t.Fatalf("0 位元組：%+v %v", recs, err)
+	}
+	if res, err := l.ExportADR(context.Background(), "/work/proj", filepath.Join(dir, "adr"), 0); err != nil || res.Path != "" {
+		t.Fatalf("空匯出：%+v %v", res, err)
+	}
+	if _, err := l.Apply(context.Background(), card("x"), Archive); err == nil {
+		t.Fatal("唯讀帳本不得 Apply")
+	}
+	l.Close()
+	if fi, err := os.Stat(empty); err != nil || fi.Size() != 0 {
+		t.Fatalf("0 位元組檔被改動：%v %v", fi, err)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 {
+		t.Fatalf("唯讀開啟不該新增檔案：%v", entries)
+	}
+	// 不存在的檔案：回傳錯誤，且不建立。
+	if _, err := OpenReadOnly(filepath.Join(dir, "none.db"), Options{}); err == nil {
+		t.Fatal("不存在應失敗")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "none.db")); !os.IsNotExist(err) {
+		t.Fatal("不該建立資料庫")
+	}
+}
+
+func TestOpenReadOnlyReadsSeededDBWithSpecialName(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "we?ird #dir%41")
+	path := filepath.Join(dir, "led?ger#1%2f.db")
+	w, err := Open(path, Options{NotesDir: filepath.Join(dir, "kb"), CandidatesDir: filepath.Join(dir, "reg"), Now: func() time.Time { return clock }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Apply(context.Background(), card("a"), Archive); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	before, _ := os.ReadDir(dir)
+	r, err := OpenReadOnly(path, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs, err := r.Records(context.Background(), "/work/proj", 0)
+	if err != nil || len(recs) != 1 || recs[0].TopicKey != "a" {
+		t.Fatalf("特殊檔名：%+v %v", recs, err)
+	}
+	r.Close() // WAL 資料庫讀取期間會暫時有 -shm／-wal，最後一條連線關閉時由 SQLite 移除
+	after, _ := os.ReadDir(dir)
+	if len(before) != len(after) {
+		t.Fatalf("唯讀查詢改動了目錄：%v → %v", before, after)
+	}
+	// 驅動沒有把路徑在 ? 截斷而另建新檔。
+	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "we")); !os.IsNotExist(err) {
+		t.Fatal("路徑被截斷")
+	}
+}
+
+func TestOpenReadOnlySeesLiveWriterData(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sideeye.db")
+	w, err := Open(path, Options{Now: func() time.Time { return clock }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if _, err := w.Apply(context.Background(), card("live"), Dismiss); err != nil { // 寫入還在 -wal，尚未檢查點
+		t.Fatal(err)
+	}
+	r, err := OpenReadOnly(path, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	recs, err := r.Records(context.Background(), "/work/proj", 0)
+	if err != nil || len(recs) != 1 || recs[0].TopicKey != "live" {
+		t.Fatalf("應讀到常駐實例剛寫的資料：%+v %v", recs, err)
 	}
 }

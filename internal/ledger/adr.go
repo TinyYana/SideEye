@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -30,10 +31,31 @@ type Record struct {
 	Severity     string
 	VerifyAction string
 	Evidence     []observer.Evidence
+	Decoded      bool // 卡片 JSON 成功還原；舊版或損毀的卡片為 false
 }
 
-// Records 回傳某個 cwd 的完整決策帳本，依時間由舊到新。limit > 0 時取最新的 limit 筆；cwd 不可為空，
-// 尾端的路徑分隔符視為同一專案。
+// windowsPaths 決定專案路徑的比對規則：只有 Windows 把反斜線當分隔符號；POSIX 的反斜線是合法的目錄名稱字元。
+var windowsPaths = runtime.GOOS == "windows"
+
+// canonCWD 把 cwd 正規化成比對用的鍵：去掉尾端分隔符號，根目錄保留為 "/"（Windows 的磁碟根為 "C:/"）。
+// 空字串維持空字串，不會與根目錄相等。
+func canonCWD(p string, windows bool) string {
+	if windows {
+		p = strings.ReplaceAll(p, `\`, "/")
+	}
+	t := strings.TrimRight(p, "/")
+	switch {
+	case t == "" && p != "":
+		return "/"
+	case windows && strings.HasSuffix(t, ":"):
+		return t + "/"
+	}
+	return t
+}
+
+// Records 回傳某個 cwd 的完整決策帳本，依時間由舊到新。limit > 0 時取時間最新的 limit 筆（先比 created_at，
+// 同秒再比 id，所以較晚寫入的舊時間戳紀錄不會被當成最新）；cwd 不可為空，尾端的路徑分隔符視為同一專案。
+// 資料表不存在（0 位元組或尚未初始化的資料庫）時回傳空。
 func (l *Ledger) Records(ctx context.Context, cwd string, limit int) ([]Record, error) {
 	release, err := l.enter()
 	if err != nil {
@@ -43,13 +65,13 @@ func (l *Ledger) Records(ctx context.Context, cwd string, limit int) ([]Record, 
 	if strings.TrimSpace(cwd) == "" {
 		return nil, errors.New("專案帳本需要 cwd")
 	}
-	if limit <= 0 {
-		limit = -1 // SQLite：LIMIT -1 為不設上限
-	}
+	want := canonCWD(cwd, windowsPaths)
+	// SQL 只做寬鬆的預篩（反斜線視同斜線、忽略尾端分隔符號），精確比對交給 canonCWD 依平台判斷。
 	rows, err := l.db.QueryContext(ctx, `SELECT id, created_at, session_id, cwd, topic_key, tag, attribution, severity, title, action, card, export_path
-		FROM ledger_entries WHERE cwd = ? OR (RTRIM(?, '/\') != '' AND RTRIM(cwd, '/\') = RTRIM(?, '/\')) ORDER BY id DESC LIMIT ?`, cwd, cwd, cwd, limit)
+		FROM ledger_entries WHERE RTRIM(REPLACE(cwd, char(92), '/'), '/') = RTRIM(REPLACE(?, char(92), '/'), '/')
+		ORDER BY created_at DESC, id DESC`, cwd)
 	if err != nil {
-		return nil, err
+		return nil, noTableIsEmpty(err)
 	}
 	defer rows.Close()
 	var out []Record
@@ -60,12 +82,18 @@ func (l *Ledger) Records(ctx context.Context, cwd string, limit int) ([]Record, 
 		if err := rows.Scan(&r.ID, &at, &r.SessionID, &r.CWD, &r.TopicKey, &r.Tag, &r.Attribution, &r.Severity, &r.Title, &act, &card, &r.ExportPath); err != nil {
 			return nil, err
 		}
+		if canonCWD(r.CWD, windowsPaths) != want {
+			continue
+		}
 		r.CreatedAt, r.Action = time.Unix(at, 0), Action(act)
 		var s observer.Stage2
 		if json.Unmarshal([]byte(card), &s) == nil { // 資料庫是自己寫的；舊版或損毀的卡片只失去證據，不讓整份匯出失敗
-			r.VerifyAction, r.Evidence = s.VerifyAction, s.Evidence
+			r.VerifyAction, r.Evidence, r.Decoded = s.VerifyAction, s.Evidence, true
 		}
 		out = append(out, r)
+		if limit > 0 && len(out) == limit {
+			break
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -74,6 +102,14 @@ func (l *Ledger) Records(ctx context.Context, cwd string, limit int) ([]Record, 
 		out[i], out[j] = out[j], out[i]
 	}
 	return out, nil
+}
+
+// noTableIsEmpty 把「還沒有 ledger_entries 資料表」視為空帳本（nil），其餘錯誤原樣回傳。
+func noTableIsEmpty(err error) error {
+	if strings.Contains(err.Error(), "no such table: ledger_entries") {
+		return nil
+	}
+	return err
 }
 
 var actionText = map[Action]string{
@@ -100,20 +136,22 @@ func fence(s string) string {
 }
 
 // FormatADR 把一組紀錄轉成 Shadow ADR Markdown。純函式：同一份輸入永遠產生同一份輸出。
+// 所有來自模型的文字都先去識別化：cwd 前綴換成 .，家目錄與其他使用者目錄換成 ~，並剝除密鑰與信箱。
 func (l *Ledger) FormatADR(cwd string, recs []Record, now time.Time) string {
+	clean := func(s string) string { return Redact(s, cwd, l.opts.Home) }
 	var b strings.Builder
 	fmt.Fprintf(&b, "---\nkind: shadow_adr\ncwd: %s\ngenerated: %s\nentries: %d\n---\n\n", yamlString(l.display(cwd)), now.UTC().Format("2006-01-02"), len(recs))
-	fmt.Fprintf(&b, "# 決策帳本 %s\n\n", oneLine(filepath.Base(filepath.Clean(cwd))))
+	fmt.Fprintf(&b, "# 決策帳本 %s\n\n", oneLine(clean(filepath.Base(filepath.Clean(cwd)))))
 	for _, r := range recs {
-		fmt.Fprintf(&b, "## %s %s\n\n", r.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"), redactSecrets(oneLine(r.Title)))
+		fmt.Fprintf(&b, "## %s %s\n\n", r.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"), oneLine(clean(r.Title)))
 		fmt.Fprintf(&b, "- 處置：%s\n- 分類：%s\n- 歸屬：%s\n- 嚴重度：%s\n- topic_key：%s\n- session：%s\n\n",
 			actionText[r.Action], tagText[r.Tag], attributionText[r.Attribution], oneLine(r.Severity),
-			yamlString(redactSecrets(r.TopicKey)), yamlString(redactSecrets(r.SessionID)))
+			yamlString(clean(r.TopicKey)), yamlString(clean(r.SessionID)))
 		if v := strings.TrimSpace(r.VerifyAction); v != "" {
-			fmt.Fprintf(&b, "怎麼查證\n\n```\n%s\n```\n\n", fence(v))
+			fmt.Fprintf(&b, "怎麼查證\n\n```\n%s\n```\n\n", strings.ReplaceAll(clean(v), "```", "'''"))
 		}
 		for _, ev := range r.Evidence {
-			fmt.Fprintf(&b, "證據 %s\n\n%s\n", oneLine(redactSecrets(ev.Ref)), quoteBlock(ev.Quote))
+			fmt.Fprintf(&b, "證據 %s\n\n%s\n", oneLine(clean(ev.Ref)), quoteBlock(clean(ev.Quote)))
 		}
 	}
 	return b.String()
@@ -168,8 +206,8 @@ func (l *Ledger) RuleCandidates(ctx context.Context, cwd string, threshold int) 
 	byTopic := map[string]*acc{}
 	for _, r := range recs { // 由舊到新，後面的覆蓋「最近一次」欄位
 		key := observer.NormalizeKey(r.TopicKey)
-		if key == "" || r.Action == FalsePositive {
-			continue
+		if key == "" || r.Action == FalsePositive || len(verifiableEvidence(r)) == 0 {
+			continue // 無法還原的卡片或沒有可查證證據的列不算觸發
 		}
 		a := byTopic[key]
 		if a == nil {
@@ -199,17 +237,34 @@ func (l *Ledger) RuleCandidates(ctx context.Context, cwd string, threshold int) 
 	return out, nil
 }
 
-// eventKey 辨識「同一次觸發」：同 session 且證據逐字相同；沒有證據的列各自獨立。
-func eventKey(r Record) string {
-	if len(r.Evidence) == 0 {
-		return fmt.Sprintf("row:%d", r.ID)
+// verifiableEvidence 回傳卡片上 ref 與 quote 都非空的證據；卡片無法還原時為空。
+func verifiableEvidence(r Record) []observer.Evidence {
+	if !r.Decoded {
+		return nil
 	}
-	var b strings.Builder
-	b.WriteString(r.SessionID)
+	var out []observer.Evidence
 	for _, ev := range r.Evidence {
-		b.WriteString("\x00" + ev.Ref + "\x00" + ev.Quote)
+		ev.Kind, ev.Ref, ev.Quote = strings.TrimSpace(ev.Kind), strings.TrimSpace(ev.Ref), strings.TrimSpace(ev.Quote)
+		if ev.Ref != "" && ev.Quote != "" {
+			out = append(out, ev)
+		}
 	}
-	return b.String()
+	return out
+}
+
+// eventKey 辨識「同一次觸發」：同 session 且可查證證據的 (kind, ref, quote) 集合相同。
+// 集合先去重再排序，所以證據換順序或重複列出都是同一次觸發。
+func eventKey(r Record) string {
+	parts := map[string]bool{}
+	for _, ev := range verifiableEvidence(r) {
+		parts[ev.Kind+"\x00"+ev.Ref+"\x00"+ev.Quote] = true
+	}
+	keys := make([]string, 0, len(parts))
+	for k := range parts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return r.SessionID + "\x01" + strings.Join(keys, "\x01")
 }
 
 // FormatDraft 產生 AGENTS.md 草稿：每個主題一段說明加一則可直接複貼的條目。

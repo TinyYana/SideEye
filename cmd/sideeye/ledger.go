@@ -56,6 +56,12 @@ func ledgerCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "sideeye ledger: 找不到資料目錄，請用 --db 指定資料庫\n")
 		return 2
 	}
+	cwdSet := false
+	fs.Visit(func(f *flag.Flag) { cwdSet = cwdSet || f.Name == "cwd" })
+	if cwdSet && strings.TrimSpace(*cwd) == "" { // 顯式傳入空白不是「預設目錄」，filepath.Abs 會把它變成目前目錄
+		fmt.Fprintf(stderr, "sideeye ledger: --cwd 不可為空白\n")
+		return 2
+	}
 	dir := *cwd
 	if dir == "" {
 		var err error
@@ -72,13 +78,19 @@ func ledgerCmd(args []string, stdout, stderr io.Writer) int {
 
 	// 唯讀查詢不替使用者建立資料庫：檔案不存在就直接說還沒有帳本。
 	if _, err := os.Stat(*dbPath); errors.Is(err, os.ErrNotExist) {
-		fmt.Fprintf(stdout, "尚無決策帳本：%s 不存在\n", *dbPath)
+		if *format == "json" && *adr == "" && !*drafts { // stdout 維持合法 JSON，說明文字放 stderr
+			fmt.Fprintf(stderr, "尚無決策帳本：%s 不存在\n", *dbPath)
+			fmt.Fprintln(stdout, "[]")
+		} else {
+			fmt.Fprintf(stdout, "尚無決策帳本：%s 不存在\n", *dbPath)
+		}
 		return 0
 	} else if err != nil {
 		fmt.Fprintf(stderr, "sideeye ledger: %v\n", err)
 		return 1
 	}
-	led, err := ledger.Open(*dbPath, ledger.Options{DraftsDir: *draftsDir})
+	// 唯讀開啟：不建表、不建 WAL、不改資料庫；匯出只新增檔案。
+	led, err := ledger.OpenReadOnly(*dbPath, ledger.Options{DraftsDir: *draftsDir})
 	if err != nil {
 		fmt.Fprintf(stderr, "sideeye ledger: %v\n", err)
 		return 1
@@ -148,7 +160,8 @@ type ledgerEvidence struct {
 
 // writeLedgerList 輸出列表。標題、查證與證據先剝除密鑰與使用者目錄，讓輸出可以直接貼進 issue。
 func writeLedgerList(w io.Writer, led *ledger.Ledger, format, cwd string, recs []ledger.Record) error {
-	clean := func(s string) string { return ledger.Redact(s, "", "") }
+	home, _ := os.UserHomeDir()
+	clean := func(s string) string { return ledger.Redact(s, cwd, home) }
 	switch format {
 	case "markdown":
 		_, err := io.WriteString(w, led.FormatADR(cwd, recs, time.Now()))
@@ -156,7 +169,7 @@ func writeLedgerList(w io.Writer, led *ledger.Ledger, format, cwd string, recs [
 	case "json":
 		out := make([]ledgerJSON, 0, len(recs))
 		for _, r := range recs {
-			j := ledgerJSON{ID: r.ID, Time: r.CreatedAt.UTC().Format(time.RFC3339), SessionID: r.SessionID, CWD: r.CWD,
+			j := ledgerJSON{ID: r.ID, Time: r.CreatedAt.UTC().Format(time.RFC3339), SessionID: r.SessionID, CWD: ledger.Redact(r.CWD, "", home),
 				TopicKey: clean(r.TopicKey), Tag: r.Tag, Attribution: r.Attribution, Severity: r.Severity,
 				Title: clean(r.Title), Action: string(r.Action), VerifyAction: clean(r.VerifyAction), Evidence: []ledgerEvidence{}}
 			for _, ev := range r.Evidence {

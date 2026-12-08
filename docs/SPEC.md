@@ -7,7 +7,7 @@
 
 SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognitive Observer）。對標 Claude Code 官方外掛 `cc-plugin-you-should-know`，並加上原生桌寵（Neuro-sama 式微表情與吐槽節奏）作為周邊視覺通道。同一份程式另規劃公開 Web Demo 體驗殼，架構見 `ARCHITECTURE.md`。
 
-目前進度：`sideeye version`、`emit`（含有上限的 stdin 與 HTTP 轉發）、`serve`（預設無 GUI 的常駐實例）、`setup`（Codex hooks 與 OMP 擴充的非破壞式冪等掛載）、`tui-preview`（終端半塊字符預覽）與 `ledger`（專案決策帳本查詢與匯出）、本機事件協定與伺服器、JSONL 增量讀取、Codex 與 OMP 上游輸入的正規化、`internal/jsonx`、`internal/audit`、`internal/pipeline`、`internal/provider`、`internal/observer`（Stage 1/2、Layer 2 Gate、Layer 3 Critic）、`internal/eval` 與 `sideeye eval`（Layer 4 離線黃金集回測）、`internal/pet` 的契約型別、`CharacterRenderer` 表現層（`SpriteRenderer` 與極端無圖邊界 `OrbRenderer`）、無頭視窗控制器與焦點守衛、`internal/gui`（mygo 與 mygoui 綁定的桌寵視窗與 Detail Card）、`internal/ledger`（四個回饋出口、Shadow ADR 匯出與 Harness 反哺草稿的決策帳本）、`internal/tui`、公開 Web 體驗殼（`cmd/sideeye-web`、`internal/web`、`web/`，含 Keshin 2D 前端接線）、依賴探針 `internal/spike/uiprobe` 與 macOS 視窗 Spike `internal/spike/windowprobe`（實測結果見 `MYGO_SPIKE_NOTES.md` 7.5）已實作。桌寵與 Detail Card 的邏輯都有無頭單元測試，有頭的實機驗證（雙視窗、焦點歸還、截圖、記憶體與 FPS）尚未執行，一律標為待實測。公開 Web 體驗殼目前只有無頭後端的 `httptest` 測試，瀏覽器目視與公開部署待實測；Windows 11 與真實模型（`eval --live`）同樣待實測。
+目前進度：`sideeye version`、`emit`（含有上限的 stdin 與 HTTP 轉發）、`serve`（預設無 GUI 的常駐實例）、`setup`（Codex hooks 與 OMP 擴充的非破壞式冪等掛載）、`tui-preview`（終端半塊字符預覽）與 `ledger`（專案決策帳本查詢與匯出）、本機事件協定與伺服器、JSONL 增量讀取、Codex 與 OMP 上游輸入的正規化、`internal/jsonx`、`internal/audit`、`internal/pipeline`、`internal/provider`、`internal/observer`（Stage 1/2、Layer 2 Gate、Layer 3 Critic）、`internal/eval` 與 `sideeye eval`（Layer 4 離線黃金集回測）、`internal/pet` 的契約型別、`CharacterRenderer` 表現層（`SpriteRenderer` 與極端無圖邊界 `OrbRenderer`）、無頭視窗控制器與焦點守衛、`internal/gui`（mygo 與 mygoui 綁定的桌寵視窗與 Detail Card）、`internal/ledger`（四個回饋出口、Shadow ADR 匯出與 Harness 反哺草稿的決策帳本）、`internal/tui`、公開 Web 體驗殼（`cmd/sideeye-web`、`internal/web`、`web/`，含 Keshin 2D 前端接線）、依賴探針 `internal/spike/uiprobe` 與 macOS 視窗 Spike `internal/spike/windowprobe`（實測結果見 `MYGO_SPIKE_NOTES.md` 7.5）已實作。桌寵與 Detail Card 的邏輯都有無頭單元測試，有頭的實機驗證（雙視窗、焦點歸還、截圖、記憶體與 FPS）尚未執行，一律標為待實測。公開 Web 體驗殼目前只有無頭測試：後端的 `httptest` 測試，以及 `internal/web/static_test.go` 的 `TestWebHeadlessDOMBehavior`（用 node 與假 DOM 載入 `web/sprite.js`、`skins.js`、`pet.js`、`drawer.js` 檢查前端邏輯，沒裝 node 時跳過），瀏覽器目視與公開部署待實測；Windows 11 與真實模型（`eval --live`）同樣待實測。
 
 ### 1.1 雙訊號
 
@@ -292,15 +292,15 @@ Claude Code、Antigravity、Custom Bot API 都走同一個 `POST /v1/events`，�
 
 | 旗標 | 作用 |
 |---|---|
-| `--db` | 資料庫路徑，預設 `SIDEEYE_HOME/sideeye.db`。檔案不存在時只說明尚無帳本並 exit 0，不替使用者建立 |
-| `--cwd` | 專案目錄，預設目前工作目錄；尾端路徑分隔符視為同一專案，不同 `cwd` 完全互不混入 |
-| `--limit`、`--format text\|json\|markdown` | 列出最新幾筆（0 為全部，由舊到新）與輸出格式；markdown 就是 Shadow ADR。標題、查證與證據輸出前先剝除密鑰與使用者目錄 |
+| `--db` | 資料庫路徑，預設 `SIDEEYE_HOME/sideeye.db`。以 SQLite 唯讀模式開啟，不建表、不建 WAL、不改資料庫位元組；檔案不存在時只說明尚無帳本並 exit 0（`--format json` 時 stdout 為 `[]`、說明放 stderr），0 位元組或尚無資料表視為空帳本。路徑中的 `?`、`#`、`%` 會以 URI 規則編碼 |
+| `--cwd` | 專案目錄，預設目前工作目錄；顯式傳入空白為用法錯誤（exit 2）。尾端路徑分隔符視為同一專案，不同 `cwd` 完全互不混入；POSIX 只把 `/` 當分隔符號，`/a` 與以反斜線結尾的 `/a\` 是不同專案，Windows 才把 `\` 與 `/` 視為相同 |
+| `--limit`、`--format text\|json\|markdown` | 列出時間最新的幾筆（依 `created_at`、同秒再依 `id`，所以較晚寫入但時間戳較舊的紀錄不算最新；0 為全部，輸出由舊到新）與輸出格式；markdown 就是 Shadow ADR。三種格式與匯出檔的標題、查證、證據與 session 都先去識別化：cwd 前綴換成 `.`、家目錄與其他使用者目錄換成 `~`、剝除密鑰與信箱 |
 | `--export-adr <dir\|file.md>` | 匯出 Shadow ADR。目錄：`adr-YYYY-MM-DD-<專案名>.md`，撞名加 `-2`、`-3`。`.md` 結尾視為完整路徑，已存在就失敗（exit 1）；不接受 `AGENTS.md`、`CLAUDE.md` 檔名 |
-| `--export-drafts`、`--drafts-dir`、`--threshold` | 匯出草稿到 `SIDEEYE_HOME/drafts`（或 `--drafts-dir`），檔名 `agents-draft-YYYY-MM-DD-<專案名>.md`；門檻預設 2 |
+| `--export-drafts`、`--drafts-dir`、`--threshold` | 匯出草稿到 `--db` 所在目錄下的 `drafts/`（預設 `--db` 時即 `SIDEEYE_HOME/drafts`，指定其他 `--db` 就跟著那個目錄），或 `--drafts-dir` 指定的目錄，檔名 `agents-draft-YYYY-MM-DD-<專案名>.md`；門檻預設 2 |
 
 - Shadow ADR 是 Markdown：YAML frontmatter（`kind: shadow_adr`、`cwd`、`generated`、`entries`）加每筆一節。每節含時間（UTC）、處置、分類、歸屬、嚴重度、`topic_key`、session、`verify_action` 與逐字證據節錄（超過 300 字截斷，內文先剝除密鑰格式）。
-- 草稿的「獨立觸發」：同 `cwd`、正規化後同一 `topic_key` 的帳本列，不含「這是誤報」；同 session 內證據逐字相同的重複列（例如連按忽略）只算一次。次數達門檻才入選，次數多的在前。每個主題輸出觸發次數、涉及 session 數、歸屬與一則單行可複貼條目（最近的標題，加最近一次的 `verify_action`），條目已去識別化。
-- 兩種匯出都在 `ledger.lock` 內用 `O_EXCL` 只建立新檔，不覆寫、不追加、不跟隨既有符號連結；沒有紀錄或沒有達標主題時不建立任何檔案或目錄，exit 0 並說明。絕不改寫目標專案的 `AGENTS.md`。
+- 草稿的「獨立觸發」：同 `cwd`、正規化後同一 `topic_key` 的帳本列，不含「這是誤報」；卡片無法還原或沒有 `ref` 與 `quote` 都非空的證據的列不算觸發；同 session 內證據的 `(kind, ref, quote)` 集合相同的重複列（例如連按忽略，與證據順序無關）只算一次。次數達門檻才入選，次數多的在前。每個主題輸出觸發次數、涉及 session 數、歸屬與一則單行可複貼條目（最近的標題，加最近一次的 `verify_action`），條目已去識別化。
+- 兩種匯出用 `O_EXCL` 只建立新檔（`sideeye ledger` 因唯讀開啟不取 `ledger.lock`，由 `O_EXCL` 保證不覆寫），不覆寫、不追加。保護的是「目的檔」：目的檔已存在就不覆寫，目的檔本身是符號連結也拒絕（不跟隨）；`--export-adr` 完整路徑拒絕 `AGENTS.md`、`CLAUDE.md` 檔名。`--export-adr`、`--drafts-dir` 的父目錄若本身經過符號連結，會照作業系統解析後寫進去（目錄路徑視為使用者指定的信任邊界，不逐層檢查）。沒有紀錄或沒有達標主題時不建立任何檔案或目錄，exit 0 並說明。絕不改寫目標專案的 `AGENTS.md`。
 - exit code：0 成功（含沒有資料）、1 執行失敗（資料庫損毀、匯出失敗或目標已存在）、2 用法錯誤。
 
 - 四個動作成功後都會 `Pipeline.Ack`（mood 回 Lv.0）。帳本失敗時管線狀態不動，卡片顯示失敗並保持開啟，使用者可重試。回饋在背景 goroutine 執行，不卡 UI 執行緒。
@@ -334,7 +334,7 @@ internal/spike/windowprobe/ 透明穿透與 Panel 焦點 Spike，M2 落地後清
 assets/characters/      角色包
 ```
 
-依賴方向：`cmd/sideeye-web` 引用 `internal/web`，`internal/web` 單向引用 `audit`、`observer`、`pipeline`、`provider`、`pet`、`protocol`、`jsonx`、`assets` 與 `web`，`cmd/sideeye` 不得反向引用它們；`gui` 引用 `ledger`、`observer`、`pet`，並且是唯一引用 mygo 與 mygoui 的內部套件（`scripts/harness-lint.sh` 強制 Web 殼、`pet`、`ledger`、`observer`、`pipeline`、`eval` 的依賴樹不含它們）；`ledger` 引用 `observer`、`lockfile`；`pipeline` 引用 `audit`、`observer`、`provider`、`pet`、`protocol`、`adapter`、`jsonl`；`eval` 引用 `audit`、`observer`、`pipeline`、`pet`、`protocol`、`provider`；`observer` 引用 `pet`（mood 列舉）；`protocol`、`observer` 只引用 `jsonx`，`pet` 引用 `jsonx` 與 `assets`；`server`、`adapter` 引用 `protocol`；`jsonx` 與 `assets` 不引用其他內部套件。
+依賴方向：`cmd/sideeye-web` 引用 `internal/web`，`internal/web` 單向引用 `audit`、`observer`、`pipeline`、`provider`、`pet`、`protocol`、`jsonx`、`assets` 與 `web`，`cmd/sideeye` 不得反向引用 `cmd/sideeye-web`、`internal/web`、`web` 這三個路徑；`gui` 引用 `ledger`、`observer`、`pet`，並且是唯一引用 mygo 與 mygoui 的內部套件（`scripts/harness-lint.sh` 強制 Web 殼、`pet`、`ledger`、`observer`、`pipeline`、`eval` 的依賴樹不含它們）；`ledger` 引用 `observer`、`lockfile`；`pipeline` 引用 `audit`、`observer`、`provider`、`pet`、`protocol`、`adapter`、`jsonl`；`eval` 引用 `audit`、`observer`、`pipeline`、`pet`、`protocol`、`provider`；`observer` 引用 `jsonx`、`pet`（mood 列舉）與 `provider`；`protocol` 只引用 `jsonx`，`pet` 引用 `jsonx` 與 `assets`；`server`、`adapter` 引用 `protocol`；`jsonx` 與 `assets` 不引用其他內部套件。
 
 ## 8. 里程碑
 

@@ -180,3 +180,112 @@ func TestLedgerCommandKeepsSecretsOutOfOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestLedgerCommandRejectsBlankCWD(t *testing.T) {
+	db, _ := seedLedger(t)
+	for _, blank := range []string{"   ", "", "\t"} {
+		if code, out, errs := runLedger(t, "--db", db, "--cwd", blank); code != 2 || out != "" || !strings.Contains(errs, "--cwd") {
+			t.Errorf("--cwd %q：exit=%d out=%q err=%q", blank, code, out, errs)
+		}
+	}
+}
+
+func TestLedgerCommandMissingDBJSONIsValid(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "sideeye.db")
+	code, out, errs := runLedger(t, "--db", db, "--format", "json")
+	var rows []any
+	if code != 0 || json.Unmarshal([]byte(out), &rows) != nil || len(rows) != 0 || !strings.Contains(errs, "尚無決策帳本") {
+		t.Fatalf("exit=%d out=%q err=%q", code, out, errs)
+	}
+}
+
+func dirNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+func TestLedgerCommandReadOnlyLeavesDatabaseUntouched(t *testing.T) {
+	dir := t.TempDir()
+	empty := filepath.Join(dir, "empty.db")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, format := range []string{"text", "json", "markdown"} {
+		if code, _, errs := runLedger(t, "--db", empty, "--cwd", dir, "--format", format); code != 0 {
+			t.Fatalf("%s：exit=%d err=%q", format, code, errs)
+		}
+	}
+	if fi, _ := os.Stat(empty); fi.Size() != 0 || len(dirNames(t, dir)) != 1 {
+		t.Fatalf("0 位元組快照被改動：size=%d files=%v", fi.Size(), dirNames(t, dir))
+	}
+	// 已有資料的帳本：列出不留下 -wal、-shm，也不改資料庫位元組。
+	db, proj := seedLedger(t)
+	before, _ := os.ReadFile(db)
+	files := dirNames(t, filepath.Dir(db))
+	if code, out, _ := runLedger(t, "--db", db, "--cwd", proj); code != 0 || !strings.Contains(out, "skip-tests") {
+		t.Fatalf("exit=%d out=%q", code, out)
+	}
+	if after, _ := os.ReadFile(db); !bytes.Equal(before, after) {
+		t.Fatal("資料庫內容被改動")
+	}
+	if got := dirNames(t, filepath.Dir(db)); strings.Join(got, ",") != strings.Join(files, ",") {
+		t.Fatalf("目錄被改動：%v → %v", files, got)
+	}
+}
+
+func TestLedgerCommandDBPathWithURICharacters(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "a?b#c")
+	db := filepath.Join(dir, "x?y%20z#.db")
+	led, err := ledger.Open(db, ledger.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj := filepath.Join(dir, "proj")
+	sig := observer.Stage2{Status: observer.StatusSignal, Tag: observer.TagHeadsUp, Attribution: observer.AttrUser, Severity: "low", Mood: "alert",
+		TopicKey: "uri-name", HookLine: "x", Title: "t", ExplainMD: "e",
+		Evidence: []observer.Evidence{{Kind: observer.EvidenceTranscript, Ref: "r", Quote: "q"}}}
+	if _, err := led.Apply(context.Background(), ledger.Card{SessionID: "s", CWD: proj, Signal: sig}, ledger.Dismiss); err != nil {
+		t.Fatal(err)
+	}
+	led.Close()
+	code, out, errs := runLedger(t, "--db", db, "--cwd", proj)
+	if code != 0 || !strings.Contains(out, "uri-name") {
+		t.Fatalf("exit=%d out=%q err=%q", code, out, errs)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "a")); !os.IsNotExist(err) {
+		t.Fatal("路徑被 ? 截斷而另建檔案")
+	}
+}
+
+func TestLedgerCommandMarkdownRedactsHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	db := filepath.Join(home, ".sideeye", "sideeye.db")
+	proj := filepath.Join(home, "proj")
+	led, err := ledger.Open(db, ledger.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := observer.Stage2{Status: observer.StatusSignal, Tag: observer.TagHeadsUp, Attribution: observer.AttrUser, Severity: "low", Mood: "alert",
+		TopicKey: "home-path", HookLine: "x", Title: "改了 " + home + "/notes", ExplainMD: "e", VerifyAction: "cat " + home + "/a.log",
+		Evidence: []observer.Evidence{{Kind: observer.EvidenceTranscript, Ref: "r", Quote: "see " + home + "/x and /Us" + "ers/zed/y"}}}
+	if _, err := led.Apply(context.Background(), ledger.Card{SessionID: "s", CWD: proj, Signal: sig}, ledger.Archive); err != nil {
+		t.Fatal(err)
+	}
+	led.Close()
+	for _, format := range []string{"markdown", "text", "json"} {
+		code, out, _ := runLedger(t, "--db", db, "--cwd", proj, "--format", format)
+		if code != 0 || strings.Contains(out, home) || strings.Contains(out, "/Us"+"ers/zed") {
+			t.Errorf("%s 殘留家目錄：exit=%d\n%s", format, code, out)
+		}
+	}
+}
