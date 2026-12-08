@@ -25,7 +25,7 @@
 
 | 路徑 | 職責 |
 |---|---|
-| `cmd/sideeye/` | 子命令路由：預設 GUI、`emit`、`serve`（M1 過渡）、`eval`、`setup`、`version` |
+| `cmd/sideeye/` | 子命令路由：預設桌寵 GUI（`--no-gui` 退回純伺服器）、`emit`、`serve`（預設無 GUI，`--pet` 開桌寵）、`eval`、`setup`、`version` |
 | `cmd/sideeye-web/` | 公開 Web 體驗殼獨立入口，只單向引用 `internal/web` |
 | `internal/web/` | 公開 Web 體驗殼 HTTP 伺服器、免金鑰劇本回放、零工具沙盒代理與每日限流 |
 | `web/` | 零打包依賴單頁前端（HTML/CSS/Vanilla JS）與 Go `embed.FS` |
@@ -42,14 +42,16 @@
 | `internal/observer/` | Stage 1/2 輸出契約、prompt、Layer 2 確定性閘門與 Layer 3 Critic |
 | `internal/eval/` | Layer 4 離線黃金集回測：內建 25 份脫敏案例驅動完整真實管線，輸出 Precision、幻覺漏出率、靜默率與耗時 |
 | `internal/pipeline/` | 依 session_id 串接稽核日誌、雙階段審查、防線與 mood 狀態機 |
-| `internal/pet/` | 角色包契約與 4 級 mood 狀態機；之後加繪製 |
+| `internal/pet/` | 角色包契約、4 級 mood 狀態機、`CharacterRenderer`（向量 Q 版與 Sprite 差分）、無頭視窗控制器與焦點守衛 |
+| `internal/ledger/` | 決策帳本：歸檔、我原本就知道、這是誤報、忽略四個出口與去識別化匯出 |
+| `internal/gui/` | mygo 與 mygoui 綁定的桌寵視窗與 Detail Card，只有 `cmd/sideeye` 可引用 |
 | `internal/spike/uiprobe/` | 依賴探針，M2 落地後清理 |
-| `internal/spike/windowprobe/` | M1.5 透明穿透與 Panel 焦點 Spike（GUI，只在有桌面的環境跑），實測已寫回文件，保留至 M2 實作落地後清理 |
+| `internal/spike/windowprobe/` | M1.5 透明穿透與 Panel 焦點 Spike（GUI，只在有桌面的環境跑），實測已寫回文件；`FocusGuard` 已移植到 `internal/pet`，保留到實機驗證後清理 |
 | `assets/characters/` | 角色包，預設為向量保底皮膚 |
 | `scripts/` | `harness-lint.sh`、`public-hygiene.allow`、`cross-build.sh` |
 | `.github/` | CI 與 PR 範本 |
 
-依賴方向：`cmd/sideeye-web` 引用 `internal/web`；`internal/web` 單向引用 `audit`、`observer`、`pipeline`、`provider`、`pet`、`protocol`、`jsonx` 與 `web`（`cmd/sideeye` 嚴禁反向引用 `cmd/sideeye-web`、`internal/web` 或 `web`，由 `harness-lint.sh` 強制）；`pipeline` 引用 `audit`、`observer`、`provider`、`pet`、`protocol`、`adapter`、`jsonl`；`eval` 引用 `audit`、`observer`、`pipeline`、`pet`、`protocol`、`provider`；`observer` 引用 `pet`、`provider`；`audit` 引用 `adapter`、`jsonl`；`protocol`、`pet` 只另外引用 `jsonx`；`server`、`adapter` 引用 `protocol`；`provider`、`jsonx` 不引用其他內部套件。
+依賴方向：`cmd/sideeye-web` 引用 `internal/web`；`internal/web` 單向引用 `audit`、`observer`、`pipeline`、`provider`、`pet`、`protocol`、`jsonx` 與 `web`（`cmd/sideeye` 嚴禁反向引用 `cmd/sideeye-web`、`internal/web` 或 `web`，由 `harness-lint.sh` 強制）；`cmd/sideeye` 引用 `gui`、`ledger`、`pipeline` 等；`gui` 引用 `ledger`、`observer`、`pet`，是唯一引用 mygo 與 mygoui 的內部套件（Web 殼、`pet`、`ledger`、`observer`、`pipeline`、`eval` 的依賴樹不得含它們，由 `harness-lint.sh` 強制）；`ledger` 引用 `observer`、`lockfile`；`pipeline` 引用 `audit`、`observer`、`provider`、`pet`、`protocol`、`adapter`、`jsonl`；`eval` 引用 `audit`、`observer`、`pipeline`、`pet`、`protocol`、`provider`；`observer` 引用 `pet`、`provider`；`audit` 引用 `adapter`、`jsonl`；`protocol`、`pet` 只另外引用 `jsonx`；`server`、`adapter` 引用 `protocol`；`provider`、`jsonx` 不引用其他內部套件。
 
 ## 文件索引
 
@@ -72,6 +74,8 @@ go vet ./...
 go test -race ./...
 bash scripts/cross-build.sh      # CGO_ENABLED=0，darwin/arm64、windows/amd64、linux/amd64
 ```
+
+裸 `sideeye` 與 `--pet` 會開窗，只在有桌面的機器執行；測試一律以假 GUI（`newGUI`）與假視窗取代，不開真實視窗。
 
 harness-lint 只掃已追蹤的檔案，新增檔案先 `git add` 再跑。規則能寫成檢查就寫進 `scripts/harness-lint.sh` 或測試，不加進本檔。本檔上限 120 行，由 lint 強制。
 

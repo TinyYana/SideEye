@@ -2,7 +2,9 @@
 package pet
 
 import (
+	"bytes"
 	"fmt"
+	"image"
 	"image/png"
 	"io"
 	"os"
@@ -69,46 +71,71 @@ type Character struct {
 	HoldMS map[string]int    `json:"hold_ms,omitempty"`
 }
 
+// MaxFrameBytes 限制單張差分 PNG 的檔案大小，避免誤指到巨大檔案時整檔讀入。
+const MaxFrameBytes = 4 << 20
+
 // Load 讀取角色包目錄，驗證契約，並確認每張 PNG 存在且為 512×512。
 func Load(dir string) (*Character, error) {
+	c, _, err := LoadFrames(dir)
+	return c, err
+}
+
+// LoadFrames 與 Load 相同，並回傳已解碼的差分圖（vector_eyes 沒有 frames 時為空）。
+// 圖只解碼一次，供 SpriteRenderer 直接使用。
+func LoadFrames(dir string) (*Character, map[string]image.Image, error) {
 	f, err := os.Open(filepath.Join(dir, "character.json"))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, MaxCharacterBytes+1))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	c, err := Parse(data)
 	if err != nil {
+		return nil, nil, err
+	}
+	frames := make(map[string]image.Image, len(c.Frames))
+	for _, name := range FrameNames {
+		file, ok := c.Frames[name]
+		if !ok {
+			continue
+		}
+		img, err := decodeFrame(filepath.Join(dir, file), c.Canvas)
+		if err != nil {
+			return nil, nil, fmt.Errorf("frames.%s（%s）：%w", name, file, err)
+		}
+		frames[name] = img
+	}
+	return c, frames, nil
+}
+
+func decodeFrame(path string, canvas int) (image.Image, error) {
+	f, err := os.Open(path)
+	if err != nil {
 		return nil, err
 	}
-	for name, file := range c.Frames {
-		f, err := os.Open(filepath.Join(dir, file))
-		if err != nil {
-			return nil, fmt.Errorf("frames.%s：%w", name, err)
-		}
-		cfg, err := png.DecodeConfig(f) // 先只讀檔頭：尺寸不符就不配置像素記憶體
-		if err != nil {
-			f.Close()
-			return nil, fmt.Errorf("frames.%s（%s）無法解碼為 PNG：%w", name, file, err)
-		}
-		if cfg.Width != c.Canvas || cfg.Height != c.Canvas {
-			f.Close()
-			return nil, fmt.Errorf("frames.%s（%s）為 %d×%d，需為 %d×%d", name, file, cfg.Width, cfg.Height, c.Canvas, c.Canvas)
-		}
-		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			f.Close()
-			return nil, err
-		}
-		_, err = png.Decode(f) // 尺寸通過後才完整解碼，截斷的像素資料會在這裡失敗
-		f.Close()
-		if err != nil {
-			return nil, fmt.Errorf("frames.%s（%s）像素資料不完整：%w", name, file, err)
-		}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, MaxFrameBytes+1))
+	if err != nil {
+		return nil, err
 	}
-	return c, nil
+	if len(data) > MaxFrameBytes {
+		return nil, fmt.Errorf("超過上限 %d bytes", MaxFrameBytes)
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(data)) // 先只讀檔頭：尺寸不符就不配置像素記憶體
+	if err != nil {
+		return nil, fmt.Errorf("無法解碼為 PNG：%w", err)
+	}
+	if cfg.Width != canvas || cfg.Height != canvas {
+		return nil, fmt.Errorf("為 %d×%d，需為 %d×%d", cfg.Width, cfg.Height, canvas, canvas)
+	}
+	img, err := png.Decode(bytes.NewReader(data)) // 尺寸通過後才完整解碼，截斷的像素資料會在這裡失敗
+	if err != nil {
+		return nil, fmt.Errorf("像素資料不完整：%w", err)
+	}
+	return img, nil
 }
 
 // Parse 驗證 character.json 位元組（不碰檔案系統），並補上預設停留時間。

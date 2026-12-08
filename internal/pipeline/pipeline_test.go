@@ -474,3 +474,68 @@ func TestPipelineSkipsBackgroundSource(t *testing.T) {
 		t.Fatalf("steps = %+v, err = %v", steps, err)
 	}
 }
+
+// 前置：session s1 已寫入兩步，下一次 tool_step 會觸發 Stage 2。
+func armedSession(t *testing.T, fake *fakeLLM, every int64) (*Pipeline, string) {
+	t.Helper()
+	p, _ := newTestPipeline(t, fake, every)
+	path := writeTranscript(t, codexMessage("user", "fix db"))
+	handle(t, p, event("codex", "s1", protocol.EventSessionStart, path, t.TempDir()))
+	handle(t, p, event("codex", "s1", protocol.EventPromptSubmit, path, ""))
+	appendTranscript(t, path, codexMessage("assistant", "skip db tests"))
+	return p, path
+}
+
+func TestPipelineAckReturnsToCalmAndKeepsCWD(t *testing.T) {
+	fake := newFakeLLM(t)
+	p, path := armedSession(t, fake, 1)
+	fake.stage2Responses(signalJSON("STEP 2", "skip db tests", "alert"))
+	res := handle(t, p, event("codex", "s1", protocol.EventToolStep, path, ""))
+	if res.Signal == nil || res.Mood != pet.Alert || res.CWD == "" {
+		t.Fatalf("res = %+v", res)
+	}
+	p.Ack("s1")
+	if got := p.Mood("s1"); got != pet.Calm {
+		t.Fatalf("Ack 後 mood = %v，應回到 calm", got)
+	}
+	p.Ack("missing") // 不存在的 session 不 panic
+}
+
+func TestPipelineSuppressedTopicIsDropped(t *testing.T) {
+	fake := newFakeLLM(t)
+	p, path := armedSession(t, fake, 1)
+	p.Suppress("  Topic-1 ")
+	fake.stage2Responses(signalJSON("STEP 2", "skip db tests", "curious"))
+	res := handle(t, p, event("codex", "s1", protocol.EventToolStep, path, ""))
+	if res.Signal != nil || res.Dropped != "suppressed" {
+		t.Fatalf("knew_this 的主題應被吞掉：%+v", res)
+	}
+	if len(fake.captured("SIDEEYE/CRITIC")) != 0 {
+		t.Error("抑噪發生在 Critic 之前，不該浪費模型呼叫")
+	}
+}
+
+func TestPipelineReviewEveryBackoffPerSession(t *testing.T) {
+	fake := newFakeLLM(t)
+	p, path := armedSession(t, fake, 1)
+	p.SetReviewEvery("s1", 5)
+	stage2Calls := func() int { return len(fake.captured("SIDEEYE/STAGE2")) }
+	for i := 0; i < 2; i++ {
+		appendTranscript(t, path, codexMessage("assistant", fmt.Sprintf("step %d", i)))
+		handle(t, p, event("codex", "s1", protocol.EventToolStep, path, ""))
+	}
+	if n := stage2Calls(); n != 0 {
+		t.Fatalf("間隔 5 步時累積未滿不該審查，呼叫了 %d 次", n)
+	}
+	appendTranscript(t, path, codexMessage("assistant", "step 3"))
+	handle(t, p, event("codex", "s1", protocol.EventToolStep, path, ""))
+	if n := stage2Calls(); n != 1 {
+		t.Fatalf("累積滿 5 步應審查一次，實際 %d", n)
+	}
+	p.SetReviewEvery("s1", 0) // 恢復預設
+	appendTranscript(t, path, codexMessage("assistant", "step 4"))
+	handle(t, p, event("codex", "s1", protocol.EventToolStep, path, ""))
+	if n := stage2Calls(); n != 2 {
+		t.Fatalf("恢復預設後每步審查，實際 %d", n)
+	}
+}

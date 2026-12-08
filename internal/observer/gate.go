@@ -16,6 +16,8 @@ var (
 	ErrEvidence = errors.New("逐字證據核對失敗")
 	ErrStale    = errors.New("引用狀態已過期")
 	ErrCooldown = errors.New("重複提醒仍在冷卻期")
+	// ErrSuppressed 代表使用者已對這個 topic_key 按過「我原本就知道」。
+	ErrSuppressed = errors.New("使用者已標記知情")
 )
 
 // EvidenceSource 提供 Layer 2 的確定性輸入：Ref 指到的原文，以及引用狀態是否已失效。
@@ -32,8 +34,9 @@ type Gate struct {
 	Cooldown time.Duration
 	Now      func() time.Time
 
-	mu   sync.Mutex
-	seen map[string]time.Time
+	mu         sync.Mutex
+	seen       map[string]time.Time
+	suppressed map[string]bool // 正規化後的 topic_key；跨 session、永久有效
 }
 
 // NewGate 建立閘門；cooldown 小於等於 0 時使用 DefaultCooldown。
@@ -41,7 +44,7 @@ func NewGate(cooldown time.Duration) *Gate {
 	if cooldown <= 0 {
 		cooldown = DefaultCooldown
 	}
-	return &Gate{Cooldown: cooldown, Now: time.Now, seen: map[string]time.Time{}}
+	return &Gate{Cooldown: cooldown, Now: time.Now, seen: map[string]time.Time{}, suppressed: map[string]bool{}}
 }
 
 // Check 依序做逐字證據與過期檢查，再確認同一 session 沒有仍在冷卻期的重複。
@@ -70,7 +73,30 @@ func (g *Gate) Check(sessionID string, sig *Stage2, src EvidenceSource) error {
 			return fmt.Errorf("%w：evidence[%d] %s %q", ErrStale, i, ev.Kind, ev.Ref)
 		}
 	}
+	if g.Suppressed(sig.TopicKey) {
+		return fmt.Errorf("%w：%s", ErrSuppressed, NormalizeKey(sig.TopicKey))
+	}
 	return g.cooldown(sessionID, sig)
+}
+
+// Suppress 把 topic_key 加入抑噪名單：使用者按「我原本就知道」之後，該主題不再出聲。
+// 名單由呼叫端在啟動時從帳本載回，不依賴行程存活。
+func (g *Gate) Suppress(topicKey string) {
+	key := NormalizeKey(topicKey)
+	if key == "" {
+		return
+	}
+	g.mu.Lock()
+	g.suppressed[key] = true
+	g.mu.Unlock()
+}
+
+// Suppressed 回報 topic_key 是否在抑噪名單。
+func (g *Gate) Suppressed(topicKey string) bool {
+	key := NormalizeKey(topicKey)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return key != "" && g.suppressed[key]
 }
 
 // Mark 記錄一次已實際送出的提醒。Critic 吞掉的候選不佔用冷卻期。
@@ -127,6 +153,9 @@ func cooldownKeys(sessionID string, sig *Stage2) []string {
 	}
 	return keys
 }
+
+// NormalizeKey 讓大小寫與多餘空白的變體命中同一個鍵；帳本用同一個函式存抑噪名單。
+func NormalizeKey(s string) string { return normalizeKey(s) }
 
 // normalizeKey 讓同一 session 內的大小寫與多餘空白變體命中同一個冷卻鍵。
 func normalizeKey(s string) string {
