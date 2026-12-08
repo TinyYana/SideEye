@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"os/exec"
 	"regexp"
@@ -694,18 +695,8 @@ func TestStylesFollowDesignRules(t *testing.T) {
 	if tuiPetRule == nil || !strings.Contains(tuiPetRule[1], "overflow: visible") {
 		t.Errorf(".tui-pet must set overflow: visible with top padding so ahoge is never clipped on bounce")
 	}
-	sleepShared := regexp.MustCompile(`\.pet\[data-sleeping="true"\]\s*\{([^}]*)\}`).FindStringSubmatch(css)
-	if sleepShared == nil || !strings.Contains(sleepShared[1], "opacity") || strings.Contains(sleepShared[1], "transform") {
-		t.Errorf("shared .pet[data-sleeping=\"true\"] rule must only transition opacity, never transform")
-	}
-	sleepNonTUI := regexp.MustCompile(`\.pet\[data-sleeping="true"\]:not\(\[data-skin="tui"\]\)\s*\{([^}]*)\}`).FindStringSubmatch(css)
-	if sleepNonTUI == nil || !strings.Contains(sleepNonTUI[1], "scale(0.75)") || !strings.Contains(sleepNonTUI[1], "transform 250ms") {
-		t.Errorf("non-TUI sleep rule must isolate scale(0.75) and transform transition")
-	}
-	for _, m := range regexp.MustCompile(`\.tui-[^{]*\{([^}]*)\}`).FindAllStringSubmatch(css, -1) {
-		if strings.Contains(m[1], "transition") {
-			t.Errorf("TUI rules must not declare transform/scale transitions: %s", m[1])
-		}
+	if err := checkTUISleepCSS(css); err != nil {
+		t.Error(err)
 	}
 	if !strings.Contains(css, `.tui-pet { padding: 16px 3px 0; }`) {
 		t.Errorf("narrow mobile .tui-pet top padding must be >= 16px to clear -16px bounce")
@@ -724,5 +715,186 @@ func TestStylesFollowDesignRules(t *testing.T) {
 	pet := readWeb(t, "pet.js")
 	if !strings.Contains(pet, "prefers-reduced-motion: reduce") || !strings.Contains(pet, "pointermove") || !strings.Contains(pet, "setPointerCapture") {
 		t.Errorf("pet.js must honor reduced motion, follow the cursor and support dragging")
+	}
+}
+
+type cssRule struct {
+	selector string
+	body     string
+}
+
+func parseCSSRules(css string) []cssRule {
+	stripped := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(css, "")
+	var out []cssRule
+	var scan func(src string)
+	scan = func(src string) {
+		i := 0
+		for i < len(src) {
+			open := strings.IndexByte(src[i:], '{')
+			if open < 0 {
+				return
+			}
+			sel := strings.TrimSpace(src[i : i+open])
+			start := i + open + 1
+			depth := 1
+			j := start
+			for j < len(src) && depth > 0 {
+				if src[j] == '{' {
+					depth++
+				} else if src[j] == '}' {
+					depth--
+				}
+				j++
+			}
+			body := src[start : j-1]
+			if strings.HasPrefix(sel, "@") {
+				scan(body)
+			} else if sel != "" {
+				out = append(out, cssRule{selector: sel, body: body})
+			}
+			i = j
+		}
+	}
+	scan(stripped)
+	return out
+}
+
+func splitTopLevelCommas(s string) []string {
+	var out []string
+	depth := 0
+	start := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				out = append(out, strings.TrimSpace(s[start:i]))
+				start = i + 1
+			}
+		}
+	}
+	out = append(out, strings.TrimSpace(s[start:]))
+	return out
+}
+
+// checkTUISleepCSS 掃描整份樣式表（含 @media 區塊），確保共享睡眠規則僅過渡 opacity、
+// 隔離非 TUI 的 scale(0.75) 與 transform 過渡，且 .tui-* / [data-skin="tui"] 不含 transition/scale。
+func checkTUISleepCSS(css string) error {
+	rules := parseCSSRules(css)
+	sharedSleepCount := 0
+	nonTUISleepCount := 0
+	for _, r := range rules {
+		subs := splitTopLevelCommas(r.selector)
+		isSharedSleep := false
+		isNonTUISleep := false
+		isTUISelector := false
+		for _, sub := range subs {
+			hasSleep := strings.Contains(sub, `.pet[data-sleeping="true"]`)
+			excludesTUI := strings.Contains(sub, `:not([data-skin="tui"])`)
+			if hasSleep && !excludesTUI {
+				isSharedSleep = true
+			}
+			if hasSleep && excludesTUI {
+				isNonTUISleep = true
+			}
+			if strings.Contains(sub, ".tui-") || (strings.Contains(sub, `[data-skin="tui"]`) && !excludesTUI) {
+				isTUISelector = true
+			}
+		}
+		if isSharedSleep {
+			sharedSleepCount++
+			if sharedSleepCount > 1 {
+				return fmt.Errorf("duplicate shared .pet[data-sleeping=\"true\"] rule (%d)", sharedSleepCount)
+			}
+			if regexp.MustCompile(`(?i)\btransform\s*:`).MatchString(r.body) {
+				return fmt.Errorf("shared .pet[data-sleeping=\"true\"] must not set transform: %s", r.body)
+			}
+			sawOpacity := false
+			for _, decl := range strings.Split(r.body, ";") {
+				decl = strings.TrimSpace(decl)
+				if decl == "" {
+					continue
+				}
+				colon := strings.IndexByte(decl, ':')
+				if colon < 0 {
+					continue
+				}
+				prop := strings.ToLower(strings.TrimSpace(decl[:colon]))
+				val := strings.TrimSpace(decl[colon+1:])
+				if prop != "transition" && prop != "transition-property" {
+					continue
+				}
+				for _, item := range splitTopLevelCommas(val) {
+					fields := strings.Fields(item)
+					if len(fields) == 0 || strings.ToLower(fields[0]) != "opacity" {
+						return fmt.Errorf("shared .pet[data-sleeping=\"true\"] %s allows only opacity, got %q", prop, item)
+					}
+					sawOpacity = true
+				}
+			}
+			if !sawOpacity {
+				return fmt.Errorf("shared .pet[data-sleeping=\"true\"] missing opacity transition")
+			}
+		}
+		if isNonTUISleep && strings.Contains(r.body, "scale(0.75)") && strings.Contains(r.body, "transform 250ms") {
+			nonTUISleepCount++
+		}
+		if isTUISelector {
+			if regexp.MustCompile(`(?i)\btransition(-property)?\s*:`).MatchString(r.body) {
+				return fmt.Errorf("TUI selector %q must not declare transition: %s", r.selector, r.body)
+			}
+			if regexp.MustCompile(`(?i)transform\s*:[^;]*scale`).MatchString(r.body) {
+				return fmt.Errorf("TUI selector %q must not declare transform scale: %s", r.selector, r.body)
+			}
+		}
+	}
+	if sharedSleepCount != 1 {
+		return fmt.Errorf("expected exactly 1 shared .pet[data-sleeping=\"true\"] rule, got %d", sharedSleepCount)
+	}
+	if nonTUISleepCount == 0 {
+		return fmt.Errorf("non-TUI sleep rule must isolate scale(0.75) and transform transition")
+	}
+	return nil
+}
+
+func TestTUISleepCSSGuardRejectsRegressions(t *testing.T) {
+	css := readWeb(t, "styles.css")
+	if err := checkTUISleepCSS(css); err != nil {
+		t.Fatalf("real styles.css rejected: %v", err)
+	}
+
+	// 反例 1：第一條共享規則夾帶 color 250ms 過渡
+	withColor := strings.Replace(css,
+		"transition: opacity 250ms var(--ease);",
+		"transition: opacity 250ms var(--ease), color 250ms var(--ease);", 1)
+	if withColor == css {
+		t.Fatal("failed to inject color transition test case")
+	}
+	if err := checkTUISleepCSS(withColor); err == nil {
+		t.Errorf("checkTUISleepCSS must reject extra color transition in shared sleep rule")
+	}
+
+	// 反例 2：@media (max-width: 640px) 裡新增第二條未排除 TUI 的共享 .pet[data-sleeping="true"] 含 transform 250ms
+	withMediaTransform := strings.Replace(css,
+		"  .tui-pet { padding: 16px 3px 0; }",
+		"  .tui-pet { padding: 16px 3px 0; }\n  .pet[data-sleeping=\"true\"] { transition: transform 250ms var(--ease); }", 1)
+	if withMediaTransform == css {
+		t.Fatal("failed to inject @media shared sleep rule test case")
+	}
+	if err := checkTUISleepCSS(withMediaTransform); err == nil {
+		t.Errorf("checkTUISleepCSS must reject second shared sleep rule with transform transition inside @media")
+	}
+
+	// 反例 3：TUI 規則內出現 transition
+	withTUITransition := strings.Replace(css,
+		".tui-pet { padding: 16px 4px 0;",
+		".tui-pet { transition: transform 250ms var(--ease); padding: 16px 4px 0;", 1)
+	if err := checkTUISleepCSS(withTUITransition); err == nil {
+		t.Errorf("checkTUISleepCSS must reject transition on .tui-pet")
 	}
 }
