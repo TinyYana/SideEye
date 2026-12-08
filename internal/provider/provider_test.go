@@ -366,3 +366,44 @@ func TestOpenAIDecodesUsageTokens(t *testing.T) {
 		t.Fatalf("unexpected usage: %+v", resp.Usage)
 	}
 }
+
+func TestOpenAIPreservesUsageOnEmptyContentAndNon200(t *testing.T) {
+	t.Run("empty_content_200", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"model":"m","choices":[{"message":{"content":""},"finish_reason":"length"}],"usage":{"prompt_tokens":80,"completion_tokens":20,"total_tokens":100}}`))
+		}))
+		t.Cleanup(server.Close)
+
+		client, err := NewOpenAI(OpenAIConfig{BaseURL: server.URL, Model: "m", APIKey: "k"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Complete(testContext(t), Request{User: "hi"})
+		if err == nil {
+			t.Fatal("expected error on empty content")
+		}
+		if resp.Usage.PromptTokens != 80 || resp.Usage.CompletionTokens != 20 || resp.Usage.TotalTokens != 100 {
+			t.Fatalf("expected usage preserved on empty content, got %+v", resp.Usage)
+		}
+	})
+
+	t.Run("http_503_with_usage", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"message":"overloaded"},"usage":{"prompt_tokens":50,"completion_tokens":10,"total_tokens":60}}`))
+		}))
+		t.Cleanup(server.Close)
+
+		client, err := NewOpenAI(OpenAIConfig{BaseURL: server.URL, Model: "m", APIKey: "k"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Complete(testContext(t), Request{User: "hi"})
+		if err == nil {
+			t.Fatal("expected error on 503")
+		}
+		if resp.Usage.PromptTokens != 50 || resp.Usage.CompletionTokens != 10 || resp.Usage.TotalTokens != 60 {
+			t.Fatalf("expected usage preserved on 503, got %+v", resp.Usage)
+		}
+	})
+}

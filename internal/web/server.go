@@ -137,10 +137,13 @@ func NewServer(cfg Config) (*Server, error) {
 	return s, nil
 }
 
-// Close 釋放所有記憶體中的沙盒會話與資料庫連線。
+// Close 釋放所有記憶體中的沙盒會話、資料庫連線與持久化狀態檔獨占鎖。
 func (s *Server) Close() {
 	if s.sandbox != nil {
 		s.sandbox.Close()
+	}
+	if s.limiter != nil {
+		_ = s.limiter.Close()
 	}
 }
 
@@ -412,13 +415,21 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	ip := s.clientIP(r)
 	now := s.cfg.Now().UTC()
 	snap := s.limiter.Snapshot(ip, now)
-	liveAvailable := s.cfg.LLM != nil && !snap.CampaignExhausted
+	persistBroken := s.limiter.IsPersistBroken()
+	minLiveReserve := 0.0
+	if !s.cfg.DisableCampaignBudget {
+		minLiveReserve = TurnCostUpperBoundUSD(s.cfg.AgentMaxTokens, s.cfg.MaxInputRunes, 256, false)
+	}
+	campaignDenial := s.limiter.CampaignDenial(now, minLiveReserve)
+	liveAvailable := s.cfg.LLM != nil && !snap.CampaignExhausted && !persistBroken && campaignDenial == QuotaAllowed
 	degradedReason := ""
 	if s.cfg.LLM == nil {
 		degradedReason = "no_api_key"
-	} else if snap.CampaignBudgetExceeded {
+	} else if persistBroken || campaignDenial == QuotaPersistFailed {
+		degradedReason = string(QuotaPersistFailed)
+	} else if snap.CampaignBudgetExceeded || campaignDenial == QuotaCampaignBudgetExceeded {
 		degradedReason = string(QuotaCampaignBudgetExceeded)
-	} else if snap.CampaignCallsExceeded {
+	} else if snap.CampaignCallsExceeded || campaignDenial == QuotaCampaignCallsExceeded {
 		degradedReason = string(QuotaCampaignCallsExceeded)
 	}
 	payload := map[string]any{
@@ -599,8 +610,12 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 		return
 	}
 
-	// 配額核准必須早於 getOrCreate，避免超額 IP 用隨機 session_id 建立 SQLite 並擠掉他人會話。
-	quota, denial, releaseTurn, err := s.limiter.AllowAndConsumeTurn(ip, now)
+	// 配額核准與全階段成本上界預留必須早於 getOrCreate，避免併發超賣或超額 IP 建立 SQLite 擠掉他人會話。
+	reserveUSD := 0.0
+	if !s.cfg.DisableCampaignBudget {
+		reserveUSD = TurnCostUpperBoundUSD(s.cfg.AgentMaxTokens, s.cfg.MaxInputRunes, len(msg), lt.observe)
+	}
+	quota, denial, settleTurn, err := s.limiter.AllowAndConsumeTurn(ip, now, reserveUSD)
 	if err != nil {
 		setLogMeta(w, "degraded", "internal_unavailable")
 		writeJSON(w, http.StatusServiceUnavailable, ChatTurnResponse{
@@ -616,7 +631,12 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 		})
 		return
 	}
-	defer releaseTurn()
+	meter := &turnMeter{}
+	settleOnce := func() {
+		calls, spent, unmeteredErr := meter.snapshot()
+		settleTurn(spent, calls, unmeteredErr)
+	}
+	defer settleOnce()
 	if denial != QuotaAllowed {
 		s.writeQuotaDegraded(w, sessionID, existingTok, denial, quota)
 		return
@@ -641,6 +661,7 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 			writeSessionAuthError(w, authInvalidToken)
 			return
 		}
+		settleOnce()
 		setLogMeta(w, "degraded", "upstream_unavailable")
 		writeJSON(w, http.StatusOK, ChatTurnResponse{
 			Mode:           "degraded",
@@ -651,13 +672,15 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 			SessionID:      targetID,
 			SessionToken:   tok,
 			TurnsMax:       s.cfg.SessionMaxTurns,
-			Quota:          quota,
+			Quota:          s.limiter.Snapshot(ip, s.cfg.Now().UTC()),
 		})
 		return
 	}
 	defer sess.release()
-	resp, err := s.sandbox.runTurn(r.Context(), sess, msg, voice, lt.observe, lt.remediation)
+	turnCtx := withTurnMeter(r.Context(), meter)
+	resp, err := s.sandbox.runTurn(turnCtx, sess, msg, voice, lt.observe, lt.remediation)
 	s.sandbox.touch(sess.id, s.cfg.Now().UTC())
+	settleOnce()
 	if err != nil {
 		setLogMeta(w, "degraded", "upstream_unavailable")
 		writeJSON(w, http.StatusOK, ChatTurnResponse{
@@ -670,7 +693,7 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 			SessionToken:   tok,
 			TurnsUsed:      sess.turnCount(),
 			TurnsMax:       s.cfg.SessionMaxTurns,
-			Quota:          quota,
+			Quota:          s.limiter.Snapshot(ip, s.cfg.Now().UTC()),
 		})
 		return
 	}
@@ -704,6 +727,8 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 
 func quotaDenialMessage(denial QuotaDenial) string {
 	switch denial {
+	case QuotaPersistFailed:
+		return "配額狀態暫時無法寫入，請改試免金鑰示範劇本回放或稍後再試"
 	case QuotaCampaignBudgetExceeded, QuotaCampaignCallsExceeded:
 		return "活動期間自由對話總額度已用完，請改試免金鑰示範劇本回放"
 	case QuotaGlobalExceeded:
@@ -714,8 +739,12 @@ func quotaDenialMessage(denial QuotaDenial) string {
 }
 
 func (s *Server) writeQuotaDegraded(w http.ResponseWriter, sessionID, sessionToken string, denial QuotaDenial, quota QuotaSnapshot) {
+	status := http.StatusTooManyRequests
+	if denial == QuotaPersistFailed {
+		status = http.StatusServiceUnavailable
+	}
 	setLogMeta(w, "degraded", string(denial))
-	writeJSON(w, http.StatusTooManyRequests, ChatTurnResponse{
+	writeJSON(w, status, ChatTurnResponse{
 		Mode:           "degraded",
 		Degraded:       true,
 		DegradedReason: string(denial),

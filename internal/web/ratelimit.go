@@ -1,6 +1,10 @@
 package web
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,15 +17,19 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/TinyYana/SideEye/internal/jsonx"
+	"github.com/TinyYana/SideEye/internal/lockfile"
 )
 
 const (
-	usageStateVersion       = 1
-	estimatedTurnReserveUSD = 0.004
+	usageStateVersion = 1
+	hmacKeyBytes      = 32
 )
+
+var errPersistFailClosed = errors.New("配額持久化狀態寫入失敗，已進入保護停用狀態")
 
 // QuotaSnapshot 是當日與活動期間配額的可見狀態（不含任何 IP 或對話內容）。
 type QuotaSnapshot struct {
@@ -49,15 +57,27 @@ const (
 	QuotaCampaignCallsExceeded  QuotaDenial = "campaign_calls_exceeded"
 	QuotaGlobalExceeded         QuotaDenial = "global_quota_exceeded"
 	QuotaIPExceeded             QuotaDenial = "ip_quota_exceeded"
+	QuotaPersistFailed          QuotaDenial = "internal_unavailable"
 )
 
 type persistedUsageState struct {
-	Version          int     `json:"version"`
-	Day              string  `json:"day"`
-	GlobalDailyUsed  int     `json:"global_daily_used"`
-	CampaignCalls    int     `json:"campaign_calls"`
-	CampaignSpentUSD float64 `json:"campaign_spent_usd"`
-	UpdatedAt        string  `json:"updated_at"`
+	Version          int            `json:"version"`
+	Day              string         `json:"day"`
+	GlobalDailyUsed  int            `json:"global_daily_used"`
+	IPDailyUsed      map[string]int `json:"ip_daily_used"`
+	CampaignCalls    int            `json:"campaign_calls"`
+	CampaignSpentUSD float64        `json:"campaign_spent_usd"`
+	UpdatedAt        string         `json:"updated_at"`
+}
+
+type rawPersistedUsageState struct {
+	Version          *int            `json:"version"`
+	Day              *string         `json:"day"`
+	GlobalDailyUsed  *int            `json:"global_daily_used"`
+	IPDailyUsed      *map[string]int `json:"ip_daily_used"`
+	CampaignCalls    *int            `json:"campaign_calls"`
+	CampaignSpentUSD *float64        `json:"campaign_spent_usd"`
+	UpdatedAt        *string         `json:"updated_at"`
 }
 
 // DailyLimiterOptions 設定每日限流器與可選的跨重啟活動總預算持久化。
@@ -68,12 +88,13 @@ type DailyLimiterOptions struct {
 	DisableCampaignBudget bool
 	CampaignMaxCalls      int
 	StatePath             string
+	IPHMACKey             []byte
 	Now                   func() time.Time
 	LogWriter             io.Writer
 }
 
-// DailyLimiter 依 UTC 日曆日執行全站與單 IP 的保守硬上限，並支援跨重啟原子持久化活動總預算與總呼叫上限。
-// 單 IP 桶只存在記憶體，換日自動清零，絕不寫入磁碟；IPv6 全域位址自動聚合為 /64 首碼。
+// DailyLimiter 依 UTC 日曆日執行全站與單 IP 的保守硬上限，並支援跨重啟原子持久化活動總預算、
+// 累積總呼叫上限與 HMAC 雜湊之匿名 IP 分桶；IPv6 全域位址自動聚合為 /64 首碼，絕不寫入明文 IP。
 type DailyLimiter struct {
 	ipLimit           int
 	globalLimit       int
@@ -82,16 +103,26 @@ type DailyLimiter struct {
 	budgetEnabled     bool
 	campaignMaxCalls  int
 	statePath         string
+	hmacKey           []byte
 	now               func() time.Time
 	logWriter         io.Writer
 
 	mu               sync.Mutex
+	stateLock        *lockfile.Lock
 	day              string
 	globalUsed       int
 	ipUsed           map[string]int
 	campaignCalls    int
 	campaignSpentUSD float64
-	inFlightTurns    int
+	persistBroken    bool
+}
+
+func randomHMACKey() []byte {
+	k := make([]byte, hmacKeyBytes)
+	if _, err := rand.Read(k); err != nil {
+		panic("crypto/rand failed: " + err.Error())
+	}
+	return k
 }
 
 // NewDailyLimiter 建立純記憶體每日限流器。
@@ -100,14 +131,15 @@ func NewDailyLimiter(ipLimit, globalLimit int) *DailyLimiter {
 		ipLimit:     ipLimit,
 		globalLimit: globalLimit,
 		maxIPs:      DefaultMaxTrackedIPs,
+		hmacKey:     randomHMACKey(),
 		now:         time.Now,
 		logWriter:   io.Discard,
 		ipUsed:      make(map[string]int),
 	}
 }
 
-// NewPersistentDailyLimiter 建立支援活動總預算、累積呼叫上限與原子快照持久化的限流器。
-// 若持久化狀態檔存在但損毀或不可讀，回傳明確錯誤而絕不靜默歸零。
+// NewPersistentDailyLimiter 建立支援活動總預算、累積呼叫上限、跨程序獨占鎖與原子快照持久化的限流器。
+// 若無法取得狀態檔獨占鎖，或狀態檔存在但缺欄、損毀或不可讀，回傳明確錯誤而絕不靜默歸零。
 func NewPersistentDailyLimiter(opts DailyLimiterOptions) (*DailyLimiter, error) {
 	if opts.CampaignBudgetUSD < 0 || math.IsNaN(opts.CampaignBudgetUSD) || math.IsInf(opts.CampaignBudgetUSD, 0) {
 		return nil, fmt.Errorf("SIDEEYE_WEB_CAMPAIGN_BUDGET_USD 需為非負有限數字")
@@ -144,6 +176,11 @@ func NewPersistentDailyLimiter(opts DailyLimiterOptions) (*DailyLimiter, error) 
 		statePath = filepath.Clean(statePath)
 	}
 
+	var hmacKey []byte
+	if len(opts.IPHMACKey) > 0 {
+		hmacKey = append([]byte(nil), opts.IPHMACKey...)
+	}
+
 	l := &DailyLimiter{
 		ipLimit:           ipLimit,
 		globalLimit:       globalLimit,
@@ -152,6 +189,7 @@ func NewPersistentDailyLimiter(opts DailyLimiterOptions) (*DailyLimiter, error) 
 		budgetEnabled:     budgetEnabled,
 		campaignMaxCalls:  opts.CampaignMaxCalls,
 		statePath:         statePath,
+		hmacKey:           hmacKey,
 		now:               nowFn,
 		logWriter:         logW,
 		ipUsed:            make(map[string]int),
@@ -159,68 +197,123 @@ func NewPersistentDailyLimiter(opts DailyLimiterOptions) (*DailyLimiter, error) 
 
 	today := nowFn().UTC().Format("2006-01-02")
 	if statePath == "" {
+		if len(l.hmacKey) == 0 {
+			l.hmacKey = randomHMACKey()
+		}
 		l.day = today
 		return l, nil
 	}
+
+	if info, err := os.Stat(statePath); err == nil && info.IsDir() {
+		return nil, errors.New("持久化狀態路徑不可為目錄")
+	}
+	if err := os.MkdirAll(filepath.Dir(statePath), 0o750); err != nil {
+		return nil, fmt.Errorf("建立持久化狀態目錄失敗：%w", err)
+	}
+	lock, err := lockfile.Acquire(statePath + ".lock")
+	if err != nil {
+		return nil, fmt.Errorf("無法取得持久化狀態獨占鎖：%w", err)
+	}
+	l.stateLock = lock
+	releaseOnErr := true
+	defer func() {
+		if releaseOnErr {
+			_ = l.Close()
+		}
+	}()
 
 	st, exists, err := loadUsageState(statePath)
 	if err != nil {
 		return nil, err
 	}
+	if len(l.hmacKey) == 0 {
+		key, err := loadOrCreateHMACKey(statePath+".key", exists && len(st.IPDailyUsed) > 0)
+		if err != nil {
+			return nil, err
+		}
+		l.hmacKey = key
+	}
+
 	if exists {
 		l.day = st.Day
 		l.globalUsed = st.GlobalDailyUsed
+		for k, v := range st.IPDailyUsed {
+			l.ipUsed[k] = v
+		}
 		l.campaignCalls = st.CampaignCalls
 		l.campaignSpentUSD = st.CampaignSpentUSD
 		l.rolloverLocked(nowFn())
 	} else {
-		if err := os.MkdirAll(filepath.Dir(statePath), 0o750); err != nil {
-			return nil, fmt.Errorf("建立持久化狀態目錄失敗：%w", err)
-		}
 		l.day = today
 	}
 	if err := l.persistLocked(); err != nil {
 		return nil, fmt.Errorf("持久化狀態檔寫入失敗：%w", err)
 	}
+	releaseOnErr = false
 	return l, nil
+}
+
+// Close 釋放狀態檔持有的跨程序獨占鎖。可重複呼叫。
+func (l *DailyLimiter) Close() error {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	lock := l.stateLock
+	l.stateLock = nil
+	l.mu.Unlock()
+	if lock != nil {
+		return lock.Close()
+	}
+	return nil
+}
+
+// IsPersistBroken 回報持久化寫入是否曾失敗並進入 fail-closed 停用狀態。
+func (l *DailyLimiter) IsPersistBroken() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.persistBroken
 }
 
 // AllowAndConsume 檢查並在允許時立即扣減 1 次全站與單 IP 額度（不含進行中預留，供單純限流與單元測試使用）。
 func (l *DailyLimiter) AllowAndConsume(ip string, now time.Time) (QuotaSnapshot, QuotaDenial) {
-	snap, denial, err := l.allowAndConsume(ip, now, false)
+	snap, denial, err := l.allowAndConsume(ip, now, 0)
 	if err != nil {
-		return snap, QuotaGlobalExceeded
+		return snap, QuotaPersistFailed
 	}
 	return snap, denial
 }
 
-// AllowAndConsumeTurn 檢查活動總預算、累積總呼叫與每日上限，通過時原子扣減並回傳釋放進行中預留的函式。
-// 呼叫端必須在回合結束後呼叫 release（可用 defer）釋放進行中預留。
-func (l *DailyLimiter) AllowAndConsumeTurn(ip string, now time.Time) (QuotaSnapshot, QuotaDenial, func(), error) {
-	snap, denial, err := l.allowAndConsume(ip, now, true)
+// AllowAndConsumeTurn 在發送上游請求前檢查全部護欄，並以單輪全階段成本上界 reserveUSD 進行原子預留與持久化。
+// 回傳的 settle 函式供回合結束時依實際花費結算，或於異常／未取得 usage 時保留可能已計費之預扣。
+func (l *DailyLimiter) AllowAndConsumeTurn(ip string, now time.Time, reserveUSD float64) (QuotaSnapshot, QuotaDenial, func(actualUSD float64, callsAttempted int, unmeteredErr bool), error) {
+	if reserveUSD < 0 || math.IsNaN(reserveUSD) || math.IsInf(reserveUSD, 0) {
+		reserveUSD = 0
+	}
+	reserveUSD = roundUSD(reserveUSD)
+	snap, denial, err := l.allowAndConsume(ip, now, reserveUSD)
 	if err != nil || denial != QuotaAllowed {
-		return snap, denial, func() {}, err
+		return snap, denial, func(float64, int, bool) {}, err
 	}
 	var once sync.Once
-	release := func() {
+	settle := func(actualUSD float64, callsAttempted int, unmeteredErr bool) {
 		once.Do(func() {
-			l.mu.Lock()
-			if l.inFlightTurns > 0 {
-				l.inFlightTurns--
-			}
-			l.mu.Unlock()
+			l.settleTurn(reserveUSD, actualUSD, callsAttempted, unmeteredErr)
 		})
 	}
-	return snap, QuotaAllowed, release, nil
+	return snap, QuotaAllowed, settle, nil
 }
 
-func (l *DailyLimiter) allowAndConsume(ip string, now time.Time, trackInFlight bool) (QuotaSnapshot, QuotaDenial, error) {
-	key := RateLimitKey(ip)
+func (l *DailyLimiter) allowAndConsume(ip string, now time.Time, reserveUSD float64) (QuotaSnapshot, QuotaDenial, error) {
+	key := l.ipBucketKey(ip)
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.persistBroken {
+		return l.snapshotLocked(key), QuotaPersistFailed, errPersistFailClosed
+	}
 	l.rolloverLocked(now)
 
-	if l.budgetEnabled && l.budgetExhaustedLocked() {
+	if l.budgetEnabled && l.budgetWouldExceedLocked(reserveUSD) {
 		return l.snapshotLocked(key), QuotaCampaignBudgetExceeded, nil
 	}
 	if l.campaignMaxCalls > 0 && l.campaignCalls >= l.campaignMaxCalls {
@@ -237,34 +330,75 @@ func (l *DailyLimiter) allowAndConsume(ip string, now time.Time, trackInFlight b
 		return l.snapshotLocked(key), QuotaIPExceeded, nil
 	}
 
+	prevDay := l.day
+	prevGlobal := l.globalUsed
+	prevCalls := l.campaignCalls
+	prevSpent := l.campaignSpentUSD
+
 	l.globalUsed++
 	l.ipUsed[key] = used + 1
 	l.campaignCalls++
-	if trackInFlight {
-		l.inFlightTurns++
+	if reserveUSD > 0 {
+		l.campaignSpentUSD = roundUSD(l.campaignSpentUSD + reserveUSD)
 	}
 	if err := l.persistLocked(); err != nil {
-		l.globalUsed--
+		// 預留持久化失敗：回復本次未送出請求的增量並進入 fail-closed 狀態。
+		l.day = prevDay
+		l.globalUsed = prevGlobal
 		if used == 0 {
 			delete(l.ipUsed, key)
 		} else {
 			l.ipUsed[key] = used
 		}
-		l.campaignCalls--
-		if trackInFlight && l.inFlightTurns > 0 {
-			l.inFlightTurns--
-		}
-		return l.snapshotLocked(key), "", err
+		l.campaignCalls = prevCalls
+		l.campaignSpentUSD = prevSpent
+		l.persistBroken = true
+		l.logPersistWarnLocked(err)
+		return l.snapshotLocked(key), QuotaPersistFailed, err
 	}
 	return l.snapshotLocked(key), QuotaAllowed, nil
 }
 
-// CampaignDenial 唯讀檢查活動期間總預算與累積呼叫是否已耗盡。
-func (l *DailyLimiter) CampaignDenial(now time.Time) QuotaDenial {
+func (l *DailyLimiter) settleTurn(reserveUSD, actualUSD float64, callsAttempted int, unmeteredErr bool) {
+	if actualUSD < 0 || math.IsNaN(actualUSD) || math.IsInf(actualUSD, 0) {
+		actualUSD = 0
+	}
+	actualUSD = roundUSD(actualUSD)
+
+	var finalCharge float64
+	switch {
+	case callsAttempted == 0 && !unmeteredErr:
+		finalCharge = 0
+	case unmeteredErr:
+		// 只要有任一呼叫在未取得 usage 的情況下失敗（如 503／逾時／空回無 usage），保留可能已計費的預扣。
+		finalCharge = max(reserveUSD, actualUSD)
+	default:
+		finalCharge = actualUSD
+	}
+
+	l.mu.Lock()
+	prevSpent := l.campaignSpentUSD
+	targetSpent := roundUSD(max(0.0, prevSpent+(finalCharge-reserveUSD)))
+	l.campaignSpentUSD = targetSpent
+	err := l.persistLocked()
+	if err != nil {
+		// 結算寫碟失敗時：絕不向下扣回既有預留（保留 max），並立即進入 fail-closed 停止後續計費呼叫。
+		l.campaignSpentUSD = max(prevSpent, targetSpent)
+		l.persistBroken = true
+		l.logPersistWarnLocked(err)
+	}
+	l.mu.Unlock()
+}
+
+// CampaignDenial 唯讀檢查保護狀態、活動期間總預算與累積呼叫是否已耗盡或可執行下一輪。
+func (l *DailyLimiter) CampaignDenial(now time.Time, nextTurnReserveUSD float64) QuotaDenial {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.persistBroken {
+		return QuotaPersistFailed
+	}
 	l.rolloverLocked(now)
-	if l.budgetEnabled && l.budgetExhaustedLocked() {
+	if l.budgetEnabled && l.budgetWouldExceedLocked(nextTurnReserveUSD) {
 		return QuotaCampaignBudgetExceeded
 	}
 	if l.campaignMaxCalls > 0 && l.campaignCalls >= l.campaignMaxCalls {
@@ -273,31 +407,40 @@ func (l *DailyLimiter) CampaignDenial(now time.Time) QuotaDenial {
 	return QuotaAllowed
 }
 
-// RecordSpend 累積記錄一次模型呼叫的花費（USD）並原子持久化。
+// RecordSpend 累積記錄單次直接模型呼叫的花費（USD）並原子持久化。
 func (l *DailyLimiter) RecordSpend(usd float64) {
 	if usd <= 0 || math.IsNaN(usd) || math.IsInf(usd, 0) {
 		return
 	}
 	l.mu.Lock()
-	l.campaignSpentUSD += usd
+	l.campaignSpentUSD = roundUSD(l.campaignSpentUSD + usd)
 	err := l.persistLocked()
-	l.mu.Unlock()
-	if err != nil && l.logWriter != nil {
-		_, _ = fmt.Fprintf(l.logWriter, "{\"level\":\"warn\",\"msg\":\"usage_persist_failed\",\"error\":%q}\n", err.Error())
+	if err != nil {
+		l.persistBroken = true
+		l.logPersistWarnLocked(err)
 	}
+	l.mu.Unlock()
 }
 
 // Snapshot 回傳指定 IP 的當日與活動期間配額狀態，不扣減額度。
 func (l *DailyLimiter) Snapshot(ip string, now time.Time) QuotaSnapshot {
-	key := RateLimitKey(ip)
+	key := l.ipBucketKey(ip)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.rolloverLocked(now) {
-		if err := l.persistLocked(); err != nil && l.logWriter != nil {
-			_, _ = fmt.Fprintf(l.logWriter, "{\"level\":\"warn\",\"msg\":\"usage_persist_failed\",\"error\":%q}\n", err.Error())
+		if err := l.persistLocked(); err != nil {
+			l.persistBroken = true
+			l.logPersistWarnLocked(err)
 		}
 	}
 	return l.snapshotLocked(key)
+}
+
+func (l *DailyLimiter) ipBucketKey(rawIP string) string {
+	norm := RateLimitKey(rawIP)
+	mac := hmac.New(sha256.New, l.hmacKey)
+	_, _ = mac.Write([]byte(norm))
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 func (l *DailyLimiter) rolloverLocked(now time.Time) bool {
@@ -311,14 +454,14 @@ func (l *DailyLimiter) rolloverLocked(now time.Time) bool {
 	return false
 }
 
-func (l *DailyLimiter) budgetExhaustedLocked() bool {
+func (l *DailyLimiter) budgetWouldExceedLocked(reserveUSD float64) bool {
 	if !l.budgetEnabled {
 		return false
 	}
 	if l.campaignSpentUSD >= l.campaignBudgetUSD {
 		return true
 	}
-	if l.inFlightTurns > 0 && l.campaignSpentUSD+float64(l.inFlightTurns)*estimatedTurnReserveUSD >= l.campaignBudgetUSD {
+	if reserveUSD > 0 && l.campaignSpentUSD+reserveUSD > l.campaignBudgetUSD+1e-9 {
 		return true
 	}
 	return false
@@ -369,10 +512,17 @@ func (l *DailyLimiter) persistLocked() error {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	ipCopy := make(map[string]int, len(l.ipUsed))
+	for k, v := range l.ipUsed {
+		if v > 0 {
+			ipCopy[k] = v
+		}
+	}
 	st := persistedUsageState{
 		Version:          usageStateVersion,
 		Day:              l.day,
 		GlobalDailyUsed:  l.globalUsed,
+		IPDailyUsed:      ipCopy,
 		CampaignCalls:    l.campaignCalls,
 		CampaignSpentUSD: roundUSD(l.campaignSpentUSD),
 		UpdatedAt:        nowFn().UTC().Format(time.RFC3339),
@@ -382,9 +532,34 @@ func (l *DailyLimiter) persistLocked() error {
 		return err
 	}
 	data = append(data, '\n')
+	return atomicWriteFile(l.statePath, ".usage-*.tmp", data, 0o600)
+}
 
-	dir := filepath.Dir(l.statePath)
-	tmp, err := os.CreateTemp(dir, ".usage-*.tmp")
+func (l *DailyLimiter) logPersistWarnLocked(err error) {
+	if l.logWriter == nil {
+		return
+	}
+	_, _ = fmt.Fprintf(l.logWriter, "{\"level\":\"warn\",\"msg\":\"usage_persist_failed\",\"error_code\":%q,\"fail_closed\":true}\n", classifyPersistError(err))
+}
+
+func classifyPersistError(err error) string {
+	switch {
+	case errors.Is(err, os.ErrPermission), errors.Is(err, syscall.EACCES), errors.Is(err, syscall.EPERM):
+		return "permission_denied"
+	case errors.Is(err, syscall.EROFS):
+		return "read_only_fs"
+	case errors.Is(err, syscall.ENOSPC):
+		return "no_space"
+	case errors.Is(err, os.ErrNotExist):
+		return "not_found"
+	default:
+		return "io_error"
+	}
+}
+
+func atomicWriteFile(targetPath, tmpPattern string, data []byte, mode os.FileMode) error {
+	dir := filepath.Dir(targetPath)
+	tmp, err := os.CreateTemp(dir, tmpPattern)
 	if err != nil {
 		return err
 	}
@@ -397,6 +572,10 @@ func (l *DailyLimiter) persistLocked() error {
 		cleanup()
 		return err
 	}
+	if err := tmp.Chmod(mode); err != nil {
+		cleanup()
+		return err
+	}
 	if err := tmp.Sync(); err != nil {
 		cleanup()
 		return err
@@ -405,11 +584,46 @@ func (l *DailyLimiter) persistLocked() error {
 		_ = os.Remove(tmpPath)
 		return err
 	}
-	if err := os.Rename(tmpPath, l.statePath); err != nil {
+	if err := os.Rename(tmpPath, targetPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return err
 	}
 	return nil
+}
+
+func loadOrCreateHMACKey(keyPath string, requireExisting bool) ([]byte, error) {
+	info, err := os.Stat(keyPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			if requireExisting {
+				return nil, errors.New("持久化狀態含既有 IP 分桶但缺少 HMAC 金鑰檔，拒絕靜默歸零")
+			}
+			key := randomHMACKey()
+			encoded := []byte(hex.EncodeToString(key) + "\n")
+			if err := atomicWriteFile(keyPath, ".usage-key-*.tmp", encoded, 0o600); err != nil {
+				return nil, fmt.Errorf("建立 IP HMAC 金鑰檔失敗：%w", err)
+			}
+			return key, nil
+		}
+		return nil, fmt.Errorf("讀取 IP HMAC 金鑰檔失敗：%w", err)
+	}
+	if info.IsDir() {
+		return nil, errors.New("IP HMAC 金鑰路徑不可為目錄")
+	}
+	data, err := os.ReadFile(keyPath)
+	if err != nil {
+		return nil, fmt.Errorf("讀取 IP HMAC 金鑰檔失敗：%w", err)
+	}
+	return parseHMACKeyBytes(data)
+}
+
+func parseHMACKeyBytes(data []byte) ([]byte, error) {
+	rawHex := strings.TrimSpace(string(data))
+	key, err := hex.DecodeString(rawHex)
+	if err != nil || len(key) != hmacKeyBytes {
+		return nil, errors.New("IP HMAC 金鑰檔格式毀損或長度不符")
+	}
+	return key, nil
 }
 
 func loadUsageState(path string) (persistedUsageState, bool, error) {
@@ -430,20 +644,56 @@ func loadUsageState(path string) (persistedUsageState, bool, error) {
 	if len(strings.TrimSpace(string(data))) == 0 {
 		return persistedUsageState{}, false, errors.New("持久化狀態檔為空或已毀損，拒絕靜默歸零")
 	}
-	var st persistedUsageState
-	if err := jsonx.DecodeBytes(data, &st); err != nil {
+	var raw rawPersistedUsageState
+	if err := jsonx.DecodeBytes(data, &raw); err != nil {
 		return persistedUsageState{}, false, fmt.Errorf("持久化狀態檔格式毀損：%w", err)
 	}
-	if st.Version != usageStateVersion {
-		return persistedUsageState{}, false, fmt.Errorf("持久化狀態檔版本不支援：%d", st.Version)
+	if raw.Version == nil || raw.Day == nil || raw.GlobalDailyUsed == nil || raw.IPDailyUsed == nil || *raw.IPDailyUsed == nil || raw.CampaignCalls == nil || raw.CampaignSpentUSD == nil || raw.UpdatedAt == nil {
+		return persistedUsageState{}, false, errors.New("持久化狀態檔缺少必填欄位或含 null 值，拒絕靜默歸零")
 	}
-	if _, err := time.Parse("2006-01-02", st.Day); err != nil || len(st.Day) != 10 {
-		return persistedUsageState{}, false, fmt.Errorf("持久化狀態檔日期格式不合法：%q", st.Day)
+	if *raw.Version != usageStateVersion {
+		return persistedUsageState{}, false, fmt.Errorf("持久化狀態檔版本不支援：%d", *raw.Version)
 	}
-	if st.GlobalDailyUsed < 0 || st.CampaignCalls < 0 || st.CampaignSpentUSD < 0 || math.IsNaN(st.CampaignSpentUSD) || math.IsInf(st.CampaignSpentUSD, 0) {
+	if _, err := time.Parse("2006-01-02", *raw.Day); err != nil || len(*raw.Day) != 10 {
+		return persistedUsageState{}, false, fmt.Errorf("持久化狀態檔日期格式不合法：%q", *raw.Day)
+	}
+	if _, err := time.Parse(time.RFC3339, *raw.UpdatedAt); err != nil {
+		return persistedUsageState{}, false, errors.New("持久化狀態檔更新時間格式不合法")
+	}
+	spent := *raw.CampaignSpentUSD
+	if *raw.GlobalDailyUsed < 0 || *raw.CampaignCalls < 0 || spent < 0 || math.IsNaN(spent) || math.IsInf(spent, 0) {
 		return persistedUsageState{}, false, errors.New("持久化狀態檔計數不合法（出現負值或非有限數）")
 	}
-	return st, true, nil
+	if *raw.CampaignCalls < *raw.GlobalDailyUsed {
+		return persistedUsageState{}, false, errors.New("持久化狀態檔計數不一致（campaign_calls 小於 global_daily_used）")
+	}
+	ipSum := 0
+	for k, v := range *raw.IPDailyUsed {
+		if !isValidHMACBucketKey(k) || v <= 0 {
+			return persistedUsageState{}, false, errors.New("持久化狀態檔 IP 分桶鍵或計數不合法")
+		}
+		ipSum += v
+	}
+	if ipSum > *raw.GlobalDailyUsed {
+		return persistedUsageState{}, false, errors.New("持久化狀態檔計數不一致（ip_daily_used 總和大於 global_daily_used）")
+	}
+	return persistedUsageState{
+		Version:          *raw.Version,
+		Day:              *raw.Day,
+		GlobalDailyUsed:  *raw.GlobalDailyUsed,
+		IPDailyUsed:      *raw.IPDailyUsed,
+		CampaignCalls:    *raw.CampaignCalls,
+		CampaignSpentUSD: spent,
+		UpdatedAt:        *raw.UpdatedAt,
+	}, true, nil
+}
+
+func isValidHMACBucketKey(k string) bool {
+	if len(k) != hmacKeyBytes*2 {
+		return false
+	}
+	_, err := hex.DecodeString(k)
+	return err == nil
 }
 
 func roundUSD(v float64) float64 {

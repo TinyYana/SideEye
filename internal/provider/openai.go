@@ -119,9 +119,6 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 	if int64(len(data)) > c.maxResponse {
 		return Response{}, fmt.Errorf("模型回應超過上限 %d bytes", c.maxResponse)
 	}
-	if resp.StatusCode != http.StatusOK {
-		return Response{}, fmt.Errorf("模型服務回傳 HTTP %d", resp.StatusCode)
-	}
 	var out struct {
 		Model   string `json:"model"`
 		Choices []struct {
@@ -136,21 +133,29 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 			TotalTokens      int `json:"total_tokens"`
 		} `json:"usage"`
 	}
-	if err := json.Unmarshal(data, &out); err != nil {
-		return Response{}, fmt.Errorf("模型回應不是合法 JSON：%w", err)
+	jsonErr := json.Unmarshal(data, &out)
+	usage := TokenUsage{
+		PromptTokens:     out.Usage.PromptTokens,
+		CompletionTokens: out.Usage.CompletionTokens,
+		TotalTokens:      out.Usage.TotalTokens,
+	}
+	if resp.StatusCode != http.StatusOK {
+		if jsonErr == nil && (usage.PromptTokens > 0 || usage.CompletionTokens > 0 || usage.TotalTokens > 0) {
+			return Response{Model: out.Model, Usage: usage}, fmt.Errorf("模型服務回傳 HTTP %d", resp.StatusCode)
+		}
+		return Response{}, fmt.Errorf("模型服務回傳 HTTP %d", resp.StatusCode)
+	}
+	if jsonErr != nil {
+		return Response{}, fmt.Errorf("模型回應不是合法 JSON：%w", jsonErr)
 	}
 	if len(out.Choices) == 0 || out.Choices[0].Message.Content == "" {
-		return Response{}, errors.New("模型回應沒有內容")
+		return Response{Model: out.Model, Usage: usage}, errors.New("模型回應沒有內容")
 	}
 	return Response{
 		Text:         out.Choices[0].Message.Content,
 		Model:        out.Model,
 		FinishReason: out.Choices[0].FinishReason,
-		Usage: TokenUsage{
-			PromptTokens:     out.Usage.PromptTokens,
-			CompletionTokens: out.Usage.CompletionTokens,
-			TotalTokens:      out.Usage.TotalTokens,
-		},
+		Usage:        usage,
 	}, nil
 }
 

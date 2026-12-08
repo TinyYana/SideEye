@@ -148,12 +148,12 @@ SideEye 規劃同時服務日常本機開發與公開的零安裝試用，兩條
 
 | 量測項目 | 對應里程碑 | 設計目標 | macOS (`darwin/arm64`) 實測值 | Windows 11 (`windows/amd64`) 實測值 | 截圖／錄影證據路徑 | 狀態 |
 |---|---|---|---|---|---|---|
-| 常駐待機記憶體（`phys_footprint`） | M1 末段 Spike | `< 50 MB`，口徑為 `phys_footprint`，RSS 只供參考 | 待機 31 至 32 MB（peak 36 至 39 MB）；呼吸動畫 39 MB；開卡 34 至 39 MB | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 與 10 | macOS M1 Spike 達標；Sprite 模式 M2 實機 49 至 55 MB 超標，改按需解碼＋內嵌預設後待實機複測；Windows 待實測 |
-| 待機畫面更新與 CPU 佔用 | M1 末段 Spike | 事件驅動或 15 至 20 FPS；記錄 Windows 15.6 ms 輪詢成本 | 待機 CPU 0.0%（max 0.3%）、FPS 0，事件驅動成立；呼吸動畫平均 CPU 8.6%，M2 須節流到 15 至 20 FPS | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | macOS 待機達標，Windows 待實測 |
-| 動畫與拖曳互動 FPS | M1 末段 Spike | 60 FPS，結束後降回待機 | 呼吸動畫 60.0 FPS；拖曳 FPS 與結束後降回待機未量測 | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | 部分實測，其餘待實測 |
-| 透明背景與 `SetInputRegion` 穿透 | M1 末段 Spike | 區域外點擊穿透後方視窗、區域內可拖曳、移動無殘影 | 通過：背景完全透明，圓外點擊穿透到後方 app，呼吸模式同樣成立；hover 在方塊外 (410,310) 才變 false | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | macOS 通過，Windows 待實測 |
-| 繁中系統字型 Fallback 與高對比 | M1 末段 Spike | PingFang TC / Microsoft JhengHei UI 正常顯示，文字對比達 4.5:1 | 待實測 | 待實測 | 待補 | 待實測（Spike 未涵蓋） |
-| Detail Card 焦點歸還 | M1.5 Spike | 開啟可捲動選字；Esc／關閉鈕／點外部關閉後鍵盤焦點回到原視窗與游標 | 功能通過但需守衛：Esc、關閉鈕、點外部、按住拖曳四條路徑都還回鍵盤；守衛閃爍約 250 至 284 毫秒、交接空窗約 0.36 秒，列 M2 優化 | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | macOS 通過（有已知限制），Windows 待實測 |
+| 常駐待機記憶體（`phys_footprint`） | M1.5 Spike／M2 | `< 50 MB`，口徑為 `phys_footprint`，RSS 只供參考 | M1.5 Spike：待機 31 至 32 MB（peak 36 至 39 MB）、呼吸動畫 39 MB、開卡 34 至 39 MB；M2 內嵌原創 6 差分（Apple Silicon M1 `darwin/arm64` 實測）：43.3 至 49.96 MB | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 與 10 | macOS M1 實測 `phys_footprint` 均達標（M2 43.3 至 49.96 MB 與 PR #14 待合併／已實測口徑一致）；Windows 11 待實測 |
+| 待機畫面更新與 CPU 佔用 | M1.5 Spike | 事件驅動或 15 至 20 FPS；記錄 Windows 15.6 ms 輪詢成本 | M1.5 Spike 待機 CPU 0.0%（max 0.3%）、FPS 0，事件驅動成立；呼吸動畫平均 CPU 8.6%，M2 須節流到 15 至 20 FPS | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | macOS M1.5 Spike 待機達標，Windows 11 待實測 |
+| 動畫與拖曳互動 FPS | M1.5 Spike | 60 FPS，結束後降回待機 | M1.5 Spike 呼吸動畫 60.0 FPS；拖曳 FPS 與結束後降回待機未量測 | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | 部分實測，其餘待實測 |
+| 透明背景與 `SetInputRegion` 穿透 | M1.5 Spike | 區域外點擊穿透後方視窗、區域內可拖曳、移動無殘影 | M1.5 Spike 通過：背景完全透明，圓外點擊穿透到後方 app，呼吸模式同樣成立；hover 在方塊外 (410,310) 才變 false | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | macOS M1.5 Spike 通過，Windows 11 待實測 |
+| 繁中系統字型 Fallback 與高對比 | M1.5 Spike | PingFang TC / Microsoft JhengHei UI 正常顯示，文字對比達 4.5:1 | 待實測 | 待實測 | 待補 | 待實測（Spike 未涵蓋） |
+| Detail Card 焦點歸還 | M1.5 Spike | 開啟可捲動選字；Esc／關閉鈕／點外部關閉後鍵盤焦點回到原視窗與游標 | M1.5 Spike 功能通過但需守衛：Esc、關閉鈕、點外部、按住拖曳四條路徑都還回鍵盤；守衛閃爍約 250 至 284 毫秒、交接空窗約 0.36 秒，列 M2 優化 | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | macOS M1.5 Spike 通過（有已知限制），Windows 11 待實測 |
 
 ### 4.3 M1 `emit` 延遲與 `sideeye eval` 黃金集離線回測欄
 

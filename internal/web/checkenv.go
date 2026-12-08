@@ -41,10 +41,19 @@ func CheckEnv(getenv func(string) string, out io.Writer) error {
 	usageState := "memory-only"
 	if cfg.UsageStatePath != "" {
 		stPath := filepath.Clean(cfg.UsageStatePath)
-		if _, exists, err := loadUsageState(stPath); err != nil {
+		st, exists, err := loadUsageState(stPath)
+		if err != nil {
 			return err
-		} else if !exists {
-			// 只檢查目錄存在且可寫，不提前建立檔案以免改變既有部署狀態。
+		}
+		keyPath := stPath + ".key"
+		if keyData, keyErr := os.ReadFile(keyPath); keyErr == nil {
+			if _, err := parseHMACKeyBytes(keyData); err != nil {
+				return err
+			}
+		} else if !errors.Is(keyErr, os.ErrNotExist) {
+			return fmt.Errorf("讀取 IP HMAC 金鑰檔失敗：%w", keyErr)
+		} else if exists && len(st.IPDailyUsed) > 0 {
+			return errors.New("持久化狀態含既有 IP 分桶但缺少 HMAC 金鑰檔，拒絕靜默歸零")
 		}
 		dir := filepath.Dir(stPath)
 		info, err := os.Stat(dir)

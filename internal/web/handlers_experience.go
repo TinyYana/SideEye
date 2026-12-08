@@ -463,7 +463,11 @@ func (s *Server) handleRemediate(w http.ResponseWriter, r *http.Request) {
 		s.runLiveTurn(w, r, liveTurn{sessionID: req.SessionID, voice: voice, observe: true, remediation: true})
 		return
 	}
-	if denial := s.limiter.CampaignDenial(now); denial != QuotaAllowed {
+	minRemReserve := 0.0
+	if !s.cfg.DisableCampaignBudget {
+		minRemReserve = TurnCostUpperBoundUSD(s.cfg.AgentMaxTokens, s.cfg.MaxInputRunes, 256, true)
+	}
+	if denial := s.limiter.CampaignDenial(now, minRemReserve); denial != QuotaAllowed {
 		s.writeQuotaDegraded(w, req.SessionID, existingTok, denial, s.limiter.Snapshot(s.clientIP(r), now))
 		return
 	}

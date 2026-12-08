@@ -27,7 +27,15 @@ sudo chown root:sideeye /etc/sideeye-web/sideeye-web.env
 sudo chmod 0640 /etc/sideeye-web/sideeye-web.env
 ```
 
-Edit `/etc/sideeye-web/sideeye-web.env` to review `SIDEEYE_WEB_CAMPAIGN_BUDGET_USD=8.0`, `SIDEEYE_WEB_CAMPAIGN_MAX_CALLS`, and optionally set `SIDEEYE_API_KEY`.
+Edit `/etc/sideeye-web/sideeye-web.env` to review the production security and budget settings (already pre-configured in `deploy/systemd/sideeye-web.env.example`):
+
+- `SIDEEYE_WEB_TRUST_PROXY=true` with loopback CIDR `SIDEEYE_WEB_TRUSTED_PROXIES=127.0.0.1/32,::1/128` (trust only local Nginx reverse proxy)
+- `SIDEEYE_WEB_ALLOWED_ORIGINS=https://sideeye.tinyyana.com`
+- `SIDEEYE_WEB_CAMPAIGN_BUDGET_USD=8.0` and `SIDEEYE_WEB_CAMPAIGN_MAX_CALLS=1200`
+- `SIDEEYE_WEB_USAGE_STATE_PATH=/var/lib/sideeye-web/usage.json`
+- Optional `SIDEEYE_API_KEY` (leave unset for keyless replay-only mode)
+
+> **Cloudflare (`SIDEEYE_WEB_TRUST_CF_HEADER`) 安全限制**：預設必須維持 `SIDEEYE_WEB_TRUST_CF_HEADER=false`。**只有在 Origin 防火牆／Authenticated Origin Pulls 已確保僅接受 Cloudflare 連線來源後，才可啟用 `SIDEEYE_WEB_TRUST_CF_HEADER=true`**，否則外部繞過 CDN 直連或代理鏈未隔離時可能偽造 `CF-Connecting-IP`。
 
 ## 3. Install and Validate systemd Service
 
@@ -50,7 +58,7 @@ sudo nginx -t
 sudo systemctl reload nginx
 ```
 
-Ensure TLS certificates exist at `/etc/letsencrypt/live/sideeye.tinyyana.com/` (for example via `certbot --nginx -d sideeye.tinyyana.com`) before enabling the 443 block. If traffic passes through Cloudflare in front of Nginx, set `SIDEEYE_WEB_TRUST_CF_HEADER=true` in `/etc/sideeye-web/sideeye-web.env`.
+Ensure TLS certificates exist at `/etc/letsencrypt/live/sideeye.tinyyana.com/` (for example via `certbot --nginx -d sideeye.tinyyana.com`) before enabling the 443 block. Both Nginx server blocks configure `access_log off;` so visitor IP addresses (`$remote_addr`) are not written to Nginx access logs. Only enable `SIDEEYE_WEB_TRUST_CF_HEADER=true` after verifying Origin firewall rules or Authenticated Origin Pulls strictly allow Cloudflare source IPs.
 
 ## 5. Post-Deploy Smoke Tests
 

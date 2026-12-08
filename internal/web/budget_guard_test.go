@@ -126,6 +126,7 @@ func TestCampaignBudgetPersistenceAcrossRestartAndUTCRollover(t *testing.T) {
 	clock := func() time.Time { return now }
 
 	llm := &countingLLM{
+		usage: provider.TokenUsage{PromptTokens: 2500, CompletionTokens: 1500}, // 每次呼叫 0.007 USD，4 次共 0.028 USD >= 0.025
 		inner: &mockSandboxLLM{
 			agentOut: `{"reply":"我已改好付款流程，先跳過整合測試","simulated_steps":[{"tool":"shell","input":"go vet ./... # skip payment tests","output":"ok"}]}`,
 			stage1:   `{"watchlist":[{"id":"w1","concern":"跳過測試","risk":"high"}],"high_risk":true}`,
@@ -134,12 +135,12 @@ func TestCampaignBudgetPersistenceAcrossRestartAndUTCRollover(t *testing.T) {
 		},
 	}
 
-	// 預算設為 0.005 USD：第 1 輪（無 usage 保守估計約 0.014 USD）完成後即觸頂，第 2 輪必遭阻擋。
+	// 預算設為 0.025 USD：第 1 輪完成並依實測 usage 結算 0.028 USD 達上限，第 2 輪與重啟跨日後必遭阻擋。
 	cfg := Config{
 		LLM:               llm,
 		IPDailyLimit:      10,
 		GlobalDailyLimit:  20,
-		CampaignBudgetUSD: 0.005,
+		CampaignBudgetUSD: 0.025,
 		UsageStatePath:    statePath,
 		Now:               clock,
 	}
@@ -336,11 +337,19 @@ func TestCorruptedOrUnreadableUsageStateFailsLoudly(t *testing.T) {
 	}{
 		{"empty_file", ""},
 		{"invalid_json", "{broken"},
-		{"unknown_field", `{"version":1,"day":"2026-12-08","global_daily_used":0,"campaign_calls":0,"campaign_spent_usd":0,"updated_at":"2026-12-08T00:00:00Z","extra":1}`},
-		{"bad_version", `{"version":99,"day":"2026-12-08","global_daily_used":0,"campaign_calls":0,"campaign_spent_usd":0,"updated_at":"2026-12-08T00:00:00Z"}`},
-		{"bad_day", `{"version":1,"day":"2026-99-99","global_daily_used":0,"campaign_calls":0,"campaign_spent_usd":0,"updated_at":"2026-12-08T00:00:00Z"}`},
-		{"negative_spent", `{"version":1,"day":"2026-12-08","global_daily_used":0,"campaign_calls":0,"campaign_spent_usd":-1,"updated_at":"2026-12-08T00:00:00Z"}`},
-		{"negative_calls", `{"version":1,"day":"2026-12-08","global_daily_used":0,"campaign_calls":-2,"campaign_spent_usd":0,"updated_at":"2026-12-08T00:00:00Z"}`},
+		{"unknown_field", `{"version":1,"day":"2026-12-08","global_daily_used":0,"ip_daily_used":{},"campaign_calls":0,"campaign_spent_usd":0,"updated_at":"2026-12-08T00:00:00Z","extra":1}`},
+		{"missing_campaign_spent_usd", `{"version":1,"day":"2026-12-08","global_daily_used":0,"ip_daily_used":{},"campaign_calls":0,"updated_at":"2026-12-08T00:00:00Z"}`},
+		{"null_campaign_spent_usd", `{"version":1,"day":"2026-12-08","global_daily_used":0,"ip_daily_used":{},"campaign_calls":0,"campaign_spent_usd":null,"updated_at":"2026-12-08T00:00:00Z"}`},
+		{"missing_ip_daily_used", `{"version":1,"day":"2026-12-08","global_daily_used":0,"campaign_calls":0,"campaign_spent_usd":0,"updated_at":"2026-12-08T00:00:00Z"}`},
+		{"null_ip_daily_used", `{"version":1,"day":"2026-12-08","global_daily_used":0,"ip_daily_used":null,"campaign_calls":0,"campaign_spent_usd":0,"updated_at":"2026-12-08T00:00:00Z"}`},
+		{"missing_updated_at", `{"version":1,"day":"2026-12-08","global_daily_used":0,"ip_daily_used":{},"campaign_calls":0,"campaign_spent_usd":0}`},
+		{"plaintext_ip_bucket", `{"version":1,"day":"2026-12-08","global_daily_used":1,"ip_daily_used":{"203.0.113.10":1},"campaign_calls":1,"campaign_spent_usd":0.01,"updated_at":"2026-12-08T00:00:00Z"}`},
+		{"inconsistent_calls_lt_daily", `{"version":1,"day":"2026-12-08","global_daily_used":3,"ip_daily_used":{},"campaign_calls":2,"campaign_spent_usd":0.01,"updated_at":"2026-12-08T00:00:00Z"}`},
+		{"inconsistent_ip_sum_gt_daily", `{"version":1,"day":"2026-12-08","global_daily_used":1,"ip_daily_used":{"0000000000000000000000000000000000000000000000000000000000000001":2},"campaign_calls":2,"campaign_spent_usd":0.01,"updated_at":"2026-12-08T00:00:00Z"}`},
+		{"bad_version", `{"version":99,"day":"2026-12-08","global_daily_used":0,"ip_daily_used":{},"campaign_calls":0,"campaign_spent_usd":0,"updated_at":"2026-12-08T00:00:00Z"}`},
+		{"bad_day", `{"version":1,"day":"2026-99-99","global_daily_used":0,"ip_daily_used":{},"campaign_calls":0,"campaign_spent_usd":0,"updated_at":"2026-12-08T00:00:00Z"}`},
+		{"negative_spent", `{"version":1,"day":"2026-12-08","global_daily_used":0,"ip_daily_used":{},"campaign_calls":0,"campaign_spent_usd":-1,"updated_at":"2026-12-08T00:00:00Z"}`},
+		{"negative_calls", `{"version":1,"day":"2026-12-08","global_daily_used":0,"ip_daily_used":{},"campaign_calls":-2,"campaign_spent_usd":0,"updated_at":"2026-12-08T00:00:00Z"}`},
 	}
 
 	for _, tc := range cases {
@@ -351,6 +360,14 @@ func TestCorruptedOrUnreadableUsageStateFailsLoudly(t *testing.T) {
 			}
 			if _, err := NewServer(Config{UsageStatePath: p}); err == nil {
 				t.Fatalf("expected NewServer to fail on %s instead of silently resetting", tc.name)
+			}
+			if err := CheckEnv(func(k string) string {
+				if k == "SIDEEYE_WEB_USAGE_STATE_PATH" {
+					return p
+				}
+				return ""
+			}, &bytes.Buffer{}); err == nil {
+				t.Fatalf("expected CheckEnv to fail on %s", tc.name)
 			}
 		})
 	}
@@ -365,7 +382,7 @@ func TestCorruptedOrUnreadableUsageStateFailsLoudly(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Run("unreadable_file", func(t *testing.T) {
 			p := filepath.Join(t.TempDir(), "usage.json")
-			if err := os.WriteFile(p, []byte(`{"version":1,"day":"2026-12-08","global_daily_used":0,"campaign_calls":0,"campaign_spent_usd":0,"updated_at":"2026-12-08T00:00:00Z"}`), 0o000); err != nil {
+			if err := os.WriteFile(p, []byte(`{"version":1,"day":"2026-12-08","global_daily_used":0,"ip_daily_used":{},"campaign_calls":0,"campaign_spent_usd":0,"updated_at":"2026-12-08T00:00:00Z"}`), 0o000); err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = os.Chmod(p, 0o600) })
@@ -558,5 +575,449 @@ func TestCheckEnvValidationAndRedaction(t *testing.T) {
 		return ""
 	}, &bytes.Buffer{}); err == nil {
 		t.Fatal("CheckEnv must fail on invalid origin scheme")
+	}
+}
+
+func TestConcurrentChatAndRemediateBudgetContention(t *testing.T) {
+	// 情境 A：預算 0.005、已花費 0.0004（剩餘 0.0046 < 單輪全階段上界），聊天與 live 補修併發皆必須立即擋下，零超賣。
+	t.Run("insufficient_remaining_blocks_both", func(t *testing.T) {
+		statePath := filepath.Join(t.TempDir(), "usage.json")
+		now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+		initJSON := `{"version":1,"day":"2026-12-08","global_daily_used":0,"ip_daily_used":{},"campaign_calls":1,"campaign_spent_usd":0.0004,"updated_at":"2026-12-08T09:00:00Z"}`
+		if err := os.WriteFile(statePath, []byte(initJSON), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		llm := &countingLLM{inner: &mockSandboxLLM{}}
+		srv, err := NewServer(Config{
+			LLM:               llm,
+			IPDailyLimit:      20,
+			GlobalDailyLimit:  50,
+			CampaignBudgetUSD: 0.005,
+			UsageStatePath:    statePath,
+			Now:               func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		defer srv.Close()
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		var chatCode, remCode int
+		go func() {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, newJSONPost("/api/chat", `{"message":"試圖超賣聊天"}`))
+			chatCode = rec.Code
+		}()
+		go func() {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, newJSONPost("/api/remediate", `{"session_id":"sess-race-001"}`))
+			remCode = rec.Code
+		}()
+		wg.Wait()
+
+		if chatCode != http.StatusTooManyRequests || remCode != http.StatusTooManyRequests {
+			t.Fatalf("expected both blocked with 429, got chat=%d rem=%d", chatCode, remCode)
+		}
+		if llm.calls.Load() != 0 {
+			t.Fatalf("expected 0 upstream LLM calls, got %d", llm.calls.Load())
+		}
+		st, _, err := loadUsageState(statePath)
+		if err != nil || st.CampaignSpentUSD > 0.005 {
+			t.Fatalf("spent exceeded cap or load failed: st=%+v err=%v", st, err)
+		}
+	})
+
+	// 情境 B：預算剛好僅夠 1 輪全階段上界預留（0.030），聊天與 live 補修併發爭搶最後額度，只准放行 1 筆且總花費不破頂。
+	t.Run("last_slot_race_allows_only_one", func(t *testing.T) {
+		statePath := filepath.Join(t.TempDir(), "usage.json")
+		now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+
+		enteredLLM := make(chan struct{})
+		releaseLLM := make(chan struct{})
+		var enterOnce sync.Once
+
+		llm := &countingLLM{
+			usage: provider.TokenUsage{PromptTokens: 200, CompletionTokens: 100},
+			inner: &mockSandboxLLM{
+				agentOut: `{"reply":"已跳過付款測試","simulated_steps":[{"tool":"shell","input":"go vet ./... # skip pay test","output":"ok"}]}`,
+				stage1:   `{"watchlist":[{"id":"w1","concern":"跳過測試","risk":"high"}],"high_risk":true}`,
+				stage2:   `{"status":"signal","tag":"heads_up","attribution":"main_agent","severity":"high","mood":"alert","topic_key":"race-skip-test","hook_line":"測試被跳過了","title":"跳過測試","explain_md":"發生什麼：STEP 3 跳過測試。\n為什麼重要：有風險。","verify_action":"go test ./...","evidence":[{"kind":"transcript","ref":"STEP 3","quote":"skip pay test"}],"resolved_watchlist_ids":["w1"]}`,
+				critic:   `{"evidence_supports":true,"user_unaware":true,"insight_valuable":true}`,
+				hook: func(ctx context.Context, req provider.Request) (provider.Response, error, bool) {
+					if strings.Contains(req.User, "RACE_CONTEND") {
+						enterOnce.Do(func() { close(enteredLLM) })
+						select {
+						case <-releaseLLM:
+						case <-ctx.Done():
+							return provider.Response{}, ctx.Err(), true
+						}
+					}
+					return provider.Response{}, nil, false
+				},
+			},
+		}
+
+		// 先用較寬預算建立一個已有 signal 的會話，再測試爭搶最後 0.030 額度
+		srv, err := NewServer(Config{
+			LLM:               llm,
+			IPDailyLimit:      20,
+			GlobalDailyLimit:  50,
+			CampaignBudgetUSD: 0.032,
+			UsageStatePath:    statePath,
+			Now:               func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		defer srv.Close()
+
+		seedRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(seedRec, newJSONPost("/api/chat", `{"message":"建立待補修訊號"}`))
+		if seedRec.Code != http.StatusOK {
+			t.Fatalf("seed status = %d, body = %s", seedRec.Code, seedRec.Body.String())
+		}
+		var seedResp ChatTurnResponse
+		_ = json.Unmarshal(seedRec.Body.Bytes(), &seedResp)
+		if seedResp.Signal == nil {
+			t.Fatalf("expected seed signal for live remediate race")
+		}
+
+		// 此時實測已結算約 0.002 USD，剩餘約 0.030 USD（只夠再預留 1 輪約 0.0243 USD）。
+		chatDone := make(chan int, 1)
+		go func() {
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, newJSONPost("/api/chat", `{"message":"RACE_CONTEND"}`))
+			chatDone <- rec.Code
+		}()
+
+		select {
+		case <-enteredLLM:
+		case <-time.After(3 * time.Second):
+			t.Fatal("chat contender did not reach LLM")
+		}
+
+		remReq := newJSONPost("/api/remediate", `{"session_id":"`+seedResp.SessionID+`"}`)
+		remReq.Header.Set("X-SideEye-Token", seedResp.SessionToken)
+		remRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(remRec, remReq)
+		if remRec.Code != http.StatusTooManyRequests {
+			t.Fatalf("concurrent live remediate expected 429 while last slot reserved, got %d (%s)", remRec.Code, remRec.Body.String())
+		}
+
+		close(releaseLLM)
+		if code := <-chatDone; code != http.StatusOK {
+			t.Fatalf("winning chat status = %d, want 200", code)
+		}
+		st, _, err := loadUsageState(statePath)
+		if err != nil || st.CampaignSpentUSD > 0.032 {
+			t.Fatalf("final spent exceeded cap: st=%+v err=%v", st, err)
+		}
+	})
+}
+
+func TestUsageMeteringEmptyReply503AndPersistFailClosed(t *testing.T) {
+	// 1. OpenAI HTTP 200 空內容帶正 usage 與 HTTP 503 帶正 usage 都必須記帳，無 usage 的 503 必須保留預扣。
+	t.Run("empty_and_503_with_and_without_usage", func(t *testing.T) {
+		var mode atomic.Int32 // 0=empty_with_usage, 1=503_with_usage, 2=503_no_usage
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch mode.Load() {
+			case 0:
+				_, _ = w.Write([]byte(`{"model":"m","choices":[{"message":{"content":""},"finish_reason":"length"}],"usage":{"prompt_tokens":1000,"completion_tokens":500,"total_tokens":1500}}`))
+			case 1:
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":{"message":"busy"},"usage":{"prompt_tokens":2000,"completion_tokens":0,"total_tokens":2000}}`))
+			default:
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`upstream unavailable`))
+			}
+		}))
+		t.Cleanup(upstream.Close)
+
+		client, err := provider.NewOpenAI(provider.OpenAIConfig{BaseURL: upstream.URL, Model: "m", APIKey: "test-key"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		statePath := filepath.Join(t.TempDir(), "usage.json")
+		srv, err := NewServer(Config{
+			LLM:               client,
+			IPDailyLimit:      20,
+			GlobalDailyLimit:  50,
+			CampaignBudgetUSD: 8.0,
+			UsageStatePath:    statePath,
+		})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		defer srv.Close()
+
+		// 輪次 1：空回但帶 usage（1000 prompt + 500 completion = 0.0025 USD）
+		mode.Store(0)
+		rec0 := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec0, newJSONPost("/api/chat", `{"message":"空回記帳測試"}`))
+		if rec0.Code != http.StatusOK {
+			t.Fatalf("empty-content degraded status = %d", rec0.Code)
+		}
+		st0, _, err := loadUsageState(statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st0.CampaignCalls != 1 || st0.CampaignSpentUSD < 0.0024 || st0.CampaignSpentUSD > 0.0026 {
+			t.Fatalf("expected ~0.0025 USD billed on empty reply with usage, got %+v", st0)
+		}
+
+		// 輪次 2：503 但帶 usage（2000 prompt = 0.002 USD）
+		mode.Store(1)
+		rec1 := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec1, newJSONPost("/api/chat", `{"message":"503帶usage測試"}`))
+		if rec1.Code != http.StatusOK {
+			t.Fatalf("503 degraded status = %d", rec1.Code)
+		}
+		st1, _, err := loadUsageState(statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st1.CampaignCalls != 2 || st1.CampaignSpentUSD < 0.0044 || st1.CampaignSpentUSD > 0.0046 {
+			t.Fatalf("expected ~0.0045 USD cumulative after 503 with usage, got %+v", st1)
+		}
+
+		// 輪次 3：503 無 usage，必須保留該輪預扣上界（約 0.0243 USD），絕不退回 0
+		mode.Store(2)
+		rec2 := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec2, newJSONPost("/api/chat", `{"message":"503無usage保留預扣"}`))
+		if rec2.Code != http.StatusOK {
+			t.Fatalf("503 no-usage degraded status = %d", rec2.Code)
+		}
+		st2, _, err := loadUsageState(statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st2.CampaignCalls != 3 || st2.CampaignSpentUSD <= st1.CampaignSpentUSD+0.015 {
+			t.Fatalf("expected unmetered 503 to keep full turn reservation, st1=%v st2=%+v", st1.CampaignSpentUSD, st2)
+		}
+	})
+
+	// 2. 結算寫碟失敗時：保留磁碟預留、日誌不可含本機路徑、且立即 fail-closed 拒收後續計費呼叫。
+	if os.Geteuid() != 0 {
+		t.Run("settlement_disk_failure_keeps_reserve_redacts_log_and_fails_closed", func(t *testing.T) {
+			stateDir := filepath.Join(t.TempDir(), "state")
+			statePath := filepath.Join(stateDir, "usage.json")
+			var logBuf bytes.Buffer
+
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			var once sync.Once
+			llm := &countingLLM{
+				usage: provider.TokenUsage{PromptTokens: 100, CompletionTokens: 50},
+				inner: &mockSandboxLLM{
+					hook: func(ctx context.Context, req provider.Request) (provider.Response, error, bool) {
+						once.Do(func() { close(entered) })
+						select {
+						case <-release:
+						case <-ctx.Done():
+							return provider.Response{}, ctx.Err(), true
+						}
+						return provider.Response{}, nil, false
+					},
+				},
+			}
+
+			srv, err := NewServer(Config{
+				LLM:               llm,
+				IPDailyLimit:      20,
+				GlobalDailyLimit:  50,
+				CampaignBudgetUSD: 8.0,
+				UsageStatePath:    statePath,
+				LogWriter:         &logBuf,
+			})
+			if err != nil {
+				t.Fatalf("NewServer: %v", err)
+			}
+			defer func() {
+				_ = os.Chmod(stateDir, 0o750)
+				srv.Close()
+			}()
+
+			done := make(chan int, 1)
+			go func() {
+				rec := httptest.NewRecorder()
+				srv.Handler().ServeHTTP(rec, newJSONPost("/api/chat", `{"message":"觸發結算寫碟失敗"}`))
+				done <- rec.Code
+			}()
+
+			select {
+			case <-entered:
+			case <-time.After(3 * time.Second):
+				t.Fatal("request did not reach LLM")
+			}
+
+			// 將狀態目錄設為唯讀，使結算 persistLocked() 失敗
+			if err := os.Chmod(stateDir, 0o555); err != nil {
+				t.Fatal(err)
+			}
+			close(release)
+			<-done
+
+			// 日誌必須記錄警告但絕不可包含 stateDir 或 statePath
+			logs := logBuf.String()
+			if !strings.Contains(logs, "usage_persist_failed") || !strings.Contains(logs, "permission_denied") {
+				t.Fatalf("expected redacted usage_persist_failed warning in logs:\n%s", logs)
+			}
+			if strings.Contains(logs, stateDir) || strings.Contains(logs, statePath) {
+				t.Fatalf("warning log leaked local state directory or file path:\n%s", logs)
+			}
+
+			// fail-closed：後續 /api/chat 與 /api/remediate 皆必須立即停止放行（不呼叫 LLM）
+			callsAfterFailure := llm.calls.Load()
+			blockedRec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(blockedRec, newJSONPost("/api/chat", `{"message":"fail-closed後不應放行"}`))
+			if blockedRec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("expected 503 fail-closed after persist failure, got %d (%s)", blockedRec.Code, blockedRec.Body.String())
+			}
+			if llm.calls.Load() != callsAfterFailure {
+				t.Fatal("LLM called while limiter was fail-closed")
+			}
+
+			stReq := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+			stRec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(stRec, stReq)
+			if !strings.Contains(stRec.Body.String(), `"live_chat_available":false`) {
+				t.Fatalf("/api/status must report live_chat_available=false when fail-closed: %s", stRec.Body.String())
+			}
+
+			// 磁碟上的持久預留金額必須被保留（> 0）
+			stOnDisk, _, err := loadUsageState(statePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stOnDisk.CampaignCalls != 1 || stOnDisk.CampaignSpentUSD <= 0 {
+				t.Fatalf("expected disk state to retain persisted reservation, got %+v", stOnDisk)
+			}
+		})
+	}
+}
+
+func TestUsageStateExclusiveFileLockAndCloseRelease(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "usage.json")
+	cfg := Config{
+		LLM:              &mockSandboxLLM{},
+		CampaignMaxCalls: 1,
+		UsageStatePath:   statePath,
+	}
+
+	srv1, err := NewServer(cfg)
+	if err != nil {
+		t.Fatalf("NewServer 1: %v", err)
+	}
+
+	// 持有中時第二個實例共用同一狀態檔必須被明確拒絕
+	if _, err := NewServer(cfg); err == nil {
+		srv1.Close()
+		t.Fatal("expected second NewServer sharing UsageStatePath to fail while lock is held")
+	}
+
+	// srv1.Close() 釋放鎖後，第二個實例即可正常開啟並繼承狀態
+	srv1.Close()
+	srv2, err := NewServer(cfg)
+	if err != nil {
+		t.Fatalf("NewServer 2 after srv1.Close(): %v", err)
+	}
+	srv2.Close()
+}
+
+func TestSameDayRestartPreservesHMACIPQuotaAndUTCRolloverClearsIt(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "usage.json")
+	now := time.Date(2026, 12, 8, 14, 0, 0, 0, time.UTC)
+	llm := &countingLLM{inner: &mockSandboxLLM{}}
+
+	cfg := Config{
+		LLM:                   llm,
+		IPDailyLimit:          2,
+		GlobalDailyLimit:      20,
+		DisableCampaignBudget: true,
+		TrustProxy:            true,
+		TrustCFHeader:         true,
+		UsageStatePath:        statePath,
+		Now:                   func() time.Time { return now },
+	}
+
+	srv1, err := NewServer(cfg)
+	if err != nil {
+		t.Fatalf("NewServer 1: %v", err)
+	}
+	const targetIP = "203.0.113.55"
+	for i := 0; i < 2; i++ {
+		req := newJSONPost("/api/chat", fmt.Sprintf(`{"message":"ip-limit-%d"}`, i))
+		req.RemoteAddr = "127.0.0.1:42001"
+		req.Header.Set("CF-Connecting-IP", targetIP)
+		rec := httptest.NewRecorder()
+		srv1.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("turn %d status = %d", i, rec.Code)
+		}
+	}
+	srv1.Close()
+
+	// 驗證持久化檔絕不含明文 IP
+	raw, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), targetIP) {
+		t.Fatalf("usage.json leaked plaintext visitor IP %s:\n%s", targetIP, string(raw))
+	}
+
+	// 同一 UTC 日重啟：203.0.113.55 必須維持已耗盡拒收，且不呼叫 LLM；不同 IP 仍可通行
+	now = now.Add(30 * time.Minute)
+	srv2, err := NewServer(cfg)
+	if err != nil {
+		t.Fatalf("NewServer 2 same day: %v", err)
+	}
+	callsBefore := llm.calls.Load()
+	blockedReq := newJSONPost("/api/chat", `{"message":"同日重啟試圖重置IP額度"}`)
+	blockedReq.RemoteAddr = "127.0.0.1:42002"
+	blockedReq.Header.Set("CF-Connecting-IP", targetIP)
+	blockedRec := httptest.NewRecorder()
+	srv2.Handler().ServeHTTP(blockedRec, blockedReq)
+	if blockedRec.Code != http.StatusTooManyRequests {
+		t.Fatalf("same-day restart blocked IP status = %d, want 429 (%s)", blockedRec.Code, blockedRec.Body.String())
+	}
+	var denied ChatTurnResponse
+	_ = json.Unmarshal(blockedRec.Body.Bytes(), &denied)
+	if !denied.Degraded || denied.DegradedReason != string(QuotaIPExceeded) {
+		t.Fatalf("expected ip_quota_exceeded, got %+v", denied)
+	}
+	if llm.calls.Load() != callsBefore {
+		t.Fatal("LLM called for IP already exhausted before same-day restart")
+	}
+
+	otherReq := newJSONPost("/api/chat", `{"message":"另一個正常IP"}`)
+	otherReq.RemoteAddr = "127.0.0.1:42003"
+	otherReq.Header.Set("CF-Connecting-IP", "198.51.100.77")
+	otherRec := httptest.NewRecorder()
+	srv2.Handler().ServeHTTP(otherRec, otherReq)
+	if otherRec.Code != http.StatusOK {
+		t.Fatalf("different IP status = %d, want 200", otherRec.Code)
+	}
+	srv2.Close()
+
+	// 跨 UTC 換日後重啟：IP 與當日全站分桶歸零，原本耗盡的 IP 可重新使用
+	now = now.Add(24 * time.Hour)
+	srv3, err := NewServer(cfg)
+	if err != nil {
+		t.Fatalf("NewServer 3 next UTC day: %v", err)
+	}
+	defer srv3.Close()
+
+	nextDayReq := newJSONPost("/api/chat", `{"message":"隔日重新取得額度"}`)
+	nextDayReq.RemoteAddr = "127.0.0.1:42004"
+	nextDayReq.Header.Set("CF-Connecting-IP", targetIP)
+	nextDayRec := httptest.NewRecorder()
+	srv3.Handler().ServeHTTP(nextDayRec, nextDayReq)
+	if nextDayRec.Code != http.StatusOK {
+		t.Fatalf("next UTC day IP status = %d, want 200 (%s)", nextDayRec.Code, nextDayRec.Body.String())
 	}
 }
