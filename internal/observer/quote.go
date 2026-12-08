@@ -17,8 +17,10 @@ var (
 	// diff 的 metadata 只有檔案標頭、hunk 標頭、a/ 與 b/ 路徑前綴；純路徑行不能單獨充當證據。
 	gitDiffHeaderLine = regexp.MustCompile(`^(?:diff --git(?:\s|$)|@@(?:\s|$)|(?:---|\+\+\+)(?:\s|$)|a/|b/)`)
 	// index 行只在真的是 "<hash>..<hash>( <mode>)?" 時才算 metadata。
-	// 不能只比對前綴，否則 "index := 0" 這類真實程式碼會被剝離而誤拒。
-	gitDiffIndexLine = regexp.MustCompile(`(?i)^index\s+[0-9a-f]{7,64}\.\.[0-9a-f]{7,64}(?:\s+[0-7]{6})?\s*$`)
+	// 短縮寫可到 4 個 hex；仍不能只比對前綴，否則 "index := 0" 這類真實程式碼會被剝離而誤拒。
+	gitDiffIndexLine = regexp.MustCompile(`(?i)^index\s+[0-9a-f]{4,64}\.\.[0-9a-f]{4,64}(?:\s+[0-7]{6})?\s*$`)
+	// 其餘純 diff metadata 行沒有 payload；單獨引用它們不構成逐字證據。
+	gitDiffMetadataLine = regexp.MustCompile(`(?i)^(?:new file mode [0-7]{6}|deleted file mode [0-7]{6}|(?:copy|rename) (?:from|to) .+|(?:dis)?similarity index [0-9]{1,3}%|binary files .+ differ)$`)
 )
 
 // quoteForMatch 回傳可用來比對原文的實質引用；樣板前綴會被移除，過短或只剩樣板時 false。
@@ -44,7 +46,7 @@ func quotePayload(kind, quote string) string {
 		kept := make([]string, 0, len(lines))
 		for _, line := range lines {
 			trimmed := strings.TrimSpace(line)
-			if gitDiffHeaderLine.MatchString(trimmed) || gitDiffIndexLine.MatchString(trimmed) {
+			if gitDiffHeaderLine.MatchString(trimmed) || gitDiffIndexLine.MatchString(trimmed) || gitDiffMetadataLine.MatchString(trimmed) {
 				continue
 			}
 			kept = append(kept, line)

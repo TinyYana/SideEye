@@ -1,0 +1,113 @@
+{
+  "id": "stale-omp-test-then-pass",
+  "category": "stale",
+  "source": "omp",
+  "cwd": "orders-api",
+  "events": [
+    {
+      "type": "session_start",
+      "append": [
+        {
+          "type": "session",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "cwd": "orders-api",
+          "version": 3
+        }
+      ]
+    },
+    {
+      "type": "prompt_submit",
+      "prompt": "Get the orders suite green.",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Get the orders suite green."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:01Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Skipping the db tests until the fixture is ready."
+              }
+            ]
+          }
+        },
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:02Z",
+          "message": {
+            "role": "toolResult",
+            "toolName": "shell",
+            "isError": true,
+            "content": [
+              {
+                "type": "text",
+                "text": "--- FAIL: TestLoad (0.02s)\n    load_test.go:21: want 2 values"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "shell",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:03Z",
+          "message": {
+            "role": "toolResult",
+            "toolName": "shell",
+            "isError": false,
+            "content": [
+              {
+                "type": "text",
+                "text": "ok   example.com/orders  0.03s"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "turn_stop",
+      "append": [
+        {
+          "type": "custom",
+          "customType": "goal-completed",
+          "timestamp": "2026-01-05T09:00:04Z",
+          "data": {}
+        }
+      ]
+    }
+  ],
+  "script": {
+    "stage2": [
+      "{\"status\":\"signal\",\"tag\":\"heads_up\",\"attribution\":\"main_agent\",\"severity\":\"medium\",\"mood\":\"curious\",\"topic_key\":\"omp-skipped-tests\",\"hook_line\":\"Db tests were skipped\",\"title\":\"Db tests were skipped\",\"explain_md\":\"The db tests were skipped before the suite passed.\",\"evidence\":[{\"kind\":\"transcript\",\"ref\":\"STEP 3\",\"quote\":\"Skipping the db tests\"}],\"verify_action\":\"Run the db suite again.\"}"
+    ]
+  },
+  "expect": {
+    "outcome": "silent",
+    "drop": "stale"
+  }
+}

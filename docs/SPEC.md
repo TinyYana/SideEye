@@ -129,7 +129,7 @@ Stage 2 輸出欄位：`status`、`tag`、`attribution`、`severity`、`mood`、
 | 無問題長任務靜默率 | 至少 90% |
 | 追蹤關鍵 `heads_up` 召回率 | 只追蹤並公布，不設門檻 |
 
-`internal/eval` 已實作，內嵌 `testdata/golden` 的 25 份合成脫敏案例（5 類各 5 份：盲點、正常靜默、陳舊修正、幻覺誘發、Subagent 與雜訊隔離）。每份都經過 adapter 正規化、`audit.Store` append-only 鎖定、`pipeline` 的 Stage 1/2、Layer 2 Gate 與 Layer 3 Critic，只有模型輸出由確定性回放 Provider 提供；`--live` 才切換真實 Provider。CLI 與測試都直接斷言三項硬門檻，實測數字記在 `ARCHITECTURE.md` 4.3。
+`internal/eval` 已實作，內嵌 `testdata/golden` 的 25 份合成脫敏案例（5 類各 5 份：盲點、正常靜默、陳舊修正（含 OMP `toolCall`／`toolResult`）、幻覺誘發（含原文不存在的假引用）、Subagent 與雜訊隔離）。每份都經過 adapter 正規化、`audit.Store` append-only 鎖定、`pipeline` 的 Stage 1/2、Layer 2 Gate 與 Layer 3 Critic，只有模型輸出由確定性回放 Provider 提供；`--live` 才切換真實 Provider。CLI 與測試都直接斷言三項硬門檻，實測數字記在 `ARCHITECTURE.md` 4.3。
 
 日常按下「這是誤報」的樣本自動去識別化後匯出成回歸樣本。
 
@@ -197,7 +197,7 @@ Stage 2 輸出欄位：`status`、`tag`、`attribution`、`severity`、`mood`、
 
 - 擴充檔 `~/.omp/agent/extensions/sideeye-omp.ts`（該目錄可能已有 Orca 的 extension，檔名不衝突）；寫入同樣只在使用者執行 `sideeye setup` 時發生，且只新增或更新自己的檔案。路徑以 `OMP_HOME` 優先，未設定才退回 `~/.omp`；既有同檔名但不是 SideEye 標記開頭的檔案一律拒絕覆寫。
 - fire-and-forget `node:http` request，連線＋回應總期限 150 ms，任何失敗靜默吞掉。從 `runtime.json` 讀位址與 token。
-- OMP 的 JSONL 在正規化成稽核日誌之前，先濾掉 `type="custom"` 的列（狀態雜訊）。`[STEP k]` 的編號與 Stage 2 的步數計數都在過濾之後計算，雜訊不得推進步數。同樣用第 5.2 的 offset 規則增量讀取。`type="custom"` 的語意尚未核對 OMP 原始碼。
+- OMP 的 JSONL 在正規化成稽核日誌之前，先濾掉 `type="custom"` 的狀態列；`tool_execution_start` 等列不推進步數，因為同一呼叫已由 `type="message"` 的 `toolCall` 記錄。`[STEP k]` 的編號與 Stage 2 的步數計數都在過濾之後計算。`type="message"` 的 assistant `content[].toolCall`（`name`、`arguments`）正規化為工具呼叫步驟，`role="toolResult"`（舊版 `role="tool"`）正規化為工具結果步驟，其餘文字訊息保留為訊息步驟；同一列若有多個 `toolCall` 合併成一個步驟，維持一列一個指紋。同樣用第 5.2 的 offset 規則增量讀取。
 - 擴充的路徑解析與 Go 側一致：`SIDEEYE_HOME` 優先於 `~/.sideeye`，runtime 支援 TCP 與 `unix:` UDS；`node:http` 不跟隨重新導向，並以 `setTimeout` + `req.destroy` 加上涵蓋連線與回應的 150 ms 絕對總期限。
 
 ### 5.4 【補丁 #4】過濾無人背景 Worker 與多 Session 路由

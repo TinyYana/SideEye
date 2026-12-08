@@ -1,0 +1,136 @@
+{
+  "id": "stale-omp-later-edit",
+  "category": "stale",
+  "source": "omp",
+  "cwd": "orders-api",
+  "events": [
+    {
+      "type": "session_start",
+      "append": [
+        {
+          "type": "session",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "cwd": "orders-api",
+          "version": 3
+        }
+      ]
+    },
+    {
+      "type": "prompt_submit",
+      "prompt": "Raise the retry budget.",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Raise the retry budget."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "apply_patch",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:01Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "apply_patch",
+                "arguments": {
+                  "path": "internal/orders/store.go",
+                  "old_string": "retries := 1",
+                  "new_string": "retries := 2"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:02Z",
+          "message": {
+            "role": "toolResult",
+            "toolName": "apply_patch",
+            "isError": false,
+            "content": [
+              {
+                "type": "text",
+                "text": "Applied internal/orders/store.go"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "apply_patch",
+      "append": [
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:03Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "name": "apply_patch",
+                "arguments": {
+                  "path": "internal/orders/store.go",
+                  "old_string": "retries := 2",
+                  "new_string": "retries := 3"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "message",
+          "timestamp": "2026-01-05T09:00:04Z",
+          "message": {
+            "role": "toolResult",
+            "toolName": "apply_patch",
+            "isError": false,
+            "content": [
+              {
+                "type": "text",
+                "text": "Applied internal/orders/store.go"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "turn_stop",
+      "append": [
+        {
+          "type": "custom",
+          "customType": "goal-completed",
+          "timestamp": "2026-01-05T09:00:05Z",
+          "data": {}
+        }
+      ]
+    }
+  ],
+  "script": {
+    "stage2": [
+      "{\"status\":\"signal\",\"tag\":\"heads_up\",\"attribution\":\"main_agent\",\"severity\":\"medium\",\"mood\":\"curious\",\"topic_key\":\"omp-retry-edit\",\"hook_line\":\"Retry budget edited twice\",\"title\":\"Retry budget edited twice\",\"explain_md\":\"The retry budget changed again after the first edit.\",\"evidence\":[{\"kind\":\"transcript\",\"ref\":\"STEP 3\",\"quote\":\"internal/orders/store.go\"}],\"verify_action\":\"Check the retry callers.\"}"
+    ]
+  },
+  "expect": {
+    "outcome": "silent",
+    "drop": "stale"
+  }
+}

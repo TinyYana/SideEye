@@ -77,6 +77,30 @@ func TestEvalCommandCustomDataset(t *testing.T) {
 	}
 }
 
+func TestEvalCommandReportsUnknownFlag(t *testing.T) {
+	var out, errb bytes.Buffer
+	if code := run([]string{"eval", "--nope"}, strings.NewReader(""), &out, &errb); code != 2 {
+		t.Fatalf("exit = %d, stderr = %s", code, errb.String())
+	}
+	if !strings.Contains(errb.String(), "nope") {
+		t.Fatalf("stderr 沒有指出未知 flag：%q", errb.String())
+	}
+}
+
+func TestEvalCommandReportsDatasetPath(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+	var out, errb bytes.Buffer
+	if code := run([]string{"eval", "--dataset", missing}, strings.NewReader(""), &out, &errb); code != 2 {
+		t.Fatalf("exit = %d, stderr = %s", code, errb.String())
+	}
+	if !strings.Contains(errb.String(), missing) {
+		t.Fatalf("stderr 沒有顯示使用者傳入的路徑：%q", errb.String())
+	}
+	if strings.Contains(errb.String(), "讀取資料集 .") {
+		t.Fatalf("stderr 仍以 . 當資料集名稱：%q", errb.String())
+	}
+}
+
 func TestEvalCommandRejectsBadInput(t *testing.T) {
 	cases := [][]string{
 		{"eval", "--format", "yaml"},
