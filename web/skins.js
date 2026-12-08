@@ -153,7 +153,7 @@
 
   // 分件模型：對齊角色包 keshin/model.json 第 1 版（size、layers、base、expressions、motion）
   // 頭、臉底色、前後髮是互相遮擋的緊密裁切層，一律先在 512 畫布合成再整張變形，不做獨立位移
-  var MOOD_EXPR = { calm: 'idle', curious: 'curious', side_eye: 'side_eye', alert: 'alert' };
+  var MOOD_EXPR = { calm: 'idle', curious: 'curious', side_eye: 'side_eye', alert: 'curious' };
   // 嚴重提醒與冷眼時說話用小圓嘴，避免張大嘴像開心大笑
   var SERIOUS = { side_eye: 1, alert: 1 };
   function safeSrc(v) { return typeof v === 'string' && /^[A-Za-z0-9_.-]+\.png$/.test(v); }
@@ -202,18 +202,19 @@
           metrics: function (size) { return { w: size, h: size }; },
           draw: function (ctx, st, size, dpr) {
             var name = exprName(st);
-            var ex = model.expressions[name] || model.expressions.idle;
+            var ex = model.expressions[name] || model.expressions.curious || model.expressions.side_eye || model.expressions.idle;
             if (!ex) return;
             cc.clearRect(0, 0, 512, 512);
             model.base.forEach(function (id) { put(cc, id); });
             var lx = (st.lookX || 0) * (+look[0] || 5), ly = (st.lookY || 0) * (+look[1] || 3);
             drawEye(ex.eyes && ex.eyes.left, lx, ly);
             drawEye(ex.eyes && ex.eyes.right, lx, ly);
-            var mouth = ex.mouth;
-            if (name === 'alert') mouth = 'mouth_side_eye';
+            var baseMouth = st.mood === 'alert' ? (layers.mouth_side_eye ? 'mouth_side_eye' : 'mouth_closed') : ex.mouth;
+            var mouth = baseMouth;
             if (st.mouth > 0 && name !== 'blink') {
-              var open = SERIOUS[st.mood] ? 'mouth_curious' : (motion.talk && motion.talk.open) || 'mouth_open';
-              mouth = st.mouth > 0.5 ? open : (name === 'alert' ? 'mouth_side_eye' : ex.mouth);
+              var talkOpen = (motion.talk && motion.talk.open && layers[motion.talk.open]) ? motion.talk.open : (layers.mouth_open ? 'mouth_open' : 'mouth_curious');
+              var open = SERIOUS[st.mood] ? 'mouth_curious' : talkOpen;
+              mouth = st.mouth > 0.5 ? open : baseMouth;
             }
             put(cc, mouth);
             var s = (size * dpr) / 512;

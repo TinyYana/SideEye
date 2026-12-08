@@ -41,7 +41,7 @@
 
   function pickSkin() {
     if (skinKey === 'block') return skins.block;
-    return skins.frames || skins.parts || skins.vector;
+    return skins.parts || skins.frames || skins.vector;
   }
 
   function schedule() {
