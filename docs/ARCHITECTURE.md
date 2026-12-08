@@ -147,7 +147,7 @@ SideEye 規劃同時服務日常本機開發與公開的零安裝試用，兩條
 
 | 量測項目 | 對應里程碑 | 設計目標 | macOS (`darwin/arm64`) 實測值 | Windows 11 (`windows/amd64`) 實測值 | 截圖／錄影證據路徑 | 狀態 |
 |---|---|---|---|---|---|---|
-| 常駐待機記憶體（`phys_footprint`） | M1 末段 Spike | `< 50 MB`，口徑為 `phys_footprint`，RSS 只供參考 | 待機 31 至 32 MB（peak 36 至 39 MB）；呼吸動畫 39 MB；開卡 34 至 39 MB | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | macOS 達標，Windows 待實測 |
+| 常駐待機記憶體（`phys_footprint`） | M1 末段 Spike | `< 50 MB`，口徑為 `phys_footprint`，RSS 只供參考 | 待機 31 至 32 MB（peak 36 至 39 MB）；呼吸動畫 39 MB；開卡 34 至 39 MB | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 與 10 | macOS 向量模式達標；Sprite 模式 M2 實機 49 至 55 MB 超標，修復待複測；Windows 待實測 |
 | 待機畫面更新與 CPU 佔用 | M1 末段 Spike | 事件驅動或 15 至 20 FPS；記錄 Windows 15.6 ms 輪詢成本 | 待機 CPU 0.0%（max 0.3%）、FPS 0，事件驅動成立；呼吸動畫平均 CPU 8.6%，M2 須節流到 15 至 20 FPS | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | macOS 待機達標，Windows 待實測 |
 | 動畫與拖曳互動 FPS | M1 末段 Spike | 60 FPS，結束後降回待機 | 呼吸動畫 60.0 FPS；拖曳 FPS 與結束後降回待機未量測 | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | 部分實測，其餘待實測 |
 | 透明背景與 `SetInputRegion` 穿透 | M1 末段 Spike | 區域外點擊穿透後方視窗、區域內可拖曳、移動無殘影 | 通過：背景完全透明，圓外點擊穿透到後方 app，呼吸模式同樣成立；hover 在方塊外 (410,310) 才變 false | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | macOS 通過，Windows 待實測 |

@@ -383,3 +383,14 @@ Windows 的通過標準：不要求卡片開啟時前景仍是 `notepad`，因�
 - 發布二進位時附第三方授權聲明，至少涵蓋：各模組的 `LICENSE`、`purego` 的 Apache-2.0、`mygoui` 的 `licenses/` 目錄、`mygo/internal/shader` 子套件的 Apache-2.0 `LICENSE` 與保留的 Ebitengine 版權聲明、`modernc.org/sqlite` 的 `LICENSE-SQLITE` 與 `LICENSE-3RD-PARTY.md`、`modernc.org/libc` 的 `LICENSE-3RD-PARTY.md`，以及 9.3 的 GPL 例外、LGPL、APSL 與 MPL 來源。
 - 專案自己的 `LICENSE` 已確定為 MIT；MIT 與上述依賴沒有已知的授權相容性阻塞，9.3 的生成檔聲明屬分發義務，與專案授權選擇無關。
 - 升版依賴（尤其 libc、sqlite、x/net）時重跑本節盤點。
+
+## 10. Bitmap 與 GPU 貼圖的生命週期（mygo v0.11.1，閱讀原始碼，未實機量測記憶體）
+
+桌寵的 PNG 差分走 `ui.NewBitmap` 與 `Painter.ImageRegion`。M2 實機看到 Sprite 模式比向量模式高約 9 至 15 MB，依下列機制判斷成因與對策：
+
+- `NewBitmap(img)` 把圖轉成 `scene.Image`（RGBA 拷貝），不持有 `img`，只留一個指向它的弱引用。沒有 `Destroy` 或 `Close`。
+- `Bitmap.ReleasePixels()` 丟掉 CPU 側像素（含縮小用的 mip 層級），GPU 貼圖保留；之後需要像素（貼圖遺失或 CPU renderer）時從來源圖重新轉換，此時 Bitmap 會改為持有來源圖。文件要求「畫過之後」在主執行緒呼叫，所以 `internal/gui` 在第二次繪製時呼叫。
+- `ImageRegion` 在縮小顯示（512 畫到 160 DIP）時會建立縮小層級（`smaller(shrink)`），每個 Bitmap 因此還有額外的 CPU 拷貝，`ReleasePixels` 一併處理。
+- Metal renderer（`internal/gpu/metal`）以圖的 ID 快取貼圖（`images map[uint64]*texture`）。釋放時機是 `sweep`：每 120 幀掃一次，超過 240 幀沒被畫的才釋放；視窗閒置或被遮蔽一段時間後 `trim` 會釋放全部。貼圖不跟著 Bitmap 被 GC 回收。
+- 結論：丟掉 Bitmap 只釋放 CPU 側；GPU 貼圖要等 sweep 或 trim。所以 SideEye 的做法是限制「同時存在」的差分張數（最多 2 張，由 `SpriteRenderer` 與 `bitmaps.prune` 共同保證），並且不在啟動時把 6 張全部轉成 Bitmap。待機退避後幀數變少，sweep 的牆鐘時間會拉長，貼圖存量仍受上述上限約束。
+- 待實測：修復後 Sprite 模式的 `phys_footprint`、切過四種 mood 後的峰值，以及 sweep 實際釋放的延遲。

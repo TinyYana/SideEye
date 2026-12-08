@@ -33,8 +33,11 @@ type bitmapEntry struct {
 // 鍵用 frames 名稱，不用 image.Image 介面值：動態型別若不可比較，當 map 鍵會 panic。
 // 常駐數量由 renderer 決定（Frame.Retain，最多 2 張）；prune 會把其餘位圖立刻丟掉。
 //
-// mygo 的 Bitmap 沒有 Destroy：NewBitmap 會把圖轉成自己的 RGBA 拷貝，GPU 貼圖隨 Bitmap 被 GC 回收。
-// 所以釋放就是「不再持有」；畫過後再呼叫 ReleasePixels 丟掉那份 CPU 拷貝，只留 GPU 貼圖。
+// mygo 的 Bitmap 沒有 Destroy：NewBitmap 把圖轉成自己的 RGBA 拷貝；Metal renderer 另外以圖的 ID
+// 快取 GPU 貼圖，丟掉 Bitmap 並不會立刻釋放貼圖，要等 renderer 的 sweep（每 120 幀一次，
+// 超過 240 幀沒畫的貼圖才釋放）或視窗閒置的 trim（見 docs/MYGO_SPIKE_NOTES.md 10）。
+// 所以這裡能控制的是 CPU 側：丟掉 Bitmap 與來源圖的引用，畫過後用 ReleasePixels 丟掉 CPU 拷貝，
+// 同時限制同一時間最多 2 張，GPU 貼圖的存量因此有上界。
 type bitmaps map[string]*bitmapEntry
 
 func (b bitmaps) get(name string, img image.Image) *ui.Bitmap {

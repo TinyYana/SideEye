@@ -64,12 +64,12 @@ func (s *SpriteRenderer) get(name string, need map[string]bool) (image.Image, er
 	return img, nil
 }
 
-// settle 在一幀完成後丟掉不再需要的圖：只留本幀用到的，加上空位足夠時的 blink（每 3 至 7 秒會再用到，
-// 留著就不必每次眨眼都重新解碼與上傳貼圖）。回傳仍常駐的名稱，供 gui 同步釋放位圖。
-func (s *SpriteRenderer) settle(used map[string]bool) []string {
-	keep := len(used)
-	if _, ok := s.cache["blink"]; ok && !used["blink"] && keep < maxResident {
-		used["blink"] = true
+// settle 在一幀完成後丟掉不再需要的圖：只留本幀用到的，加上空位足夠時的 companion
+// （畫 mood 時是 blink，畫 blink 時是底下的 mood）。眨眼每 3 至 7 秒一次，兩張都留著，
+// 才不會每次眨眼都重新解碼、重建位圖與上傳貼圖。回傳仍常駐的名稱，供 gui 同步釋放位圖。
+func (s *SpriteRenderer) settle(used map[string]bool, companion string) []string {
+	if _, ok := s.cache[companion]; ok && !used[companion] && len(used) < maxResident {
+		used[companion] = true
 	}
 	out := make([]string, 0, maxResident)
 	for n := range s.cache {
@@ -100,13 +100,14 @@ func (s *SpriteRenderer) Render(in RenderInput) Frame {
 	st := s.a.step(in)
 	var names [2]string // 繪製順序：底圖、（crossfade 中的）上層圖
 	n := 1
+	companion := "blink"
 	switch {
 	case st.asleep:
 		names[0] = "sleep"
 	default:
 		cur := string(st.mood)
 		if st.blink >= 0.5 {
-			cur = "blink"
+			cur, companion = "blink", string(st.mood)
 		}
 		names[0] = cur
 		if st.blend < 1 && st.prev != st.mood {
@@ -143,7 +144,7 @@ func (s *SpriteRenderer) Render(in RenderInput) Frame {
 		ops[i].R.Y += dy
 	}
 	finalize(ops, st.breath, st.bounce)
-	return Frame{Ops: ops, Next: st.next, Defer: st.until, Retain: s.settle(need)}
+	return Frame{Ops: ops, Next: st.next, Defer: st.until, Retain: s.settle(need, companion)}
 }
 
 // Loaded 是 LoadRenderer 的結果。Renderer 永遠可用。

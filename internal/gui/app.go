@@ -245,7 +245,7 @@ func (a *App) petView(c *ui.Context) {
 		if b := v.Bubble; b.Visible {
 			box := ui.Row(c).Absolute().Left(float32(b.Rect.X)).Top(float32(b.Rect.Y)+b.DY).Size(float32(b.Rect.W), float32(b.Rect.H)).
 				Background(uiColor(pet.TokBubbleBg, dark, 1)).Radius(12).Border(1, uiColor(pet.TokBubbleEdge, dark, 1)).
-				Padding(0, 16).Gap(10).AlignItems(ui.Center).Opacity(b.Alpha).Cursor(ui.CursorPointer)
+				Padding(0, 16, 0, 32).AlignItems(ui.Center).Opacity(b.Alpha).Cursor(ui.CursorPointer)
 			box.ObserveInput(func(ev ui.InputEvent) {
 				if ev.Kind == ui.InputPointerDown {
 					a.ctrl.PointerDown() // 比 FocusGuard 的焦點事件早到，避免點擊氣泡被當成搶焦點
@@ -255,7 +255,8 @@ func (a *App) petView(c *ui.Context) {
 			held = held || h
 			box.Children(func() {
 				// 語意標記點：高嚴重度改為方形，不只靠顏色區分（對齊 Detail Card 的標記）。
-				dot := ui.Box(c).Size(10, 10).Background(uiColor(b.Accent, dark, 1)).Radius(5)
+				// 標記點在氣泡左上角，文字從它右側開始。
+				dot := ui.Box(c).Absolute().Left(12).Top(12).Size(10, 10).Background(uiColor(b.Accent, dark, 1)).Radius(5)
 				if b.Accent == pet.TokTomato9 {
 					dot.Radius(2)
 				}

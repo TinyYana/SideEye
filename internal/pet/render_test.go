@@ -632,3 +632,24 @@ func contains(xs []string, s string) bool {
 	}
 	return false
 }
+
+// calm 待機 30 秒（中間眨眼好幾次）：每個姿勢都只解碼一次，眨眼不會把 calm 淘汰再重解碼。
+func TestSpriteBlinkDoesNotReloadPose(t *testing.T) {
+	c := newCounting()
+	s := NewSpriteRenderer(c.load, 3)
+	blinks, wasBlink := 0, false
+	for at := time.Duration(0); at < 30*time.Second; at += 30 * time.Millisecond {
+		f := s.Render(RenderInput{Mood: Calm, Delta: 30 * time.Millisecond})
+		isBlink := f.Ops[0].Name == "blink"
+		if isBlink && !wasBlink {
+			blinks++
+		}
+		wasBlink = isBlink
+		if len(f.Retain) != 2 && at > time.Second && blinks > 0 {
+			t.Fatalf("眨眼過後應常駐 calm 與 blink：%v", f.Retain)
+		}
+	}
+	if blinks < 3 || c.loads["calm"] != 1 || c.loads["blink"] != 1 {
+		t.Errorf("眨眼 %d 次，解碼次數 %v：每個姿勢應只解碼一次", blinks, c.loads)
+	}
+}

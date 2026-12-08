@@ -29,7 +29,7 @@ SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognit
 
 | 項目 | 目標 | 狀態 |
 |---|---|---|
-| 待機記憶體 | 小於 50 MB，口徑為 Activity Monitor 的 `phys_footprint`（`ps` 的 RSS 含 Metal、AppKit 的共享映射頁，只供參考） | macOS 已實測：待機 31 至 32 MB（peak 36 至 39 MB）、呼吸動畫 39 MB、開卡 34 至 39 MB，達標；Windows 11 待實測 |
+| 待機記憶體 | 小於 50 MB，口徑為 Activity Monitor 的 `phys_footprint`（`ps` 的 RSS 含 Metal、AppKit 的共享映射頁，只供參考） | macOS 已實測：待機 31 至 32 MB（peak 36 至 39 MB）、呼吸動畫 39 MB、開卡 34 至 39 MB，向量模式達標；Windows 11 待實測。M2 實機：向量待機 40 至 41 MB，Sprite 模式起始 49 MB、切過 `curious` 與 `alert` 後 55 MB，超標；Sprite 已改為按需解碼且常駐至多 2 張，修復後待實機複測 |
 | 待機畫面更新 | 事件驅動，或 15 至 20 FPS | macOS 待機已實測為事件驅動（CPU 0.0%、FPS 0）；呼吸動畫實測 60 FPS、平均 CPU 8.6%，M2 須把 `AnimationFrame()` 節流到 15 至 20 FPS；Windows 11 待實測 |
 | 動畫與互動 | 60 FPS，結束後降回待機 | macOS 呼吸動畫已實測 60 FPS；拖曳 FPS 與結束後降回待機待實測 |
 | `sideeye emit` 單次耗時 | 數毫秒，無 GUI 初始化 | 本機無常駐實例時 p50 6.4 毫秒、p95 8.8 毫秒（60 次，main 分支基線 4.7 與 6.1 毫秒；差異來自連結 mygo 後的套件初始化，GUI 未啟動）；Windows 與有常駐實例的情況待實測 |
