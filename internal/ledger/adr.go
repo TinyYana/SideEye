@@ -47,7 +47,7 @@ func (l *Ledger) Records(ctx context.Context, cwd string, limit int) ([]Record, 
 		limit = -1 // SQLite：LIMIT -1 為不設上限
 	}
 	rows, err := l.db.QueryContext(ctx, `SELECT id, created_at, session_id, cwd, topic_key, tag, attribution, severity, title, action, card, export_path
-		FROM ledger_entries WHERE RTRIM(cwd, '/\') = RTRIM(?, '/\') ORDER BY id DESC LIMIT ?`, cwd, limit)
+		FROM ledger_entries WHERE cwd = ? OR (RTRIM(?, '/\') != '' AND RTRIM(cwd, '/\') = RTRIM(?, '/\')) ORDER BY id DESC LIMIT ?`, cwd, cwd, cwd, limit)
 	if err != nil {
 		return nil, err
 	}

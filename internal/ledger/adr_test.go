@@ -250,3 +250,13 @@ func TestExportOnClosedLedgerFails(t *testing.T) {
 		t.Fatal("關閉後應失敗")
 	}
 }
+
+func TestRecordsRootCWDDoesNotMatchEmptyCWD(t *testing.T) {
+	e := open(t)
+	apply(t, e, cardIn("", "s1", "no-cwd", "q"), Archive)
+	apply(t, e, cardIn("/", "s2", "root", "q"), Archive)
+	recs, err := e.l.Records(context.Background(), "/", 0)
+	if err != nil || len(recs) != 1 || recs[0].TopicKey != "root" {
+		t.Fatalf("根目錄只該命中自己：%+v %v", recs, err)
+	}
+}
