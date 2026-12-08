@@ -298,6 +298,36 @@
     }
   }
 
+  function ensureDetailCardVisible() {
+    const vh = window.innerHeight || document.documentElement.clientHeight;
+    const cardRect = el.detailCard.getBoundingClientRect();
+    const margin = 16;
+    const safeTop = 16;
+    let delta = 0;
+
+    if (cardRect.top < safeTop) {
+      delta = cardRect.top - safeTop;
+    } else if (cardRect.bottom > vh - margin) {
+      delta = cardRect.bottom - (vh - margin);
+      if (window.innerWidth > 860) {
+        // 桌機雙欄展開詳情時保住右上角 21x12 字符角色完整可見
+        const stageRect = el.observerStage.getBoundingClientRect();
+        const maxSafeDelta = Math.max(0, stageRect.top - safeTop);
+        delta = Math.min(delta, maxSafeDelta);
+      } else {
+        const maxCardDelta = Math.max(0, cardRect.top - safeTop);
+        delta = Math.min(delta, maxCardDelta);
+      }
+    }
+
+    if (Math.abs(delta) > 1) {
+      window.scrollBy({
+        top: delta > 0 ? Math.ceil(delta) : Math.floor(delta),
+        behavior: reducedMotionQuery.matches ? "auto" : "smooth"
+      });
+    }
+  }
+
   function openDetailCard(triggerEl) {
     if (!state.currentSignal) return;
     state.lastFocusTrigger = triggerEl || el.hookBubble;
@@ -305,7 +335,8 @@
     renderDetailCard(state.currentSignal);
     el.detailCard.hidden = false;
     updateBubbleVisibility();
-    el.detailCard.focus();
+    el.detailCard.focus({ preventScroll: true });
+    ensureDetailCardVisible();
   }
 
   function closeDetailCard(restoreFocus) {
@@ -313,7 +344,7 @@
     el.detailCard.hidden = true;
     updateBubbleVisibility();
     if (restoreFocus && state.lastFocusTrigger && !state.lastFocusTrigger.hidden) {
-      state.lastFocusTrigger.focus();
+      state.lastFocusTrigger.focus({ preventScroll: true });
     }
   }
 
@@ -358,16 +389,25 @@
     });
     if (chosen && FEEDBACK_LABELS[chosen]) {
       el.feedbackStatus.textContent = FEEDBACK_LABELS[chosen];
-      el.feedbackStatus.hidden = false;
     } else {
       el.feedbackStatus.textContent = "";
-      el.feedbackStatus.hidden = true;
     }
   }
 
   function clearReplayTimers() {
     state.replayTimerIds.forEach((id) => clearTimeout(id));
     state.replayTimerIds = [];
+  }
+
+  function formatStepRef(opts) {
+    if (opts.stepLabel) return opts.stepLabel;
+    const end = Number(opts.stepSeq) || 0;
+    const start = Number(opts.stepSeqStart) || 0;
+    if (end <= 0) return "";
+    if (start > 0 && start < end) {
+      return "STEP " + start + "–" + end;
+    }
+    return "STEP " + end;
   }
 
   function createTimelineEntry(opts) {
@@ -387,10 +427,11 @@
     const rightWrap = document.createElement("div");
     rightWrap.className = "pane-actions";
 
-    if (opts.stepSeq) {
+    const stepText = formatStepRef(opts);
+    if (stepText) {
       const stepSpan = document.createElement("span");
       stepSpan.className = "entry-step-ref";
-      stepSpan.textContent = "STEP " + opts.stepSeq;
+      stepSpan.textContent = stepText;
       rightWrap.appendChild(stepSpan);
     }
 
@@ -399,6 +440,7 @@
       jumpBtn.type = "button";
       jumpBtn.className = "evidence-jump-btn";
       jumpBtn.dataset.tag = opts.signalForJump.tag || "heads_up";
+      jumpBtn.dataset.severity = opts.signalForJump.severity || "medium";
       const dot = document.createElement("span");
       dot.className = "tag-dot";
       dot.setAttribute("aria-hidden", "true");
@@ -447,6 +489,8 @@
         actor: entry.actor,
         tool: entry.tool,
         stepSeq: entry.step_seq,
+        stepSeqStart: entry.step_seq_start,
+        stepLabel: entry.step_label,
         text: entry.text,
         isCode: entry.actor === "tool_call" || entry.actor === "tool_result",
         note: entry.stage_note,
@@ -486,6 +530,8 @@
           actor: entry.actor,
           tool: entry.tool,
           stepSeq: entry.step_seq,
+          stepSeqStart: entry.step_seq_start,
+          stepLabel: entry.step_label,
           text: entry.text,
           isCode: entry.actor === "tool_call" || entry.actor === "tool_result",
           note: entry.stage_note,

@@ -5,5 +5,5 @@ import "embed"
 
 // Assets 包含零外部相依的單頁靜態前端檔案。
 //
-//go:embed index.html styles.css app.js
+//go:embed index.html styles.css app.js favicon.svg
 var Assets embed.FS
