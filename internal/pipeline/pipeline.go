@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/TinyYana/SideEye/internal/adapter"
+	"github.com/TinyYana/SideEye/internal/adapter/claude"
 	"github.com/TinyYana/SideEye/internal/adapter/codex"
 	"github.com/TinyYana/SideEye/internal/adapter/omp"
 	"github.com/TinyYana/SideEye/internal/audit"
@@ -241,7 +242,9 @@ func (p *Pipeline) sync(ctx context.Context, s *session) error {
 	if s.path == "" {
 		return nil
 	}
-	normalize, ok := normalizeFor(s.source)
+	// 背景工作預設排除；SIDEEYE_IGNORE=0 等使用者覆寫與 emit 端的 BackgroundFilter 一致。
+	skipBackground := p.cfg.Filter.SkipSource(p.cfg.Getenv, protocol.SourceBackground)
+	normalize, ok := normalizeFor(s.source, !skipBackground)
 	if !ok {
 		return nil
 	}
@@ -259,7 +262,7 @@ func (p *Pipeline) sync(ctx context.Context, s *session) error {
 		if err != nil || !keep {
 			return nil // 壞列與雜訊不推進步數，也不卡住後續列
 		}
-		if step.Kind == adapter.KindSessionMeta && step.Source == protocol.SourceBackground {
+		if step.Kind == adapter.KindSessionMeta && step.Source == protocol.SourceBackground && skipBackground {
 			ignored = true
 		}
 		pending = append(pending, audit.PendingStep{Step: step, Fingerprint: audit.Fingerprint(line.Text)})
@@ -287,12 +290,19 @@ func (p *Pipeline) sync(ctx context.Context, s *session) error {
 	return nil
 }
 
-func normalizeFor(source string) (func([]byte) (adapter.Step, bool, error), bool) {
+// normalizeFor 依來源選正規化函式。includeBackground 只影響 Claude Code 的 isSidechain 列：
+// 它們在主 transcript 內逐列丟棄，不會讓整個前景 session 被忽略。
+func normalizeFor(source string, includeBackground bool) (func([]byte) (adapter.Step, bool, error), bool) {
 	switch source {
 	case "codex":
 		return codex.Normalize, true
 	case "omp":
 		return omp.Normalize, true
+	case "claude":
+		if includeBackground {
+			return claude.NormalizeAll, true
+		}
+		return claude.Normalize, true
 	default:
 		return nil, false
 	}

@@ -8,9 +8,11 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/TinyYana/SideEye/internal/adapter/claude"
 	"github.com/TinyYana/SideEye/internal/adapter/codex"
 	"github.com/TinyYana/SideEye/internal/config"
 	"github.com/TinyYana/SideEye/internal/protocol"
@@ -32,20 +34,31 @@ var eventFlags = map[string]string{
 }
 
 // emit 永遠不阻斷宿主 agent：任何情況都 exit 0。
-// 只有 Codex 的 Stop 需要回 {"continue":true}，其餘來源與事件 stdout 保持空白，避免被宿主注入對話。
+// 只有 Codex 的 Stop 需要回 {"continue":true}，其餘來源（含 Claude Code）與事件 stdout 保持空白，
+// 因為 Claude Code 的 SessionStart、UserPromptSubmit 在 exit 0 時 stdout 會被注入對話。
 func emit(args []string, stdin io.Reader, stdout, _ io.Writer) int {
 	fs := newFlagSet("emit")
-	source := fs.String("source", "", "事件來源，例如 codex")
+	source := fs.String("source", "", "事件來源，codex、omp 或 claude")
 	event := fs.String("event", "", "事件類型，例如 stop")
 	if err := fs.Parse(args); err != nil {
 		return 0
 	}
-	if *source == "codex" && *event == "stop" {
+	src := strings.ToLower(strings.TrimSpace(*source))
+	if src == "codex" && *event == "stop" {
 		// 先輸出，讓 Stop hook 的回應不受轉發失敗影響。
 		_, _ = io.WriteString(stdout, "{\"continue\":true}\n")
 	}
-	eventType, ok := eventFlags[*event]
-	if !ok || *source == "" {
+	var raw []byte
+	haveRaw := false
+	flag := *event
+	if flag == "" && src == "claude" {
+		// 沒帶 --event 時由 Claude Code 的 hook_event_name 決定；此路徑需先讀 stdin。
+		raw = readStdin(stdin, protocol.MaxEventBytes, emitStdinTimeout)
+		flag, _ = claude.ParseHook(raw).EventFlag()
+		haveRaw = true
+	}
+	eventType, ok := eventFlags[flag]
+	if !ok || src == "" {
 		return 0
 	}
 	cfg, err := config.Load(config.Path("config.toml"))
@@ -59,13 +72,23 @@ func emit(args []string, stdin io.Reader, stdout, _ io.Writer) int {
 	if filter.Skip(os.Getenv) {
 		return 0
 	}
-	raw := readStdin(stdin, protocol.MaxEventBytes, emitStdinTimeout)
-	hook := codex.ParseHook(raw)
+	if !haveRaw {
+		raw = readStdin(stdin, protocol.MaxEventBytes, emitStdinTimeout)
+	}
+	var sessionSource func() protocol.SourceClass
+	var build func(string, string, time.Time) protocol.Event
+	if src == "claude" {
+		hook := claude.ParseHook(raw)
+		sessionSource, build = hook.SessionSource, hook.Event
+	} else {
+		hook := codex.ParseHook(raw)
+		sessionSource, build = hook.SessionSource, hook.Event
+	}
 	// 顯式納入優先於 SessionSource；不要為此開 transcript。
-	if ignoreFlag != "0" && filter.SkipSource(os.Getenv, hook.SessionSource()) {
+	if ignoreFlag != "0" && filter.SkipSource(os.Getenv, sessionSource()) {
 		return 0
 	}
-	ev := hook.Event(*source, eventType, time.Now().UTC())
+	ev := build(src, eventType, time.Now().UTC())
 	if err := ev.Validate(); err != nil {
 		return 0
 	}
