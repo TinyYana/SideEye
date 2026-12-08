@@ -268,6 +268,9 @@ button[disabled] { opacity: 0.5; cursor: default; }
   .stage { padding: 0 16px calc(var(--composer-h) + 96px); }
   .composer { padding: 8px 148px calc(8px + env(safe-area-inset-bottom)) 12px; }
   .composer button, .decide button, .retro button, .empty-actions button { height: 44px; }
+  /* 輸入列被右側桌寵擠窄時，收緊內距讓 placeholder 維持單行（390px 下 textarea 約 154px） */
+  .composer button { padding: 0 12px; }
+  .composer textarea { padding: 6px 4px; }
   .note { font-size: 12px; }
   .task { min-height: 56px; }
   .tool > summary { min-height: 44px; }
