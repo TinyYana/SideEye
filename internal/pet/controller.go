@@ -1,6 +1,7 @@
 package pet
 
 import (
+	"math"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -62,9 +63,13 @@ type BubbleView struct {
 	Visible bool
 	Text    string
 	Alpha   float32 // 進場 ease-out 200ms，退場 ease-in 150ms，只動透明度與位移
-	DY      float32 // 進場時的垂直位移（DIP）
+	DY      float32 // 進場時的垂直位移（DIP）；已四捨五入併入 Rect.Y，繪製不要再加一次，這裡只供畫面指紋比對
 	Accent  Token
-	Rect    IRect
+	// Rect 是這一幀氣泡實際畫出的視窗矩形（含進場位移）。繪製與輸入區域共用它。
+	Rect IRect
+	// Interactive 為 true 才接受點擊並計入輸入區域。退場淡出中的氣泡只是殘影：照畫，但不攔點擊，
+	// 點擊直接穿透到下方視窗，Click 也不會處理它。
+	Interactive bool
 }
 
 // View 是 Paint 的輸出：角色繪製幀、氣泡與下一次排程。
@@ -121,7 +126,7 @@ type Controller struct {
 	lastActive   time.Time
 	reduceMotion bool
 	cardOpen     bool
-	liveRect     IRect // 最近一次 Paint 時未退場氣泡的矩形；W 為 0 代表沒有
+	liveRect     IRect // 最近一次 Paint 時可互動氣泡的矩形（與繪製共用 BubbleView.Rect）；W 為 0 代表沒有
 	regionSent   bool
 	regionRect   IRect         // 上次回傳的輸入區域含的氣泡矩形；W 為 0 代表不含
 	still        frameKey      // 上一幀量化後的畫面
@@ -225,7 +230,9 @@ func (c *Controller) Paint(now time.Time, px, py float32, hasPointer bool) View 
 			if c.reduceMotion {
 				dy = 0
 			}
-			bv = BubbleView{Visible: true, Alpha: a, DY: dy, Text: c.bubble.Text, Accent: c.bubble.Accent(), Rect: BubbleRect(c.bubble.Text)}
+			r := BubbleRect(c.bubble.Text)
+			r.Y += int(math.Round(float64(dy))) // 位移併入矩形：畫出來的位置就是輸入區域的位置
+			bv = BubbleView{Visible: true, Interactive: true, Alpha: a, DY: dy, Text: c.bubble.Text, Accent: c.bubble.Accent(), Rect: r}
 		}
 	}
 
@@ -260,7 +267,7 @@ func (c *Controller) Paint(now time.Time, px, py float32, hasPointer bool) View 
 		}
 	}
 	c.liveRect = IRect{}
-	if c.bubble != nil && !c.hiding {
+	if bv.Interactive {
 		c.liveRect = bv.Rect
 	}
 	return View{Frame: fr, Bubble: bv, Next: next}

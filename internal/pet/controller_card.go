@@ -41,8 +41,8 @@ func (c *Controller) Click(now time.Time) bool {
 // placeCard 把卡片放到高 h 的位置與大小，開卡與展開收合共用。
 func (c *Controller) placeCard(h int) {
 	x, y := c.cfg.Pet.Position()
-	cx, cy := CardPosition(x, y, h, c.cfg.Work)
-	c.cfg.Card.SetBounds(cx, cy, CardW, h)
+	b := CardBounds(x, y, h, c.cfg.Work)
+	c.cfg.Card.SetBounds(b.X, b.Y, b.W, b.H)
 }
 
 // ResizeCard 在卡片內容高度改變（展開或收合查證與證據）時重新定位：底緣不動，向上延展或收回。

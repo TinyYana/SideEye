@@ -27,14 +27,14 @@ func (a *App) cardView(c *ui.Context) {
 	tok := func(t pet.Token) ui.Color { return uiColor(t, dark, 1) }
 
 	a.mu.Lock()
-	card, has, busy, errMsg, expanded := a.cur, a.hasCur, a.busy, a.errMsg, a.expanded
+	card, has, busy, errMsg, expanded, gen := a.cur, a.hasCur, a.busy, a.errMsg, a.expanded, a.cardGen
 	a.mu.Unlock()
 	c.Root().Background(tok(pet.TokSlate2))
 	if !has {
 		return
 	}
 	if c.Shortcut(0, ui.KeyEscape) {
-		a.closeAsync(pet.CloseEsc)
+		a.closeAsync(gen, pet.CloseEsc)
 	}
 	m := NewCardModel(card)
 
@@ -42,9 +42,12 @@ func (a *App) cardView(c *ui.Context) {
 	text := func(s string, size float32, t pet.Token) ui.Element {
 		return ui.Text(c, s).FontSize(size).TextColor(tok(t)).LineHeight(lineHeightFor(size))
 	}
-	// hoverText 是無框文字按鈕：平常 slate 11，指標移上去亮到 slate 12。
+	// hoverText 是無框文字按鈕：平常 slate 11，指標移上去亮到 slate 12。disabled 時不收點擊、不取鍵盤焦點，也不顯示手形游標。
 	hoverText := func(label string, size float32, onClick func(), disabled bool) {
-		b := ui.ButtonBase(c).Label(label).Radius(6).Cursor(ui.CursorPointer).MinHeight(cardFoldH)
+		b := ui.ButtonBase(c).Label(label).Radius(6).MinHeight(cardFoldH).Disabled(disabled)
+		if !disabled {
+			b.Cursor(ui.CursorPointer)
+		}
 		t := pet.TokSlate11
 		if b.Hovered() && !disabled {
 			t = pet.TokSlate12
@@ -75,12 +78,12 @@ func (a *App) cardView(c *ui.Context) {
 			}
 			closeBtn.Children(func() { text("×", sizeTitle, ink) })
 			if closeBtn.Clicked() {
-				a.closeAsync(pet.CloseButton)
+				a.closeAsync(gen, pet.CloseButton)
 			}
 		})
 
-		// 內容區：超過視窗上限時在這裡捲動，狀態列與回饋列不動。
-		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
+		// 內容區：超過視窗上限時在這裡捲動，狀態列與回饋列不動。以卡片世代當身分，每開新卡捲動位置都從頂端開始。
+		ui.Scroll(c).Key(gen).Grow(1).FillWidth().Children(func() {
 			ui.Column(c).FillWidth().Children(func() {
 				text(m.Title, sizeTitle, pet.TokSlate12).FontWeight(600).Selectable()
 				text(m.Explain, sizeBody, pet.TokSlate12).Selectable().MarginTop(cardGapY)
@@ -92,7 +95,7 @@ func (a *App) cardView(c *ui.Context) {
 					label = detailsExpanded
 				}
 				ui.Row(c).MarginTop(cardFoldGap).Children(func() {
-					hoverText(label, sizeSmall, func() { a.toggleDetails(m) }, false)
+					hoverText(label, sizeSmall, func() { a.toggleDetails(gen, m) }, false)
 				})
 				if !expanded {
 					return

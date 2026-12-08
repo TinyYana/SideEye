@@ -111,18 +111,26 @@ const (
 // ClampCardH 把內容估出的高度限制在可用範圍內，超出上限的內容靠卡片內捲動。
 func ClampCardH(h int) int { return max(CardMinH, min(h, CardH)) }
 
-// CardPosition 回傳高 h 的 Detail Card 左上角：貼齊角色本體（不是透明的桌寵視窗）左緣，
-// 優先放在角色左側，放不下就放右側，並限制在工作區內。底緣固定在桌寵視窗底緣上方 cardBottomGap，
-// 所以高度增加時卡片向上延展，展開與收合共用同一套定位。
-func CardPosition(petX, petY, h int, work IRect) (x, y int) {
-	x = petX + CharX - CardW - cardGap
+// CardBounds 回傳高 h 的 Detail Card 實際視窗矩形：貼齊角色本體（不是透明的桌寵視窗）左緣，
+// 優先放在角色左側，放不下就放右側。先把寬高限制在工作區內（寬不超過工作區，高不超過
+// 工作區扣掉 cardBottomGap；超出的內容靠卡片內捲動），再由固定的底緣反推左上角：
+// 底緣在桌寵視窗底緣上方 cardBottomGap，也不低於工作區底緣上方 cardBottomGap，
+// 所以展開與收合共用同一個底緣，高度增加時向上延展，極小工作區也不會越界。
+func CardBounds(petX, petY, h int, work IRect) IRect {
+	w := min(CardW, work.W)
+	room := work.H
+	if work.H > cardBottomGap {
+		room = work.H - cardBottomGap
+	}
+	h = min(ClampCardH(h), room)
+	x := petX + CharX - w - cardGap
 	if x < work.X {
 		x = petX + CharX + CharSize + cardGap
 	}
-	y = petY + WindowH - cardBottomGap - h
-	x = max(work.X, min(x, work.X+work.W-CardW))
-	y = max(work.Y, min(y, work.Y+work.H-h))
-	return x, y
+	x = max(work.X, min(x, work.X+work.W-w))
+	bottom := min(petY+WindowH-cardBottomGap, work.Y+work.H-cardBottomGap)
+	bottom = max(bottom, work.Y+h) // 工作區矮到放不下間距時，貼著工作區頂緣放下整張卡
+	return IRect{X: x, Y: bottom - h, W: w, H: h}
 }
 
 // DefaultPosition 回傳桌寵視窗預設位置：右側內縮 16，視窗底緣貼齊工作區底緣。

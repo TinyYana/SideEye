@@ -54,22 +54,22 @@ func TestCoordinateRoundTrip(t *testing.T) {
 	}
 }
 
-func TestCardPositionClamps(t *testing.T) {
+func TestCardBoundsClamps(t *testing.T) {
 	work := IRect{0, 0, 1440, 900}
-	x, y := CardPosition(1100, 600, 300, work)
-	if x != 1100+CharX-CardW-cardGap || y != 600+WindowH-cardBottomGap-300 {
-		t.Errorf("預設貼齊角色左緣、底緣在桌寵視窗底緣上方 %d：%d,%d", cardBottomGap, x, y)
+	b := CardBounds(1100, 600, 300, work)
+	if b.X != 1100+CharX-CardW-cardGap || b.Y != 600+WindowH-cardBottomGap-300 || b.W != CardW || b.H != 300 {
+		t.Errorf("預設貼齊角色左緣、底緣在桌寵視窗底緣上方 %d：%+v", cardBottomGap, b)
 	}
-	if gap := (1100 + CharX) - (x + CardW); gap != cardGap {
+	if gap := (1100 + CharX) - (b.X + b.W); gap != cardGap {
 		t.Errorf("卡片右緣與角色左緣應只隔 %d：%d", cardGap, gap)
 	}
-	if x, _ := CardPosition(100, 600, 300, work); x != 100+CharX+CharSize+cardGap {
-		t.Errorf("左側放不下改放角色右側：%d", x)
+	if b := CardBounds(100, 600, 300, work); b.X != 100+CharX+CharSize+cardGap {
+		t.Errorf("左側放不下改放角色右側：%d", b.X)
 	}
 	for _, h := range []int{CardMinH, 300, CardH} {
-		x, y := CardPosition(1400, 880, h, work)
-		if x < 0 || y < 0 || x+CardW > work.W || y+h > work.H {
-			t.Errorf("h=%d 卡片超出工作區：%d,%d", h, x, y)
+		b := CardBounds(1400, 880, h, work)
+		if b.X < 0 || b.Y < 0 || b.X+b.W > work.W || b.Y+b.H > work.H-cardBottomGap {
+			t.Errorf("h=%d 卡片超出工作區：%+v", h, b)
 		}
 	}
 	if ClampCardH(10) != CardMinH || ClampCardH(9999) != CardH || ClampCardH(300) != 300 {
@@ -78,6 +78,36 @@ func TestCardPositionClamps(t *testing.T) {
 	px, py := DefaultPosition(work)
 	if px+WindowW > work.W || py+WindowH > work.H {
 		t.Errorf("預設位置超出工作區：%d,%d", px, py)
+	}
+}
+
+// 極小工作區：實際卡片寬高先被工作區限制，再由固定底緣定位；展開與收合都不越界，底緣不動，
+// 內容超出的部分靠卡片內捲動。
+func TestCardBoundsTinyWorkArea(t *testing.T) {
+	for _, work := range []IRect{{0, 0, 360, 420}, {40, 25, 360, 420}, {0, 0, 300, 200}, {10, 10, 200, 10}} {
+		petX, petY := DefaultPosition(work)
+		for _, pet := range [][2]int{{petX, petY}, {work.X, work.Y}, {work.X + work.W, work.Y + work.H}} {
+			var bottom int
+			for i, h := range []int{CardMinH, 300, CardH, 9999} {
+				b := CardBounds(pet[0], pet[1], h, work)
+				if b.W > work.W || b.X < work.X || b.X+b.W > work.X+work.W ||
+					b.Y < work.Y || b.Y+b.H > work.Y+work.H || b.W <= 0 || b.H <= 0 {
+					t.Fatalf("work=%+v pet=%v h=%d 卡片 %+v 越界", work, pet, h, b)
+				}
+				if work.H > cardBottomGap && b.Y+b.H > work.Y+work.H-cardBottomGap {
+					t.Errorf("work=%+v h=%d 底緣 %d 壓進工作區底部間距", work, h, b.Y+b.H)
+				}
+				if i == 0 {
+					bottom = b.Y + b.H
+				} else if got := b.Y + b.H; got != bottom && b.Y != work.Y {
+					t.Errorf("work=%+v pet=%v h=%d 底緣 %d 應固定在 %d", work, pet, h, got, bottom)
+				}
+			}
+		}
+	}
+	b := CardBounds(1000, 600, CardH, IRect{0, 0, 360, 420})
+	if b.W != 360 || b.H != 408 || b.Y+b.H != 408 {
+		t.Errorf("360×420 工作區：寬限縮到 360、高限縮到 408、底緣 408：%+v", b)
 	}
 }
 
@@ -99,13 +129,13 @@ func TestCharacterAnchoredToWorkAreaBottom(t *testing.T) {
 // 展開時卡片變高，底緣不動、頂緣上移；展開與收合共用同一套定位。
 func TestCardGrowsUpwardFromFixedBottom(t *testing.T) {
 	work := IRect{0, 0, 1440, 900}
-	_, y1 := CardPosition(1100, 640, 220, work)
-	_, y2 := CardPosition(1100, 640, 360, work)
-	if y1+220 != y2+360 {
-		t.Errorf("底緣必須不動：%d 對 %d", y1+220, y2+360)
+	b1 := CardBounds(1100, 640, 220, work)
+	b2 := CardBounds(1100, 640, 360, work)
+	if b1.Y+b1.H != b2.Y+b2.H {
+		t.Errorf("底緣必須不動：%d 對 %d", b1.Y+b1.H, b2.Y+b2.H)
 	}
-	if y2 >= y1 {
-		t.Errorf("變高要向上延展：%d 對 %d", y2, y1)
+	if b2.Y >= b1.Y {
+		t.Errorf("變高要向上延展：%d 對 %d", b2.Y, b1.Y)
 	}
 }
 
