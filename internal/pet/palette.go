@@ -16,6 +16,7 @@ const (
 	TokAmber9   Token = "amber9"   // heads_up 標記
 	TokAmber11  Token = "amber11"  // heads_up 文字
 	TokTomato9  Token = "tomato9"  // 高嚴重度標記
+	TokTomato11 Token = "tomato11" // 高嚴重度文字
 	TokInk      Token = "ink"      // 角色輪廓與瞳孔（固定為 slate 12 淺色值）
 	TokEyeWhite Token = "eyewhite" // 眼白（固定為 slate 1 淺色值）
 	// 向量角色的固定色票：深青髮色、暖膚色與暖橘服裝互補，亮暗兩種桌面都清楚。
@@ -47,6 +48,7 @@ var palette = map[Token]pair{
 	TokAmber9:   {Color{0xff, 0xc5, 0x3d}, Color{0xff, 0xc5, 0x3d}},
 	TokAmber11:  {Color{0x9e, 0x5c, 0x00}, Color{0xff, 0xca, 0x16}},
 	TokTomato9:  {Color{0xe5, 0x4d, 0x2e}, Color{0xe5, 0x4d, 0x2e}},
+	TokTomato11: {Color{0xd1, 0x34, 0x15}, Color{0xff, 0x97, 0x7d}},
 	TokInk:      {Color{0x1c, 0x20, 0x24}, Color{0x1c, 0x20, 0x24}},
 	TokEyeWhite: {Color{0xfc, 0xfc, 0xfd}, Color{0xfc, 0xfc, 0xfd}},
 	TokHair:     {Color{0x1f, 0x4d, 0x5a}, Color{0x1f, 0x4d, 0x5a}},

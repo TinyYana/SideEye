@@ -40,7 +40,7 @@ type RenderInput struct {
 	ReduceMotion bool
 	// Sleeping 為 true 時完全靜止，Frame.Next 為 0。
 	Sleeping bool
-	// Accent 是 alert 眼白細邊的語意色；空值用 amber。
+	// Accent 是 alert 警示徽記的語意色（眼眶一律是墨線）；空值用 amber。
 	Accent Token
 }
 

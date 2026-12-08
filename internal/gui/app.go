@@ -133,6 +133,7 @@ func (w winAdapter) IsVisible() bool      { return w.w.IsVisible() }
 func (w winAdapter) IsFocused() bool      { return w.w.IsFocused() }
 func (w winAdapter) Position() (int, int) { return w.w.Position() }
 func (w winAdapter) SetPosition(x, y int) { w.w.SetPosition(x, y) }
+func (w winAdapter) SetSize(cw, ch int)   { w.w.SetSize(cw, ch) }
 func (w winAdapter) Update(fn func())     { w.w.Update(fn) }
 
 type env struct{}
@@ -200,13 +201,15 @@ func (a *App) drain() {
 	a.mu.Unlock()
 }
 
-func (a *App) openCard(b pet.Bubble) {
+func (a *App) openCard(b pet.Bubble) int {
 	a.mu.Lock()
 	a.cur, a.hasCur = a.cards[b.SessionID], true
+	h := CardHeight(NewCardModel(a.cur))
 	a.busy, a.errMsg = false, ""
 	a.cardGen++
 	a.mu.Unlock()
 	a.refresh()
+	return h
 }
 
 // petView 建置桌寵視窗：透明背景，角色與氣泡都畫在視窗內，輸入區域只涵蓋它們。

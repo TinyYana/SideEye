@@ -16,6 +16,7 @@ type Window interface {
 	IsFocused() bool
 	Position() (x, y int)
 	SetPosition(x, y int)
+	SetSize(w, h int)
 	// Update 在視窗的 UI 執行緒執行 fn，之後重建 view。其他 goroutine 喚醒視窗一律走這裡。
 	Update(fn func())
 }
@@ -76,7 +77,7 @@ type View struct {
 
 // Hooks 是控制器對外的出口。
 type Hooks struct {
-	OpenCard func(b Bubble)       // 設定卡片內容，在 card.Show 之前呼叫
+	OpenCard func(b Bubble) int   // 設定卡片內容並回傳內容所需高度，在 card.Show 之前呼叫；0 表示用上限高度
 	Ack      func(session string) // 使用者看過：通知審查管線回到 Lv.0
 }
 

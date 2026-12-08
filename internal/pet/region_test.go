@@ -56,15 +56,24 @@ func TestCoordinateRoundTrip(t *testing.T) {
 
 func TestCardPositionClamps(t *testing.T) {
 	work := IRect{0, 0, 1440, 900}
-	if x, _ := CardPosition(1100, 600, work); x != 1100-CardW-12 {
-		t.Errorf("預設放左側：%d", x)
+	x, y := CardPosition(1100, 600, 300, work)
+	if x != 1100+CharX-CardW-cardGap || y != 600+WindowH-300 {
+		t.Errorf("預設貼齊角色左緣、底緣對齊桌寵視窗：%d,%d", x, y)
 	}
-	if x, _ := CardPosition(100, 600, work); x != 100+WindowW+12 {
-		t.Errorf("左側放不下改放右側：%d", x)
+	if gap := (1100 + CharX) - (x + CardW); gap != cardGap {
+		t.Errorf("卡片右緣與角色左緣應只隔 %d：%d", cardGap, gap)
 	}
-	x, y := CardPosition(1400, 880, work)
-	if x < 0 || y < 0 || x+CardW > work.W || y+CardH > work.H {
-		t.Errorf("卡片超出工作區：%d,%d", x, y)
+	if x, _ := CardPosition(100, 600, 300, work); x != 100+CharX+CharSize+cardGap {
+		t.Errorf("左側放不下改放角色右側：%d", x)
+	}
+	for _, h := range []int{CardMinH, 300, CardH} {
+		x, y := CardPosition(1400, 880, h, work)
+		if x < 0 || y < 0 || x+CardW > work.W || y+h > work.H {
+			t.Errorf("h=%d 卡片超出工作區：%d,%d", h, x, y)
+		}
+	}
+	if ClampCardH(10) != CardMinH || ClampCardH(9999) != CardH || ClampCardH(300) != 300 {
+		t.Error("ClampCardH 應限制在 CardMinH 與 CardH 之間")
 	}
 	px, py := DefaultPosition(work)
 	if px+WindowW > work.W || py+WindowH > work.H {

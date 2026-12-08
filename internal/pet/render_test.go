@@ -139,7 +139,8 @@ func TestAlertHasNoSemanticEyeRing(t *testing.T) {
 func TestSideEyeLocksHorizontalGaze(t *testing.T) {
 	base := pupils(settled(NewVectorRenderer(1), RenderInput{Mood: SideEye, ReduceMotion: true}))
 	calm := pupils(settled(NewVectorRenderer(1), RenderInput{Mood: Calm, ReduceMotion: true}))
-	for _, ptr := range []Point{{256, -4000}, {-4000, -4000}, {4000, -4000}, {256, 4000}, {0, 0}} {
+	for _, ptr := range []Point{{256, -4000}, {-4000, -4000}, {4000, -4000}, {256, 4000}, {0, 0},
+		{-4000, 176}, {4000, 176}, {-4000, 4000}, {4000, 4000}} { // 極左、極右（含水平中線與對角）
 		r := NewVectorRenderer(1)
 		got := pupils(settled(r, RenderInput{Mood: SideEye, ReduceMotion: true, HasPointer: true, Pointer: ptr}))
 		for i := range got {

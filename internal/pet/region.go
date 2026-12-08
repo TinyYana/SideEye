@@ -65,21 +65,27 @@ func CharacterRegion() []IRect {
 // BubbleRect 是氣泡在視窗內的矩形。
 func BubbleRect() IRect { return IRect{BubbleX, BubbleY, BubbleW, BubbleH} }
 
-// CardSize 是 Detail Card 視窗尺寸（DIP）。
+// Detail Card 視窗尺寸（DIP）。高度依內容在 CardMinH 與 CardH（捲動上限）之間取，見 ClampCardH。
 const (
-	CardW = 380
-	CardH = 440
+	CardW    = 380
+	CardH    = 440
+	CardMinH = 240
+	cardGap  = 12 // 卡片與角色本體之間的間距
 )
 
-// CardPosition 回傳 Detail Card 的左上角：優先放在桌寵視窗左側，放不下就放右側，並限制在工作區內。
-func CardPosition(petX, petY int, work IRect) (x, y int) {
-	x = petX - CardW - 12
+// ClampCardH 把內容估出的高度限制在可用範圍內，超出上限的內容靠卡片內捲動。
+func ClampCardH(h int) int { return max(CardMinH, min(h, CardH)) }
+
+// CardPosition 回傳高 h 的 Detail Card 左上角：貼齊角色本體（不是透明的桌寵視窗）左緣，
+// 優先放在角色左側，放不下就放右側，並限制在工作區內。底緣與桌寵視窗底緣對齊。
+func CardPosition(petX, petY, h int, work IRect) (x, y int) {
+	x = petX + CharX - CardW - cardGap
 	if x < work.X {
-		x = petX + WindowW + 12
+		x = petX + CharX + CharSize + cardGap
 	}
-	y = petY + WindowH - CardH
+	y = petY + WindowH - h
 	x = max(work.X, min(x, work.X+work.W-CardW))
-	y = max(work.Y, min(y, work.Y+work.H-CardH))
+	y = max(work.Y, min(y, work.Y+work.H-h))
 	return x, y
 }
 

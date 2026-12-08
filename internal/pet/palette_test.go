@@ -6,7 +6,7 @@ import "testing"
 func TestPaletteTextContrast(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		bg := Resolve(TokSlate2, dark)
-		for _, tok := range []Token{TokSlate11, TokSlate12, TokCyan11, TokAmber11} {
+		for _, tok := range []Token{TokSlate11, TokSlate12, TokCyan11, TokAmber11, TokTomato11} {
 			if c := Contrast(Resolve(tok, dark), bg); c < 4.5 {
 				t.Errorf("dark=%v %s 對比 %.2f，需至少 4.5", dark, tok, c)
 			}
