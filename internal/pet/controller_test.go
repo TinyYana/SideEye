@@ -29,9 +29,11 @@ func (w *fakeWindow) Hide()                { w.rec("Hide"); w.visible, w.focused
 func (w *fakeWindow) IsVisible() bool      { return w.visible }
 func (w *fakeWindow) IsFocused() bool      { return w.focused }
 func (w *fakeWindow) Position() (int, int) { return w.x, w.y }
-func (w *fakeWindow) SetPosition(x, y int) { w.x, w.y = x, y; w.rec("SetPosition") }
-func (w *fakeWindow) SetSize(cw, ch int)   { w.w, w.h = cw, ch }
-func (w *fakeWindow) Update(fn func())     { w.rec("Update"); fn() }
+func (w *fakeWindow) SetBounds(x, y, cw, ch int) {
+	w.x, w.y, w.w, w.h = x, y, cw, ch
+	w.rec("SetBounds")
+}
+func (w *fakeWindow) Update(fn func()) { w.rec("Update"); fn() }
 
 // fakeEnv 把 After 排進佇列，由測試推進；Main 立即執行。
 type fakeEnv struct {
@@ -187,8 +189,63 @@ func TestRegionIncludesBubbleOnlyWhileVisible(t *testing.T) {
 	h.c.Show(bubble(Alert), h.at(0))
 	h.c.Paint(h.at(10*time.Millisecond), 0, 0, false)
 	r, changed = h.c.Region()
-	if !changed || len(r) != base+1 || r[len(r)-1] != BubbleRect() {
+	if !changed || len(r) != base+1 || r[len(r)-1] != BubbleRect("測試沒跑") {
 		t.Fatalf("氣泡可見時區域應多一個氣泡矩形：%d 對 %d changed=%v", len(r), base, changed)
+	}
+}
+
+// 氣泡文字不同寬度也不同：輸入區域只含實際氣泡矩形，氣泡左側的空白區仍可穿透。
+func TestRegionTracksAdaptiveBubbleRect(t *testing.T) {
+	h := newHarness()
+	b := bubble(Alert)
+	b.Text = "TLS 驗證被關掉了"
+	h.c.Show(b, h.at(0))
+	h.c.Paint(h.at(300*time.Millisecond), 0, 0, false)
+	r, _ := h.c.Region()
+	want := BubbleRect(b.Text)
+	if got := r[len(r)-1]; got != want || want.W >= BubbleMaxW {
+		t.Fatalf("區域應含自適應氣泡矩形 %+v，實際 %+v", want, got)
+	}
+	if covered(r, want.X-6, want.Y+want.H/2) || !covered(r, want.X+want.W/2, want.Y+want.H/2) {
+		t.Error("氣泡左側空白區要穿透，氣泡內要可點")
+	}
+	b.Text = "短"
+	h.c.Show(b, h.at(400*time.Millisecond))
+	h.c.Paint(h.at(800*time.Millisecond), 0, 0, false)
+	r2, changed := h.c.Region()
+	if !changed || r2[len(r2)-1] != BubbleRect("短") {
+		t.Errorf("換成不同寬度的氣泡，區域要跟著更新：changed=%v %+v", changed, r2[len(r2)-1])
+	}
+}
+
+// 展開或收合時只重新定位開著的卡片：底緣不動，頂緣上移或回落；卡片沒開就什麼都不做。
+func TestResizeCardKeepsBottomEdge(t *testing.T) {
+	h := newHarness()
+	h.pet.x, h.pet.y = 1100, 600
+	h.c.ResizeCard(400)
+	if h.card.h != 0 {
+		t.Fatal("卡片沒開時不該動")
+	}
+	h.c.Show(bubble(Alert), h.at(0))
+	h.c.Paint(h.at(300*time.Millisecond), 0, 0, false)
+	h.c.Click(h.at(300 * time.Millisecond))
+	bottom, x0 := h.card.y+h.card.h, h.card.x
+	h.c.ResizeCard(380)
+	if h.card.h != 380 || h.card.y+h.card.h != bottom || h.card.x != x0 || !h.card.visible {
+		t.Errorf("展開後底緣不動：y=%d h=%d 底緣原本 %d", h.card.y, h.card.h, bottom)
+	}
+	h.c.ResizeCard(9999)
+	if h.card.h != CardH {
+		t.Errorf("高度封頂 %d：%d", CardH, h.card.h)
+	}
+	h.c.ResizeCard(200)
+	if h.card.h != 200 || h.card.y+h.card.h != bottom {
+		t.Errorf("收合後底緣仍不動：y=%d h=%d", h.card.y, h.card.h)
+	}
+	h.c.CardClosed(CloseEsc)
+	h.c.ResizeCard(380)
+	if h.card.h != 200 {
+		t.Error("關閉後不再重新定位")
 	}
 }
 
@@ -212,7 +269,7 @@ func TestClickOpensCardAndAcks(t *testing.T) {
 	if h.card.x != 1100+CharX-CardW-cardGap {
 		t.Errorf("卡片應貼齊角色本體左緣：x=%d", h.card.x)
 	}
-	if h.card.h != 300 || h.card.y != 600+WindowH-300 {
+	if h.card.h != 300 || h.card.y != 600+WindowH-cardBottomGap-300 {
 		t.Errorf("卡片應依內容高度 300 並與桌寵底緣對齊：y=%d h=%d", h.card.y, h.card.h)
 	}
 	if h.c.Click(h.at(400 * time.Millisecond)) {

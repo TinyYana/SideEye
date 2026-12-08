@@ -55,15 +55,25 @@ func TestCardModelFollowsDesignOrderAndLabels(t *testing.T) {
 	}
 }
 
+// 回饋列四個動作與 docs/SPEC.md 第 6 節一致：主要動作在左，校準動作在右，內部值不變。
 func TestFeedbackButtonsMatchSpec(t *testing.T) {
 	want := []struct {
+		got   FeedbackButton
 		label string
 		act   ledger.Action
-	}{{"歸檔", ledger.Archive}, {"我原本就知道", ledger.KnewThis}, {"這是誤報", ledger.FalsePositive}, {"忽略", ledger.Dismiss}}
+	}{
+		{FeedbackPrimary[0], "歸檔", ledger.Archive}, {FeedbackPrimary[1], "忽略", ledger.Dismiss},
+		{FeedbackCalibrate[0], "原本就知道", ledger.KnewThis}, {FeedbackCalibrate[1], "誤報", ledger.FalsePositive},
+	}
+	seen := map[ledger.Action]bool{}
 	for i, w := range want {
-		if FeedbackButtons[i].Label != w.label || FeedbackButtons[i].Action != w.act || !w.act.Valid() {
-			t.Errorf("按鈕 %d：%+v", i, FeedbackButtons[i])
+		if w.got.Label != w.label || w.got.Action != w.act || !w.act.Valid() {
+			t.Errorf("按鈕 %d：%+v", i, w.got)
 		}
+		seen[w.act] = true
+	}
+	if len(seen) != 4 {
+		t.Errorf("四個動作要各不相同：%v", seen)
 	}
 }
 
@@ -149,19 +159,30 @@ func TestNoAdHocColorsOrGradients(t *testing.T) {
 	}
 }
 
-// 卡片高度依內容：短內容收緊、長內容封頂，且永遠在可用範圍內。
+// 卡片高度依內容：預設收合時收斂到約 170 至 245，展開後變高，超長內容封頂。
 func TestCardHeightFitsContent(t *testing.T) {
-	short := CardHeight(NewCardModel(testCard(observer.TagHeadsUp, "medium", observer.AttrMainAgent)))
-	if short >= pet.CardH || short < pet.CardMinH {
-		t.Errorf("短內容應收緊到 [%d,%d)：%d", pet.CardMinH, pet.CardH, short)
+	m := NewCardModel(testCard(observer.TagHeadsUp, "medium", observer.AttrMainAgent))
+	short := CardHeight(m, false)
+	if short < 170 || short > 245 {
+		t.Errorf("預設收合高度應約 170 至 245：%d", short)
+	}
+	open := CardHeight(m, true)
+	if open <= short || open > pet.CardH {
+		t.Errorf("展開後要更高且不超過上限：收合 %d 展開 %d", short, open)
+	}
+	noDetail := testCard(observer.TagHeadsUp, "medium", observer.AttrMainAgent)
+	noDetail.Signal.VerifyAction, noDetail.Signal.Evidence = "", nil
+	nm := NewCardModel(noDetail)
+	if CardHeight(nm, true) != CardHeight(nm, false) || CardHeight(nm, false) >= short {
+		t.Error("沒有查證與證據時沒有折疊列，展開與否高度相同，且比有折疊列的低")
 	}
 	c := testCard(observer.TagHeadsUp, "medium", observer.AttrMainAgent)
 	c.Signal.ExplainMD = strings.Repeat("很長的說明。", 200)
-	if got := CardHeight(NewCardModel(c)); got != pet.CardH {
+	if got := CardHeight(NewCardModel(c), false); got != pet.CardH {
 		t.Errorf("超長內容應封頂在 %d：%d", pet.CardH, got)
 	}
 	c.Signal.ExplainMD = strings.Repeat("很長的說明。", 20)
-	if mid := CardHeight(NewCardModel(c)); mid <= short {
+	if mid := CardHeight(NewCardModel(c), false); mid <= short {
 		t.Errorf("內容變長高度應增加：%d 對 %d", mid, short)
 	}
 }

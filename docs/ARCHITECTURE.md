@@ -19,13 +19,13 @@ SideEye 採用單一純 Go 核心（`CGO_ENABLED=0`，`go 1.27.3`）搭配超薄
 | `internal/observer/` | 雙階段審查輸出契約（`Stage1`、`Stage2`、`Evidence`）、四層精度防線與 Critic 審核 | 現行契約檢查 `signal` 證據筆數（>= 1）、`kind`（`transcript` 或 `git_diff`）、非空 `ref` 與 `quote`、`heads_up` 必備 `verify_action`、`hook_line` 上限 40 字 | Stage 1/2、prompt、Provider 邊界、Layer 2 逐字核對／過期／抑噪閘門與 Layer 3 Critic 已實作並有測試 |
 | `internal/eval/` | Layer 4 離線黃金集回測：內嵌 30 份合成脫敏案例，依序驅動 adapter、`audit.Store`、`pipeline` 的 Stage 1/2、Layer 2 閘門與 Layer 3 Critic | 只有模型輸出由確定性回放 Provider 提供，`--live` 才切真模型；預設資料集固定 5 類 × 6 份，CLI 與測試都斷言三項硬門檻 | 已實作並有測試；內建黃金集實測見 2.4 與 4.3 |
 | `internal/pet/` | 角色包契約（`character.json`）、6 張 `512×512` PNG 驗證、4 級 `Mood` 狀態機、`CharacterRenderer` 表現層介面與兩種 renderer（預設／保底 `SpriteRenderer`、極端無圖邊界 `OrbRenderer`）、無頭 `Controller`（氣泡生命週期、15 至 20 FPS 排程、輸入區域、焦點歸還）與 `FocusGuard` | 狀態機由外部傳入時間，`NextChange()` 回報 `side_eye` 與 `curious` 的下次自動降級時間（`calm` 與 `alert` 不排程自動降級；依設計規範，`calm` 待機仍保留呼吸與隨機眨眼，無動畫、視窗遮蔽或 `sleep` 才停止排程更新）；開箱預設與外部失敗保底皆以 `assets.DefaultPack()` 載入內嵌原創 6 張差分 PNG，僅在極端無圖邊界退回極簡深色 Radix 狀態圓標 `OrbRenderer`；renderer 只輸出純資料繪製指令，不依賴 mygo、視窗或時鐘，所以 `pet` 可被 Web 殼與 eval 引用而不帶原生視窗依賴 | 契約、狀態機、兩種 renderer、控制器與焦點守衛已實作並有無頭測試；內嵌與外部 PNG 皮膚皆採按需解碼（常駐至多 2 張），修復後的 `phys_footprint` 與待機 CPU 待實機複測 |
-| `internal/ledger/` | Detail Card 回饋列的四個出口（歸檔、我原本就知道、這是誤報、忽略）、專案級決策帳本，以及 `sideeye ledger` 用的 Shadow ADR 匯出與 Harness 反哺草稿（同 `cwd` 同 `topic_key` 至少 2 次獨立觸發才產出） | 單次操作有 context 逾時；GUI 回饋的筆記與回歸候選匯出用跨程序檔案鎖加 `O_EXCL`；`sideeye ledger` 的 ADR 與草稿匯出以唯讀開啟資料庫，不取檔案鎖，直接以 `O_EXCL` 獨佔建檔，撞名加後綴、指定完整路徑已存在則失敗，都不靜默覆寫既有檔案，也不改寫任何專案的 `AGENTS.md`；去識別化剝除家目錄與常見密鑰格式；資料庫失敗時移除自己剛建立的匯出檔 | 已實作並有 `t.TempDir()` 測試，含 Shadow ADR、反哺草稿與併發匯出 |
+| `internal/ledger/` | Detail Card 回饋列的四個出口（歸檔、原本就知道、誤報、忽略）、專案級決策帳本，以及 `sideeye ledger` 用的 Shadow ADR 匯出與 Harness 反哺草稿（同 `cwd` 同 `topic_key` 至少 2 次獨立觸發才產出） | 單次操作有 context 逾時；GUI 回饋的筆記與回歸候選匯出用跨程序檔案鎖加 `O_EXCL`；`sideeye ledger` 的 ADR 與草稿匯出以唯讀開啟資料庫，不取檔案鎖，直接以 `O_EXCL` 獨佔建檔，撞名加後綴、指定完整路徑已存在則失敗，都不靜默覆寫既有檔案，也不改寫任何專案的 `AGENTS.md`；去識別化剝除家目錄與常見密鑰格式；資料庫失敗時移除自己剛建立的匯出檔 | 已實作並有 `t.TempDir()` 測試，含 Shadow ADR、反哺草稿與併發匯出 |
 | `internal/gui/` | mygo 與 mygoui 綁定：透明桌寵視窗（角色加短氣泡）與 Detail Card 視窗；把視窗事件轉成 `pet.Controller` 呼叫，把 `Painter` 呼叫對應到繪製指令 | 只有 `cmd/sideeye` 可引用；UI 執行緒不做資料庫與檔案 I/O，回饋在背景 goroutine 執行後經 `RunOnMain` 回主執行緒 | 編譯與無頭邏輯測試通過（文案、色票、卡片模型）；有頭行為待實測 |
 | `assets/characters/` | 原創角色的差分、Web 分件與 `default/character.json` | 離線完成產圖與去背，執行檔不內建任何 AI 切圖模型；原生 `cmd/sideeye` 僅透過 `assets.DefaultCharacter` 輕量內嵌 `character.json` 與 6 張差分 PNG（不含 `keshin/`），開箱預設與外部 `--character` 失敗保底皆載入此原創角色包 | PNG 差分輪廓與分件重組已納入離線測試；內嵌預設包與退回邏輯已有無頭回歸測試，桌面實機目視與 `phys_footprint` 待驗 |
 | `internal/spike/uiprobe/` | 第三方依賴探針（`mygo`、`mygoui`、`modernc.org/sqlite`） | 確保交叉編譯涵蓋原生視窗與 SQLite 符號，不讓 `cmd/sideeye` 骨架造成「編譯通過但相依不可用」的假象 | 已完成三平台編譯驗證；與 `internal/spike/windowprobe` 一併保留到 M2 落地後清理 |
 | `internal/spike/windowprobe/` | 透明穿透與 `Panel` 焦點 Spike（GUI，只在有桌面的環境執行） | 與 `uiprobe` 分開，不動核心套件；以守衛程式驗證鍵盤歸還，並量測 `phys_footprint`、CPU 與 FPS | macOS 實測完成（見 4.2 與 `MYGO_SPIKE_NOTES.md` 7.5），Windows 11 待補測；M2 落地後清理 |
 | `internal/tui/` | 同源半塊字符包（`tui.json`）驗證與終端 24-bit ANSI 半塊渲染，供 `cmd/sideeye tui-preview` 使用 | 只依賴標準函式庫與 `internal/jsonx`，不含任何原生視窗或 Web 套件依賴；`cmd/sideeye` 透過 `assets.DefaultTUI` 輕量內嵌 `tui.json`（不含 `keshin/`） | 契約驗證、6 姿態 + `alert` 差異與 ANSI 24-bit 輸出已實作並具單元測試；終端實際目視待驗 |
-| `cmd/sideeye-web/`、`internal/web/` 與 `web/` | 公開 Web Demo 體驗殼（獨立 HTTP 伺服器、免金鑰劇本回放、零工具沙盒代理、每日限流與 `embed.FS` 單頁前端） | 單向引用核心審查管線，由 `scripts/harness-lint.sh` 機械確認 `cmd/sideeye` 零反向 import；對話僅於當前會話記憶體暫存並於閒置逾時清除（不寫入永久對話資料庫，僅保留匿名計數）；`SIDEEYE_WEB_TRUST_PROXY` 僅限部署於受信任反向代理之後啟用 | 無頭後端、單頁前端與 `httptest` 測試已實作；瀏覽器視覺檢視與公開部署待實測。API：`/api/replay`（劇本回放，Stage 2 只在 turn_stop 審查，讓步驟序號與證據引用穩定）、`/api/chat`（沙盒，`observe=false` 略過審查）、`/api/remediate`（補修回合，只在存在上一輪訊號時才執行，不新建會話）、`/api/feedback`（我原本就知道、這是誤報、略過，退避 6、10、16 步與 `ledger.BackoffSteps` 一致）、`/api/observer-log`（本次判定軌跡）、`/api/character` 與 `/assets/characters/default/`（角色包 manifest 與白名單資產）。前端 2D 動態讀 `keshin/model.json` 第 1 版（緊密遮擋的頭、臉底色、前後髮先在 512 畫布合成再整張變形，嚴重提醒不用開口笑嘴型），`TUI 字符`讀同源 `tui.json` 以等寬半塊字元（`▀`/`▄`/`█`）呈現原創角色，極端斷圖退回極簡深色 Radix 狀態圓點（無五官或人形輪廓）。瀏覽器實機目視截圖待驗 |
+| `cmd/sideeye-web/`、`internal/web/` 與 `web/` | 公開 Web Demo 體驗殼（獨立 HTTP 伺服器、免金鑰劇本回放、零工具沙盒代理、每日限流與 `embed.FS` 單頁前端） | 單向引用核心審查管線，由 `scripts/harness-lint.sh` 機械確認 `cmd/sideeye` 零反向 import；對話僅於當前會話記憶體暫存並於閒置逾時清除（不寫入永久對話資料庫，僅保留匿名計數）；`SIDEEYE_WEB_TRUST_PROXY` 僅限部署於受信任反向代理之後啟用 | 無頭後端、單頁前端與 `httptest` 測試已實作；瀏覽器視覺檢視與公開部署待實測。API：`/api/replay`（劇本回放，Stage 2 只在 turn_stop 審查，讓步驟序號與證據引用穩定）、`/api/chat`（沙盒，`observe=false` 略過審查）、`/api/remediate`（補修回合，只在存在上一輪訊號時才執行，不新建會話）、`/api/feedback`（原本就知道、誤報、略過，退避 6、10、16 步與 `ledger.BackoffSteps` 一致）、`/api/observer-log`（本次判定軌跡）、`/api/character` 與 `/assets/characters/default/`（角色包 manifest 與白名單資產）。前端 2D 動態讀 `keshin/model.json` 第 1 版（緊密遮擋的頭、臉底色、前後髮先在 512 畫布合成再整張變形，嚴重提醒不用開口笑嘴型），`TUI 字符`讀同源 `tui.json` 以等寬半塊字元（`▀`/`▄`/`█`）呈現原創角色，極端斷圖退回極簡深色 Radix 狀態圓點（無五官或人形輪廓）。瀏覽器實機目視截圖待驗 |
 
 ### 1.2 內部依賴方向、寫入邊界與安裝規則
 
@@ -56,7 +56,7 @@ flowchart TD
     L3 -->|"任一題未通過"| Drop2["吞掉氣泡或降級為 Lv.1 side_eye"]
     L3 -->|"三題全過"| Out["送出 Lv.2 curious 或 Lv.3 alert 氣泡"]
     Out -->|"使用者點擊氣泡"| Card["開啟 Detail Card 獨立視窗"]
-    Card -.->|"使用者按「這是誤報」去識別化匯出"| L4["Layer 4 sideeye eval 黃金集離線回測"]
+    Card -.->|"使用者按「誤報」去識別化匯出"| L4["Layer 4 sideeye eval 黃金集離線回測"]
     L4 -.->|"阻擋退化版本上線"| S2
 ```
 
@@ -76,7 +76,7 @@ flowchart TD
 
 1. **原文存在性核對**：逐筆檢查 `evidence[].quote` 是否逐字出現在對應的 Transcript 區段或 `git diff`；只要任一引文對不上，整筆訊號直接丟棄。
 2. **過期檢查（Stale Check）**：若引用的狀態已在後續步驟中被改變（無論由主 Agent 修補、覆寫或其他後續變更導致失效），立即淘汰該訊號，避免馬後砲。
-3. **重複與回饋抑噪**：相同 `topic_key` 重複提醒，或使用者曾標記 `knew_this`（我原本就知道）的主題，直接吞掉不出聲。
+3. **重複與回饋抑噪**：相同 `topic_key` 重複提醒，或使用者曾標記 `knew_this`（原本就知道）的主題，直接吞掉不出聲。
 
 ### 2.3 Layer 3：Adversarial Critic（對抗式複審）
 
@@ -90,7 +90,7 @@ flowchart TD
 
 ### 2.4 Layer 4：`sideeye eval` 離線黃金集回測
 
-任何 Prompt 調整、模型換版或閘門修改，都必須通過 `sideeye eval` 對黃金集進行離線回歸驗證；日常按下「這是誤報」的樣本去識別化後，再匯出成回歸樣本收緊防線。
+任何 Prompt 調整、模型換版或閘門修改，都必須通過 `sideeye eval` 對黃金集進行離線回歸驗證；日常按下「誤報」的樣本去識別化後，再匯出成回歸樣本收緊防線。
 
 內建黃金集在 `internal/eval/testdata/golden`，共 30 份合成與高度脫敏的切片，固定 5 類 × 6 份（Codex、OMP 與 Claude Code 格式各有涵蓋）：盲點提醒、正常靜默、陳舊後已修正（含 OMP `toolCall` 覆寫與 `toolResult` 轉綠、Claude `Edit` 的 `file_path` 後續覆寫）、幻覺誘發（短引用、稽核樣板、diff 標頭與 metadata、原文不存在的假引用、無佐證斷言）、Subagent 與高頻雜訊（含 Claude Code 主 transcript 穿插 `isSidechain` 列：子代理列必須被丟棄，否則引用它的訊號會通過逐字核對而讓案例失敗）。每份都指定宿主格式、事件與 transcript 切片、可選 git diff、模型候選輸出腳本與預期終端判決；沒有真實 session、家目錄、帳號、金鑰或私有專案識別字。
 

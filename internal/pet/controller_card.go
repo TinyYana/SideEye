@@ -29,16 +29,31 @@ func (c *Controller) Click(now time.Time) bool {
 			h = ClampCardH(got)
 		}
 	}
-	x, y := c.cfg.Pet.Position()
-	cx, cy := CardPosition(x, y, h, c.cfg.Work)
-	c.cfg.Card.SetSize(CardW, h)
-	c.cfg.Card.SetPosition(cx, cy)
+	c.placeCard(h)
 	if c.cfg.Hooks.Ack != nil {
 		c.cfg.Hooks.Ack(b.SessionID)
 	}
 	c.cfg.Card.Show()
 	c.wake()
 	return true
+}
+
+// placeCard 把卡片放到高 h 的位置與大小，開卡與展開收合共用。
+func (c *Controller) placeCard(h int) {
+	x, y := c.cfg.Pet.Position()
+	cx, cy := CardPosition(x, y, h, c.cfg.Work)
+	c.cfg.Card.SetBounds(cx, cy, CardW, h)
+}
+
+// ResizeCard 在卡片內容高度改變（展開或收合查證與證據）時重新定位：底緣不動，向上延展或收回。
+// 卡片沒開著就什麼都不做。
+func (c *Controller) ResizeCard(h int) {
+	c.mu.Lock()
+	open := c.cardOpen
+	c.mu.Unlock()
+	if open {
+		c.placeCard(ClampCardH(h))
+	}
 }
 
 // CardOpen 回報 Detail Card 是否在開啟狀態。
