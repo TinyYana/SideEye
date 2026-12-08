@@ -35,6 +35,7 @@
 | `internal/config/` | `~/.sideeye/config.toml` 與路徑解析 |
 | `internal/jsonl/` | JSONL 偏移量增量讀取、檔案身分與錨點換檔偵測 |
 | `internal/lockfile/` | runtime 與設定檔的跨程序所有權鎖 |
+| `internal/sqliteuri/` | 資料庫路徑轉 SQLite `file:` URI（`?`、`#`、`%` 編碼），`audit` 與 `ledger` 共用 |
 | `internal/adapter/` | Codex／OMP 上游輸入寬鬆解碼與正規化 |
 | `internal/audit/` | Layer 1 第三方稽核日誌渲染、append-only SQLite 步驟與 JSONL checkpoint |
 | `internal/setup/` | Codex hooks 與 OMP 擴充的非破壞式冪等掛載 |
@@ -53,7 +54,7 @@
 | `scripts/` | `harness-lint.sh`、`public-hygiene.allow`、`cross-build.sh` |
 | `.github/` | CI 與 PR 範本 |
 
-依賴方向：`cmd/sideeye-web` 引用 `internal/web`；`internal/web` 單向引用 `audit`、`observer`、`pipeline`、`provider`、`pet`、`protocol`、`jsonx`、`assets` 與 `web`（`cmd/sideeye` 嚴禁反向引用 `cmd/sideeye-web`、`internal/web` 或 `web`，由 `harness-lint.sh` 強制）；`cmd/sideeye` 引用 `gui`、`ledger`、`pipeline` 等；`gui` 引用 `ledger`、`observer`、`pet`，是唯一引用 mygo 與 mygoui 的內部套件（Web 殼、`pet`、`ledger`、`observer`、`pipeline`、`eval` 的依賴樹不得含它們，由 `harness-lint.sh` 強制）；`ledger` 引用 `observer`、`lockfile`；`pipeline` 引用 `audit`、`observer`、`provider`、`pet`、`protocol`、`adapter`、`jsonl`；`eval` 引用 `audit`、`observer`、`pipeline`、`pet`、`protocol`、`provider`；`observer` 引用 `pet`、`provider`；`audit` 引用 `adapter`、`jsonl`；`protocol`、`pet` 只另外引用 `jsonx`（`pet` 另引用 `assets` 取得輕量內嵌預設包）；`server`、`adapter` 引用 `protocol`；`provider`、`jsonx` 不引用其他內部套件。
+依賴方向：`cmd/sideeye-web` 引用 `internal/web`；`internal/web` 單向引用 `audit`、`observer`、`pipeline`、`provider`、`pet`、`protocol`、`jsonx`、`assets` 與 `web`（`cmd/sideeye` 嚴禁反向引用 `cmd/sideeye-web`、`internal/web` 或 `web`，由 `harness-lint.sh` 強制）；`cmd/sideeye` 引用 `gui`、`ledger`、`pipeline` 等；`gui` 引用 `ledger`、`observer`、`pet`，是唯一引用 mygo 與 mygoui 的內部套件（Web 殼、`pet`、`ledger`、`observer`、`pipeline`、`eval` 的依賴樹不得含它們，由 `harness-lint.sh` 強制）；`ledger` 引用 `observer`、`lockfile`、`sqliteuri`；`pipeline` 引用 `audit`、`observer`、`provider`、`pet`、`protocol`、`adapter`、`jsonl`；`eval` 引用 `audit`、`observer`、`pipeline`、`pet`、`protocol`、`provider`；`observer` 引用 `pet`、`provider`；`audit` 引用 `adapter`、`jsonl`、`sqliteuri`；`protocol`、`pet` 只另外引用 `jsonx`（`pet` 另引用 `assets` 取得輕量內嵌預設包）；`server`、`adapter` 引用 `protocol`；`provider`、`jsonx`、`sqliteuri` 不引用其他內部套件。
 
 ## 文件索引
 

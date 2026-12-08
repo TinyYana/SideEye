@@ -169,7 +169,7 @@ func writeLedgerList(w io.Writer, led *ledger.Ledger, format, cwd string, recs [
 	case "json":
 		out := make([]ledgerJSON, 0, len(recs))
 		for _, r := range recs {
-			j := ledgerJSON{ID: r.ID, Time: r.CreatedAt.UTC().Format(time.RFC3339), SessionID: r.SessionID, CWD: ledger.Redact(r.CWD, "", home),
+			j := ledgerJSON{ID: r.ID, Time: r.CreatedAt.UTC().Format(time.RFC3339), SessionID: clean(r.SessionID), CWD: ledger.Redact(r.CWD, "", home),
 				TopicKey: clean(r.TopicKey), Tag: r.Tag, Attribution: r.Attribution, Severity: r.Severity,
 				Title: clean(r.Title), Action: string(r.Action), VerifyAction: clean(r.VerifyAction), Evidence: []ledgerEvidence{}}
 			for _, ev := range r.Evidence {

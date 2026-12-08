@@ -33,7 +33,7 @@ func seedLedger(t *testing.T) (db, proj string) {
 	add := func(cwd, session, topic, quote string, act ledger.Action) {
 		sig := observer.Stage2{Status: observer.StatusSignal, Tag: observer.TagHeadsUp, Attribution: observer.AttrMainAgent,
 			Severity: "medium", Mood: "alert", TopicKey: topic, HookLine: "x", Title: "跳過測試 " + topic, ExplainMD: "e",
-			VerifyAction: "go test ./...", Evidence: []observer.Evidence{{Kind: observer.EvidenceTranscript, Ref: "STEP 1", Quote: quote}}}
+			VerifyAction: "go test ./...", Evidence: []observer.Evidence{{Kind: observer.EvidenceTranscript, Ref: "STEP 1", Quote: "evidence " + quote}}}
 		if _, err := led.Apply(context.Background(), ledger.Card{SessionID: session, CWD: cwd, Signal: sig}, act); err != nil {
 			t.Fatal(err)
 		}
@@ -226,7 +226,7 @@ func TestLedgerCommandReadOnlyLeavesDatabaseUntouched(t *testing.T) {
 	if fi, _ := os.Stat(empty); fi.Size() != 0 || len(dirNames(t, dir)) != 1 {
 		t.Fatalf("0 位元組快照被改動：size=%d files=%v", fi.Size(), dirNames(t, dir))
 	}
-	// 已有資料的帳本：列出不留下 -wal、-shm，也不改資料庫位元組。
+	// 已有資料的帳本：列出不改資料庫位元組，也不新增 sidecar 以外的檔案。
 	db, proj := seedLedger(t)
 	before, _ := os.ReadFile(db)
 	files := dirNames(t, filepath.Dir(db))
@@ -236,8 +236,10 @@ func TestLedgerCommandReadOnlyLeavesDatabaseUntouched(t *testing.T) {
 	if after, _ := os.ReadFile(db); !bytes.Equal(before, after) {
 		t.Fatal("資料庫內容被改動")
 	}
-	if got := dirNames(t, filepath.Dir(db)); strings.Join(got, ",") != strings.Join(files, ",") {
-		t.Fatalf("目錄被改動：%v → %v", files, got)
+	for _, name := range dirNames(t, filepath.Dir(db)) { // WAL 資料庫讀取時 SQLite 可能留下 -wal／-shm，其餘不得有新檔
+		if !strings.HasSuffix(name, "-wal") && !strings.HasSuffix(name, "-shm") && !strings.Contains(strings.Join(files, ","), name) {
+			t.Fatalf("唯讀列出新增了 %s", name)
+		}
 	}
 }
 
@@ -251,7 +253,7 @@ func TestLedgerCommandDBPathWithURICharacters(t *testing.T) {
 	proj := filepath.Join(dir, "proj")
 	sig := observer.Stage2{Status: observer.StatusSignal, Tag: observer.TagHeadsUp, Attribution: observer.AttrUser, Severity: "low", Mood: "alert",
 		TopicKey: "uri-name", HookLine: "x", Title: "t", ExplainMD: "e",
-		Evidence: []observer.Evidence{{Kind: observer.EvidenceTranscript, Ref: "r", Quote: "q"}}}
+		Evidence: []observer.Evidence{{Kind: observer.EvidenceTranscript, Ref: "r", Quote: "evidence q"}}}
 	if _, err := led.Apply(context.Background(), ledger.Card{SessionID: "s", CWD: proj, Signal: sig}, ledger.Dismiss); err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +280,7 @@ func TestLedgerCommandMarkdownRedactsHome(t *testing.T) {
 	sig := observer.Stage2{Status: observer.StatusSignal, Tag: observer.TagHeadsUp, Attribution: observer.AttrUser, Severity: "low", Mood: "alert",
 		TopicKey: "home-path", HookLine: "x", Title: "改了 " + home + "/notes", ExplainMD: "e", VerifyAction: "cat " + home + "/a.log",
 		Evidence: []observer.Evidence{{Kind: observer.EvidenceTranscript, Ref: "r", Quote: "see " + home + "/x and /Us" + "ers/zed/y"}}}
-	if _, err := led.Apply(context.Background(), ledger.Card{SessionID: "s", CWD: proj, Signal: sig}, ledger.Archive); err != nil {
+	if _, err := led.Apply(context.Background(), ledger.Card{SessionID: "sess-" + home + "/s", CWD: proj, Signal: sig}, ledger.Archive); err != nil {
 		t.Fatal(err)
 	}
 	led.Close()

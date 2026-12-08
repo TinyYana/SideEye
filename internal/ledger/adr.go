@@ -178,7 +178,8 @@ func (l *Ledger) ExportADR(ctx context.Context, cwd, dest string, limit int) (AD
 
 // Candidate 是達到門檻、值得寫進 AGENTS.md 的重複主題。
 type Candidate struct {
-	TopicKey     string // 已正規化
+	TopicKey     string // 已正規化（小寫），分組用
+	DisplayKey   string // 最近一次的原始 topic_key，顯示用；小寫化會讓路徑去識別化比對失敗
 	Title        string // 最近一次的標題
 	Triggers     int    // 去重後的獨立觸發次數
 	Sessions     int
@@ -215,7 +216,7 @@ func (l *Ledger) RuleCandidates(ctx context.Context, cwd string, threshold int) 
 			byTopic[key] = a
 		}
 		a.sessions[r.SessionID] = true
-		a.Title, a.Attribution, a.LastSeen = oneLine(r.Title), r.Attribution, r.CreatedAt
+		a.Title, a.DisplayKey, a.Attribution, a.LastSeen = oneLine(r.Title), oneLine(r.TopicKey), r.Attribution, r.CreatedAt
 		if v := strings.TrimSpace(r.VerifyAction); v != "" {
 			a.VerifyAction = v
 		}
@@ -237,15 +238,15 @@ func (l *Ledger) RuleCandidates(ctx context.Context, cwd string, threshold int) 
 	return out, nil
 }
 
-// verifiableEvidence 回傳卡片上 ref 與 quote 都非空的證據；卡片無法還原時為空。
+// verifiableEvidence 回傳通過 observer.ValidateEvidence 的證據（合法 kind、ref 與實質 quote）；卡片無法還原時為空。
 func verifiableEvidence(r Record) []observer.Evidence {
 	if !r.Decoded {
 		return nil
 	}
 	var out []observer.Evidence
 	for _, ev := range r.Evidence {
-		ev.Kind, ev.Ref, ev.Quote = strings.TrimSpace(ev.Kind), strings.TrimSpace(ev.Ref), strings.TrimSpace(ev.Quote)
-		if ev.Ref != "" && ev.Quote != "" {
+		if observer.ValidateEvidence(ev) == nil {
+			ev.Ref, ev.Quote = strings.TrimSpace(ev.Ref), strings.TrimSpace(ev.Quote)
 			out = append(out, ev)
 		}
 	}
@@ -275,7 +276,7 @@ func (l *Ledger) FormatDraft(cwd string, cands []Candidate, threshold int, now t
 	for i, c := range cands {
 		clean := func(v string) string { return oneLine(Redact(v, cwd, l.opts.Home)) }
 		fmt.Fprintf(&b, "## %d. %s\n\n觸發 %d 次，涉及 %d 個 session，%s，最近一次 %s\n\n",
-			i+1, redactSecrets(c.TopicKey), c.Triggers, c.Sessions, attributionText[c.Attribution], c.LastSeen.UTC().Format("2006-01-02"))
+			i+1, clean(c.DisplayKey), c.Triggers, c.Sessions, attributionText[c.Attribution], c.LastSeen.UTC().Format("2006-01-02"))
 		line := "- " + strings.TrimRight(clean(c.Title), "。.")
 		if c.VerifyAction != "" {
 			line += "。動手前先查證：`" + strings.ReplaceAll(clean(c.VerifyAction), "`", "'") + "`"

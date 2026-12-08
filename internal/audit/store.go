@@ -14,6 +14,7 @@ import (
 
 	"github.com/TinyYana/SideEye/internal/adapter"
 	"github.com/TinyYana/SideEye/internal/jsonl"
+	"github.com/TinyYana/SideEye/internal/sqliteuri"
 )
 
 // Step 是已鎖定的稽核日誌列。Rendered 一旦寫入就不再重算。
@@ -69,18 +70,22 @@ func Open(path string) (*Store, error) {
 	if path == "" {
 		return nil, errors.New("資料庫路徑不可為空")
 	}
-	if path != ":memory:" {
+	if path != sqliteuri.Memory {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return nil, fmt.Errorf("建立資料庫目錄：%w", err)
 		}
 	}
-	db, err := sql.Open("sqlite", path)
+	dsn, err := sqliteuri.DSN(path, "")
+	if err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
 	// 單一連線讓 ":memory:" 全程共用同一個資料庫，也避免同程序內的寫入競爭。
 	db.SetMaxOpenConns(1)
-	if path != ":memory:" {
+	if path != sqliteuri.Memory {
 		if _, err := db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("啟用 WAL：%w", err)

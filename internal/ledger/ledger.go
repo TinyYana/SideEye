@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/TinyYana/SideEye/internal/lockfile"
 	"github.com/TinyYana/SideEye/internal/observer"
+	"github.com/TinyYana/SideEye/internal/sqliteuri"
 )
 
 // Action 是回饋列的內部值，與 docs/SPEC.md 第 6 節一致。
@@ -135,24 +135,6 @@ var schema = []string{
 	)`,
 }
 
-// sqliteDSN 把檔案路徑轉成 SQLite URI，路徑中的 ?、#、% 一律百分比編碼，
-// 避免驅動把檔名當成查詢字串截斷而另建新檔。mode 為空時用預設的讀寫建立。
-func sqliteDSN(path, mode string) (string, error) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	abs = filepath.ToSlash(abs)
-	if !strings.HasPrefix(abs, "/") { // Windows 的 C:/x 要寫成 /C:/x
-		abs = "/" + abs
-	}
-	dsn := (&url.URL{Scheme: "file", Path: abs}).String()
-	if mode != "" {
-		dsn += "?mode=" + mode // mode 可帶額外的 URI 參數
-	}
-	return dsn, nil
-}
-
 // withDefaults 補齊 Options 的預設值；匯出目錄預設都在資料庫所在目錄下。
 func (o Options) withDefaults(dir string) Options {
 	if o.Timeout <= 0 {
@@ -190,7 +172,7 @@ func Open(path string, opts Options) (*Ledger, error) {
 		return nil, fmt.Errorf("建立資料庫目錄：%w", err)
 	}
 	opts = opts.withDefaults(dir)
-	dsn, err := sqliteDSN(path, "")
+	dsn, err := sqliteuri.DSN(path, "")
 	if err != nil {
 		return nil, err
 	}
@@ -218,13 +200,9 @@ func OpenReadOnly(path string, opts Options) (*Ledger, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
-	// 沒有 -wal 檔代表沒有人持有未檢查點的資料（常駐實例關閉時 SQLite 會清掉它），改用 immutable：
-	// 完全不碰鎖與 WAL，唯讀 WAL 資料庫不會留下 -shm／-wal。有 -wal 檔（常駐實例正在寫）時用 mode=ro 才讀得到最新資料。
-	mode := "ro&immutable=1"
-	if _, err := os.Stat(path + "-wal"); err == nil {
-		mode = "ro"
-	}
-	dsn, err := sqliteDSN(path, mode)
+	// 一律 mode=ro，不依 -wal 是否存在猜 immutable：immutable 會漏讀寫者之後才提交的資料。
+	// WAL 資料庫讀取時 SQLite 可能建立 -wal／-shm（資料庫本體位元組不變）；只有 WAL 而目錄不可寫時會明確失敗。
+	dsn, err := sqliteuri.DSN(path, "mode=ro")
 	if err != nil {
 		return nil, err
 	}

@@ -1,7 +1,9 @@
 package ledger
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,7 +17,7 @@ import (
 func cardIn(cwd, session, topic, quote string) Card {
 	c := card(topic)
 	c.CWD, c.SessionID = cwd, session
-	c.Signal.Evidence = []observer.Evidence{{Kind: observer.EvidenceTranscript, Ref: "STEP 8", Quote: quote}}
+	c.Signal.Evidence = []observer.Evidence{{Kind: observer.EvidenceTranscript, Ref: "STEP 8", Quote: "evidence " + quote}}
 	return c
 }
 
@@ -43,7 +45,7 @@ func TestExportADRContentAndScope(t *testing.T) {
 	}
 	got := read(t, res.Path)
 	for _, want := range []string{"kind: shadow_adr", "2026-12-08 10:30 UTC 跳過了 migration 測試", "- 處置：歸檔", "- 處置：忽略",
-		"- 歸屬：主 Agent 決定", "- 分類：留意", "go test ./db/...", "證據 STEP 8", "> skip db tests", "[redacted]"} {
+		"- 歸屬：主 Agent 決定", "- 分類：留意", "go test ./db/...", "證據 STEP 8", "> evidence skip db tests", "[redacted]"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("缺少 %q\n%s", want, got)
 		}
@@ -332,7 +334,7 @@ func TestDraftsEvidenceOrderDedupeAndBadCards(t *testing.T) {
 	ctx := context.Background()
 	two := func(session string, swap bool) Card {
 		c := cardIn("/work/proj", session, "dup", "")
-		ev := []observer.Evidence{{Kind: observer.EvidenceTranscript, Ref: "STEP 1", Quote: "a"}, {Kind: observer.EvidenceTranscript, Ref: "STEP 2", Quote: "b"}}
+		ev := []observer.Evidence{{Kind: observer.EvidenceTranscript, Ref: "STEP 1", Quote: "evidence a"}, {Kind: observer.EvidenceTranscript, Ref: "STEP 2", Quote: "evidence b"}}
 		if swap {
 			ev[0], ev[1] = ev[1], ev[0]
 		}
@@ -353,21 +355,27 @@ func TestDraftsEvidenceOrderDedupeAndBadCards(t *testing.T) {
 	noEv := cardIn("/work/proj", "s3", "dup", "x")
 	noEv.Signal.Evidence = nil
 	apply(t, e, noEv, Archive)
-	blank := cardIn("/work/proj", "s4", "dup", "   ")
-	apply(t, e, blank, Archive)
+	// 證據不符合 observer 契約（空白、過短、未知 kind）同樣不算觸發。
+	for i, bad := range []observer.Evidence{
+		{Kind: observer.EvidenceTranscript, Ref: "r", Quote: "   "},
+		{Kind: observer.EvidenceTranscript, Ref: "r", Quote: "abc"},
+		{Kind: "screenshot", Ref: "r", Quote: "a perfectly long quote"},
+		{Kind: observer.EvidenceTranscript, Ref: "", Quote: "a perfectly long quote"},
+	} {
+		c := cardIn("/work/proj", fmt.Sprintf("bad%d", i), "dup", "x")
+		c.Signal.Evidence = []observer.Evidence{bad}
+		apply(t, e, c, Archive)
+	}
 	if cs, _ := e.l.RuleCandidates(ctx, "/work/proj", 2); len(cs) != 0 {
-		t.Fatalf("壞卡片或無證據列誤過門檻：%+v", cs)
+		t.Fatalf("壞卡片或無效證據誤過門檻：%+v", cs)
 	}
 	apply(t, e, cardIn("/work/proj", "s5", "dup", "real"), Archive)
 	cs, _ := e.l.RuleCandidates(ctx, "/work/proj", 2)
-	if len(cs) != 1 || cs[0].Triggers != 2 || cs[0].Sessions != 3 {
-		// Sessions 只統計有效觸發的 session：s1、s5
-		if len(cs) != 1 || cs[0].Triggers != 2 || cs[0].Sessions != 2 {
-			t.Fatalf("兩個有效事件才達標：%+v", cs)
-		}
+	if len(cs) != 1 || cs[0].Triggers != 2 || cs[0].Sessions != 2 {
+		t.Fatalf("兩個有效事件（s1、s5）才達標：%+v", cs)
 	}
 	// 壞卡片仍出現在 ADR（只是沒有證據），不讓整份匯出失敗。
-	if recs, err := e.l.Records(ctx, "/work/proj", 0); err != nil || len(recs) != 6 {
+	if recs, err := e.l.Records(ctx, "/work/proj", 0); err != nil || len(recs) != 9 {
 		t.Fatalf("records %d %v", len(recs), err)
 	}
 }
@@ -386,7 +394,7 @@ func TestFormatADRRedactsHomePaths(t *testing.T) {
 			t.Fatalf("殘留 %q：\n%s", bad, got)
 		}
 	}
-	for _, want := range []string{"改了 ~/x", "cat ./a.log ~/b", "> see ~/secret/file and ~/else"} {
+	for _, want := range []string{"改了 ~/x", "cat ./a.log ~/b", "> evidence see ~/secret/file and ~/else"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("缺少 %q\n%s", want, got)
 		}
@@ -443,6 +451,7 @@ func TestOpenReadOnlyReadsSeededDBWithSpecialName(t *testing.T) {
 	}
 	w.Close()
 	before, _ := os.ReadDir(dir)
+	mainBefore, _ := os.ReadFile(path)
 	r, err := OpenReadOnly(path, Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -451,10 +460,19 @@ func TestOpenReadOnlyReadsSeededDBWithSpecialName(t *testing.T) {
 	if err != nil || len(recs) != 1 || recs[0].TopicKey != "a" {
 		t.Fatalf("特殊檔名：%+v %v", recs, err)
 	}
-	r.Close() // WAL 資料庫讀取期間會暫時有 -shm／-wal，最後一條連線關閉時由 SQLite 移除
+	r.Close() // WAL 資料庫讀取時 SQLite 可能留下 -wal／-shm；資料庫本體位元組必須不變，也不得出現其他新檔
 	after, _ := os.ReadDir(dir)
-	if len(before) != len(after) {
-		t.Fatalf("唯讀查詢改動了目錄：%v → %v", before, after)
+	for _, f := range after {
+		known := false
+		for _, b := range before {
+			known = known || b.Name() == f.Name()
+		}
+		if !known && !strings.HasSuffix(f.Name(), "-wal") && !strings.HasSuffix(f.Name(), "-shm") {
+			t.Fatalf("唯讀查詢新增了 %s", f.Name())
+		}
+	}
+	if now, _ := os.ReadFile(path); !bytes.Equal(now, mainBefore) {
+		t.Fatal("資料庫本體被改動")
 	}
 	// 驅動沒有把路徑在 ? 截斷而另建新檔。
 	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "we")); !os.IsNotExist(err) {
@@ -481,5 +499,69 @@ func TestOpenReadOnlySeesLiveWriterData(t *testing.T) {
 	recs, err := r.Records(context.Background(), "/work/proj", 0)
 	if err != nil || len(recs) != 1 || recs[0].TopicKey != "live" {
 		t.Fatalf("應讀到常駐實例剛寫的資料：%+v %v", recs, err)
+	}
+}
+
+func TestSymlinkedLiveWALDatabaseIsNotMissed(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real", "sideeye.db")
+	w, err := Open(real, Options{Now: func() time.Time { return clock }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	link := filepath.Join(dir, "link.db")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skip("無法建立符號連結：", err)
+	}
+	r, err := OpenReadOnly(link, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if recs, _ := r.Records(context.Background(), "/work/proj", 0); len(recs) != 0 {
+		t.Fatalf("開始時應為空：%+v", recs)
+	}
+	// 讀取連線開著時，寫者提交（資料在 -wal，尚未檢查點）；之後的查詢必須看得到。
+	if _, err := w.Apply(context.Background(), card("later"), Dismiss); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := r.Records(context.Background(), "/work/proj", 0)
+	if err != nil || len(recs) != 1 || recs[0].TopicKey != "later" {
+		t.Fatalf("經符號連結應讀到寫者之後提交的資料：%+v %v", recs, err)
+	}
+	// 寫者關閉後再開一次唯讀：同樣讀得到，資料庫本體沒被唯讀連線改動。
+	w.Close()
+	r2, err := OpenReadOnly(link, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r2.Close()
+	if recs, _ := r2.Records(context.Background(), "/work/proj", 0); len(recs) != 1 {
+		t.Fatalf("寫者關閉後：%+v", recs)
+	}
+}
+
+func TestSessionAndTopicRedactedInDraftAndADR(t *testing.T) {
+	e := open(t)
+	cwd := filepath.Join(e.home, "proj")
+	for _, s := range []string{"s1", "s2"} {
+		c := cardIn(cwd, s+"@"+e.home+"/sess", e.home+"/topic", "q"+s)
+		apply(t, e, c, Archive)
+	}
+	cs, err := e.l.RuleCandidates(context.Background(), cwd, 2)
+	if err != nil || len(cs) != 1 {
+		t.Fatalf("候選 %+v %v", cs, err)
+	}
+	draft := e.l.FormatDraft(cwd, cs, 2, clock)
+	recs, _ := e.l.Records(context.Background(), cwd, 0)
+	adr := e.l.FormatADR(cwd, recs, clock)
+	for name, got := range map[string]string{"draft": draft, "adr": adr} {
+		if strings.Contains(got, e.home) {
+			t.Errorf("%s 殘留家目錄：\n%s", name, got)
+		}
+	}
+	if !strings.Contains(draft, "## 1. ~/topic") {
+		t.Errorf("草稿主題標題應為 ~/topic：\n%s", draft)
 	}
 }

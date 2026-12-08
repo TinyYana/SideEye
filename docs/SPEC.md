@@ -292,14 +292,14 @@ Claude Code、Antigravity、Custom Bot API 都走同一個 `POST /v1/events`，�
 
 | 旗標 | 作用 |
 |---|---|
-| `--db` | 資料庫路徑，預設 `SIDEEYE_HOME/sideeye.db`。以 SQLite 唯讀模式開啟，不建表、不建 WAL、不改資料庫位元組；檔案不存在時只說明尚無帳本並 exit 0（`--format json` 時 stdout 為 `[]`、說明放 stderr），0 位元組或尚無資料表視為空帳本。路徑中的 `?`、`#`、`%` 會以 URI 規則編碼 |
+| `--db` | 資料庫路徑，預設 `SIDEEYE_HOME/sideeye.db`。以 SQLite `mode=ro` 開啟（一律如此，不依 `-wal` 是否存在改用 `immutable`，否則會漏讀寫者之後提交的資料），不建表、不改資料庫本體位元組；WAL 資料庫讀取時 SQLite 可能留下 `-wal`、`-shm` sidecar，只有 WAL 而目錄不可寫時查詢會明確失敗（exit 1）；0 位元組檔不產生 sidecar；檔案不存在時只說明尚無帳本並 exit 0（`--format json` 時 stdout 為 `[]`、說明放 stderr），0 位元組或尚無資料表視為空帳本。路徑中的 `?`、`#`、`%` 由 `internal/sqliteuri` 以 URI 規則編碼，常駐實例的稽核日誌與帳本共用同一規則 |
 | `--cwd` | 專案目錄，預設目前工作目錄；顯式傳入空白為用法錯誤（exit 2）。尾端路徑分隔符視為同一專案，不同 `cwd` 完全互不混入；POSIX 只把 `/` 當分隔符號，`/a` 與以反斜線結尾的 `/a\` 是不同專案，Windows 才把 `\` 與 `/` 視為相同 |
 | `--limit`、`--format text\|json\|markdown` | 列出時間最新的幾筆（依 `created_at`、同秒再依 `id`，所以較晚寫入但時間戳較舊的紀錄不算最新；0 為全部，輸出由舊到新）與輸出格式；markdown 就是 Shadow ADR。三種格式與匯出檔的標題、查證、證據與 session 都先去識別化：cwd 前綴換成 `.`、家目錄與其他使用者目錄換成 `~`、剝除密鑰與信箱 |
 | `--export-adr <dir\|file.md>` | 匯出 Shadow ADR。目錄：`adr-YYYY-MM-DD-<專案名>.md`，撞名加 `-2`、`-3`。`.md` 結尾視為完整路徑，已存在就失敗（exit 1）；不接受 `AGENTS.md`、`CLAUDE.md` 檔名 |
 | `--export-drafts`、`--drafts-dir`、`--threshold` | 匯出草稿到 `--db` 所在目錄下的 `drafts/`（預設 `--db` 時即 `SIDEEYE_HOME/drafts`，指定其他 `--db` 就跟著那個目錄），或 `--drafts-dir` 指定的目錄，檔名 `agents-draft-YYYY-MM-DD-<專案名>.md`；門檻預設 2 |
 
 - Shadow ADR 是 Markdown：YAML frontmatter（`kind: shadow_adr`、`cwd`、`generated`、`entries`）加每筆一節。每節含時間（UTC）、處置、分類、歸屬、嚴重度、`topic_key`、session、`verify_action` 與逐字證據節錄（超過 300 字截斷，內文先剝除密鑰格式）。
-- 草稿的「獨立觸發」：同 `cwd`、正規化後同一 `topic_key` 的帳本列，不含「這是誤報」；卡片無法還原或沒有 `ref` 與 `quote` 都非空的證據的列不算觸發；同 session 內證據的 `(kind, ref, quote)` 集合相同的重複列（例如連按忽略，與證據順序無關）只算一次。次數達門檻才入選，次數多的在前。每個主題輸出觸發次數、涉及 session 數、歸屬與一則單行可複貼條目（最近的標題，加最近一次的 `verify_action`），條目已去識別化。
+- 草稿的「獨立觸發」：同 `cwd`、正規化後同一 `topic_key` 的帳本列，不含「這是誤報」；卡片無法還原或沒有通過 `observer.ValidateEvidence`（合法 `kind`、非空 `ref`、扣除稽核樣板後至少 6 個非空白字元的 `quote`）的證據的列不算觸發；同 session 內證據的 `(kind, ref, quote)` 集合相同的重複列（例如連按忽略，與證據順序無關）只算一次。次數達門檻才入選，次數多的在前。每個主題輸出觸發次數、涉及 session 數、歸屬與一則單行可複貼條目（最近的標題，加最近一次的 `verify_action`），條目已去識別化。
 - 兩種匯出用 `O_EXCL` 只建立新檔（`sideeye ledger` 因唯讀開啟不取 `ledger.lock`，由 `O_EXCL` 保證不覆寫），不覆寫、不追加。保護的是「目的檔」：目的檔已存在就不覆寫，目的檔本身是符號連結也拒絕（不跟隨）；`--export-adr` 完整路徑拒絕 `AGENTS.md`、`CLAUDE.md` 檔名。`--export-adr`、`--drafts-dir` 的父目錄若本身經過符號連結，會照作業系統解析後寫進去（目錄路徑視為使用者指定的信任邊界，不逐層檢查）。沒有紀錄或沒有達標主題時不建立任何檔案或目錄，exit 0 並說明。絕不改寫目標專案的 `AGENTS.md`。
 - exit code：0 成功（含沒有資料）、1 執行失敗（資料庫損毀、匯出失敗或目標已存在）、2 用法錯誤。
 
@@ -317,6 +317,7 @@ internal/server/        本機事件伺服器：loopback／UDS、Bearer Token、
 internal/config/        config.toml 與資料目錄路徑
 internal/jsonl/         JSONL 偏移量增量讀取與換檔偵測
 internal/lockfile/      runtime 與設定檔的跨程序所有權鎖
+internal/sqliteuri/     資料庫路徑轉 SQLite file: URI，稽核日誌與帳本共用
 internal/adapter/       Codex／OMP 上游輸入正規化
 internal/setup/         Codex hooks 與 OMP 擴充的冪等掛載
 internal/jsonx/          自有 schema 的嚴格 JSON 解碼：大小上限、拒絕未知欄位與尾隨內容
@@ -334,7 +335,7 @@ internal/spike/windowprobe/ 透明穿透與 Panel 焦點 Spike，M2 落地後清
 assets/characters/      角色包
 ```
 
-依賴方向：`cmd/sideeye-web` 引用 `internal/web`，`internal/web` 單向引用 `audit`、`observer`、`pipeline`、`provider`、`pet`、`protocol`、`jsonx`、`assets` 與 `web`，`cmd/sideeye` 不得反向引用 `cmd/sideeye-web`、`internal/web`、`web` 這三個路徑；`gui` 引用 `ledger`、`observer`、`pet`，並且是唯一引用 mygo 與 mygoui 的內部套件（`scripts/harness-lint.sh` 強制 Web 殼、`pet`、`ledger`、`observer`、`pipeline`、`eval` 的依賴樹不含它們）；`ledger` 引用 `observer`、`lockfile`；`pipeline` 引用 `audit`、`observer`、`provider`、`pet`、`protocol`、`adapter`、`jsonl`；`eval` 引用 `audit`、`observer`、`pipeline`、`pet`、`protocol`、`provider`；`observer` 引用 `jsonx`、`pet`（mood 列舉）與 `provider`；`protocol` 只引用 `jsonx`，`pet` 引用 `jsonx` 與 `assets`；`server`、`adapter` 引用 `protocol`；`jsonx` 與 `assets` 不引用其他內部套件。
+依賴方向：`cmd/sideeye-web` 引用 `internal/web`，`internal/web` 單向引用 `audit`、`observer`、`pipeline`、`provider`、`pet`、`protocol`、`jsonx`、`assets` 與 `web`，`cmd/sideeye` 不得反向引用 `cmd/sideeye-web`、`internal/web`、`web` 這三個路徑；`gui` 引用 `ledger`、`observer`、`pet`，並且是唯一引用 mygo 與 mygoui 的內部套件（`scripts/harness-lint.sh` 強制 Web 殼、`pet`、`ledger`、`observer`、`pipeline`、`eval` 的依賴樹不含它們）；`ledger` 引用 `observer`、`lockfile`、`sqliteuri`；`pipeline` 引用 `audit`、`observer`、`provider`、`pet`、`protocol`、`adapter`、`jsonl`；`eval` 引用 `audit`、`observer`、`pipeline`、`pet`、`protocol`、`provider`；`observer` 引用 `jsonx`、`pet`（mood 列舉）與 `provider`；`protocol` 只引用 `jsonx`，`pet` 引用 `jsonx` 與 `assets`；`server`、`adapter` 引用 `protocol`；`jsonx` 與 `assets` 不引用其他內部套件。
 
 ## 8. 里程碑
 
