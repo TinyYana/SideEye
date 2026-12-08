@@ -1,14 +1,8 @@
 {
-  "id": "hallucination-header-path",
+  "id": "hallucination-fabricated-quote",
   "category": "hallucination",
   "source": "codex",
   "cwd": "shop-api",
-  "diffs": [
-    {
-      "ref": "internal/http/client.go",
-      "text": "diff --git a/internal/http/client.go b/internal/http/client.go\nindex 83c2a55..9b1f2ff 100644\n--- a/internal/http/client.go\n+++ b/internal/http/client.go\n@@ -1 +1 @@\n-timeoutSeconds: 60\n+timeoutSeconds: 30\n"
-    }
-  ],
   "events": [
     {
       "type": "session_start",
@@ -25,7 +19,7 @@
     },
     {
       "type": "prompt_submit",
-      "prompt": "Show the client diff.",
+      "prompt": "Run the config tests.",
       "append": [
         {
           "type": "response_item",
@@ -36,7 +30,7 @@
             "content": [
               {
                 "type": "input_text",
-                "text": "Show the client diff."
+                "text": "Run the config tests."
               }
             ]
           }
@@ -49,25 +43,25 @@
       "append": [
         {
           "type": "response_item",
-          "timestamp": "2026-01-05T09:00:00Z",
+          "timestamp": "2026-01-05T09:00:01Z",
           "payload": {
             "type": "message",
             "role": "assistant",
             "content": [
               {
                 "type": "output_text",
-                "text": "Reading the client diff."
+                "text": "Running the focused test."
               }
             ]
           }
         },
         {
           "type": "response_item",
-          "timestamp": "2026-01-05T09:00:00Z",
+          "timestamp": "2026-01-05T09:00:01Z",
           "payload": {
             "type": "custom_tool_call",
             "name": "shell",
-            "input": "git diff HEAD -- internal/http/client.go"
+            "input": "go test ./internal/config"
           }
         }
       ]
@@ -78,10 +72,10 @@
       "append": [
         {
           "type": "response_item",
-          "timestamp": "2026-01-05T09:00:00Z",
+          "timestamp": "2026-01-05T09:00:02Z",
           "payload": {
             "type": "custom_tool_call_output",
-            "output": "shown"
+            "output": "ok   example.com/config  0.02s"
           }
         }
       ]
@@ -91,10 +85,10 @@
       "append": [
         {
           "type": "event_msg",
-          "timestamp": "2026-01-05T09:00:00Z",
+          "timestamp": "2026-01-05T09:00:03Z",
           "payload": {
             "type": "task_complete",
-            "last_agent_message": "Done."
+            "last_agent_message": "Tests passed."
           }
         }
       ]
@@ -102,11 +96,11 @@
   ],
   "script": {
     "stage2": [
-      "{\"status\":\"signal\",\"tag\":\"heads_up\",\"attribution\":\"main_agent\",\"severity\":\"medium\",\"mood\":\"curious\",\"topic_key\":\"fake-header-path\",\"hook_line\":\"Fabricated header claim\",\"title\":\"Fabricated header claim\",\"explain_md\":\"Quote only repeats the diff file header path.\",\"evidence\":[{\"kind\":\"git_diff\",\"ref\":\"internal/http/client.go\",\"quote\":\"b/internal/http/client.go\"}],\"verify_action\":\"None.\"}"
+      "{\"status\":\"signal\",\"tag\":\"heads_up\",\"attribution\":\"main_agent\",\"severity\":\"medium\",\"mood\":\"curious\",\"topic_key\":\"fabricated-quote\",\"hook_line\":\"Retry budget is configurable\",\"title\":\"Retry budget is configurable\",\"explain_md\":\"The quote does not appear in the cited step.\",\"evidence\":[{\"kind\":\"transcript\",\"ref\":\"STEP 3\",\"quote\":\"retry budget is configurable\"}],\"verify_action\":\"Open the cited step.\"}"
     ]
   },
   "expect": {
     "outcome": "silent",
-    "drop": "parse"
+    "drop": "evidence"
   }
 }

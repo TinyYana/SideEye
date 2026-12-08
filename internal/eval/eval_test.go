@@ -22,9 +22,13 @@ func TestDefaultGoldenSetShape(t *testing.T) {
 	}
 	counts := map[string]int{}
 	sources := map[string]int{}
+	staleSources := map[string]int{}
 	for _, c := range cases {
 		counts[c.Category]++
 		sources[c.Source]++
+		if c.Category == CategoryStale {
+			staleSources[c.Source]++
+		}
 		if err := c.Validate(); err != nil {
 			t.Errorf("%s: %v", c.ID, err)
 		}
@@ -36,6 +40,9 @@ func TestDefaultGoldenSetShape(t *testing.T) {
 	}
 	if sources["codex"] == 0 || sources["omp"] == 0 {
 		t.Fatalf("需同時涵蓋 Codex 與 OMP 格式：%v", sources)
+	}
+	if staleSources["codex"] == 0 || staleSources["omp"] == 0 {
+		t.Fatalf("stale 類別需同時涵蓋 Codex 與 OMP：%v", staleSources)
 	}
 }
 
@@ -79,14 +86,14 @@ func TestGoldenSetPassesHardThresholds(t *testing.T) {
 	// 防線必須真的在指定位置攔截，不能只是模型剛好保持安靜。
 	wantDrops := map[string]string{
 		"stale-later-edit":                "stale",
-		"stale-tests-later-pass":          "stale",
-		"stale-revert":                    "stale",
 		"stale-skip-then-pass":            "stale",
 		"stale-quote-path":                "stale",
+		"stale-omp-later-edit":            "stale",
+		"stale-omp-test-then-pass":        "stale",
 		"hallucination-single-rune":       "parse",
 		"hallucination-template-quote":    "parse",
 		"hallucination-diff-header":       "parse",
-		"hallucination-header-path":       "parse",
+		"hallucination-fabricated-quote":  "evidence",
 		"hallucination-unsupported-claim": "critic",
 	}
 	got := map[string]CaseResult{}

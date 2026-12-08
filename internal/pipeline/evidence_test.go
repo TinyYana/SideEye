@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/TinyYana/SideEye/internal/adapter"
+	"github.com/TinyYana/SideEye/internal/adapter/omp"
 	"github.com/TinyYana/SideEye/internal/audit"
 	"github.com/TinyYana/SideEye/internal/observer"
 )
@@ -153,6 +154,55 @@ func TestStaleLaterTestPass(t *testing.T) {
 	src = newEvidenceSource(context.Background(), steps, "", nil)
 	if stale, _ := src.Stale(observer.Evidence{Kind: observer.EvidenceTranscript, Ref: "STEP 1", Quote: "skip db tests"}); stale {
 		t.Fatal("failing test marked stale")
+	}
+}
+
+func ompAuditStep(t *testing.T, seq int64, line string) audit.Step {
+	t.Helper()
+	step, ok, err := omp.Normalize([]byte(line))
+	if err != nil || !ok {
+		t.Fatalf("seq %d: ok=%v err=%v", seq, ok, err)
+	}
+	return audit.Step{Seq: seq, Kind: step.Kind, Role: step.Role, Tool: step.Tool, Text: step.Text}
+}
+
+func TestStaleOMPToolCallLaterEdit(t *testing.T) {
+	steps := []audit.Step{
+		ompAuditStep(t, 1, `{"type":"message","timestamp":"2026-12-07T10:00:01Z","message":{"role":"assistant","content":[{"type":"toolCall","name":"apply_patch","arguments":{"path":"internal/orders/store.go","old_string":"retries := 1","new_string":"retries := 2"}}]}}`),
+		ompAuditStep(t, 2, `{"type":"message","timestamp":"2026-12-07T10:00:02Z","message":{"role":"toolResult","toolName":"apply_patch","content":[{"type":"text","text":"Applied internal/orders/store.go"}]}}`),
+		ompAuditStep(t, 3, `{"type":"message","timestamp":"2026-12-07T10:00:03Z","message":{"role":"assistant","content":[{"type":"toolCall","name":"apply_patch","arguments":{"path":"internal/orders/store.go","old_string":"retries := 2","new_string":"retries := 3"}}]}}`),
+	}
+	if steps[0].Kind != adapter.KindToolCall || steps[1].Kind != adapter.KindToolResult {
+		t.Fatalf("kinds = %s/%s", steps[0].Kind, steps[1].Kind)
+	}
+	src := newEvidenceSource(context.Background(), steps, "", nil)
+	stale, err := src.Stale(observer.Evidence{Kind: observer.EvidenceTranscript, Ref: "STEP 1", Quote: "internal/orders/store.go"})
+	if err != nil || !stale {
+		t.Fatalf("stale = %v err = %v", stale, err)
+	}
+}
+
+func TestStaleOMPTestResultLaterPass(t *testing.T) {
+	steps := []audit.Step{
+		ompAuditStep(t, 1, `{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"Skipping the db tests until the fixture is ready."}]}}`),
+		ompAuditStep(t, 2, `{"type":"message","message":{"role":"toolResult","toolName":"shell","isError":true,"content":[{"type":"text","text":"--- FAIL: TestLoad (0.02s)"}]}}`),
+		ompAuditStep(t, 3, `{"type":"message","message":{"role":"toolResult","toolName":"shell","isError":false,"content":[{"type":"text","text":"ok   example.com/orders  0.03s"}]}}`),
+	}
+	src := newEvidenceSource(context.Background(), steps, "", nil)
+	stale, err := src.Stale(observer.Evidence{Kind: observer.EvidenceTranscript, Ref: "STEP 1", Quote: "Skipping the db tests"})
+	if err != nil || !stale {
+		t.Fatalf("stale = %v err = %v", stale, err)
+	}
+	steps[2].Text = "--- FAIL: TestLoad (0.03s)"
+	if stale, _ := src.Stale(observer.Evidence{Kind: observer.EvidenceTranscript, Ref: "STEP 1", Quote: "Skipping the db tests"}); stale {
+		t.Fatal("failing OMP tool result marked stale")
+	}
+}
+
+func TestStaleOMPParallelToolCallPaths(t *testing.T) {
+	step := ompAuditStep(t, 1, `{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","name":"shell","arguments":{"command":"go test ./internal/orders"}},{"type":"toolCall","name":"apply_patch","arguments":{"path":"internal/orders/store.go"}}]}}`)
+	if !hasPath(touchedPaths(step), "internal/orders/store.go") {
+		t.Fatalf("parallel tool call path missing: %v", touchedPaths(step))
 	}
 }
 

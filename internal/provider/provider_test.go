@@ -235,6 +235,24 @@ func TestSafeEndpointRedactsPathSecrets(t *testing.T) {
 			[]string{"api.example.com", "/v1/redacted/chat"},
 			[]string{"83c2a55f9b1f2ff83c2a55f9b1f2ff9"},
 		},
+		{
+			"bearer path",
+			"https://api.example.com/v1/bearer/hunter2-value/usage",
+			[]string{"api.example.com", "/v1/bearer/redacted/usage"},
+			[]string{"hunter2-value"},
+		},
+		{
+			"access token path",
+			"https://api.example.com/v1/access_token/hunter2-value/usage",
+			[]string{"api.example.com", "/v1/access_token/redacted/usage"},
+			[]string{"hunter2-value"},
+		},
+		{
+			"telegram bot path",
+			"https://api.telegram.org/bot123456:AAHfoo_bar-baz12345/sendMessage",
+			[]string{"api.telegram.org", "/redacted/sendMessage"},
+			[]string{"123456:AAHfoo_bar-baz12345"},
+		},
 	}
 	for _, c := range cases {
 		got := safeEndpoint(c.raw)
@@ -269,6 +287,40 @@ func TestRedactEndpointTextRedactsPathSecrets(t *testing.T) {
 	}
 	if !strings.Contains(got, "boom") {
 		t.Fatalf("redactEndpointText dropped the cause: %q", got)
+	}
+}
+
+func TestRedactEndpointTextKeepsQueryPunctuation(t *testing.T) {
+	const secret = "secret-token-value"
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			"quoted URL with colon",
+			`Get "https://api.example.com/v1/chat/completions?token=` + secret + `": dial tcp`,
+			`"https://api.example.com/v1/chat/completions?redacted": dial tcp`,
+		},
+		{
+			"single quoted URL",
+			`GET 'https://api.example.com/v1/chat/completions?access_token=` + secret + `': timeout`,
+			`'https://api.example.com/v1/chat/completions?redacted': timeout`,
+		},
+		{
+			"bare URL trailing colon",
+			`dial https://api.example.com/v1/chat/completions?token=` + secret + `: boom`,
+			`https://api.example.com/v1/chat/completions?redacted: boom`,
+		},
+	}
+	for _, c := range cases {
+		got := redactEndpointText(c.raw)
+		if strings.Contains(got, secret) {
+			t.Errorf("%s: leaked query secret: %q", c.name, got)
+		}
+		if !strings.Contains(got, c.want) {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
 	}
 }
 

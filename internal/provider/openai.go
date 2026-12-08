@@ -146,11 +146,14 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 
 var (
 	urlUserInfo = regexp.MustCompile(`(?i)(https?://)[^/@\s]+@`)
-	urlQuery    = regexp.MustCompile(`(?i)(https?://[^\s?#]+)\?[^\s#]+`)
-	urlInText   = regexp.MustCompile(`(?i)https?://[^\s"'<>()\[\],;]+`)
+	// 查詢字串整段換成 redacted；結尾的引號與冒號由 redactQuery 保留，避免錯誤訊息黏成不可讀的字串。
+	urlQuery  = regexp.MustCompile(`(?i)(https?://[^\s?#]+)\?[^\s#]+`)
+	urlInText = regexp.MustCompile(`(?i)https?://[^\s"'<>()\[\],;]+`)
 	// 常見 API 路徑型金鑰：/<key|keys|token|...>/<secret>，或像憑證的單一路徑段。
 	credentialSegment = regexp.MustCompile(`(?i)^(?:sk|pk|rk|ghp|gho|ghs|github_pat|xox[a-z]|key|tok|secret)[-_].{4,}$`)
-	opaqueSegment     = regexp.MustCompile(`^[A-Za-z0-9_-]{24,}$`)
+	// Telegram 的 bot token 是單一路徑段 bot<digits>:<token>。
+	telegramBotSegment = regexp.MustCompile(`(?i)^bot[0-9]{4,}:[A-Za-z0-9_-]{8,}$`)
+	opaqueSegment      = regexp.MustCompile(`^[A-Za-z0-9_-]{24,}$`)
 )
 
 const redactedSegment = "redacted"
@@ -159,7 +162,8 @@ var secretPathNames = map[string]bool{
 	"key": true, "keys": true, "token": true, "tokens": true,
 	"secret": true, "secrets": true, "apikey": true, "api-key": true,
 	"api_key": true, "credential": true, "credentials": true,
-	"authorization": true, "auth": true,
+	"authorization": true, "auth": true, "bearer": true,
+	"access_token": true, "access-token": true,
 }
 
 // redactPathSegments 遮蔽路徑中的金鑰片段，其餘 host 與一般路徑保持可讀。
@@ -187,7 +191,7 @@ func looksSecretSegment(seg string) bool {
 	if seg == "" || seg == redactedSegment {
 		return false
 	}
-	if credentialSegment.MatchString(seg) {
+	if credentialSegment.MatchString(seg) || telegramBotSegment.MatchString(seg) {
 		return true
 	}
 	if !opaqueSegment.MatchString(seg) {
@@ -224,8 +228,32 @@ func safeEndpoint(raw string) string {
 // redactEndpointText 清掉任意錯誤字串中的 URL userinfo、query 與路徑型金鑰。
 func redactEndpointText(s string) string {
 	s = urlUserInfo.ReplaceAllString(s, "$1")
-	s = urlQuery.ReplaceAllString(s, "$1?redacted")
+	s = urlQuery.ReplaceAllStringFunc(s, redactQuery)
 	return urlInText.ReplaceAllStringFunc(s, redactURLPath)
+}
+
+// redactQuery 只換掉查詢字串，保留結尾標點，讓 `Get "https://…?redacted": dial tcp`
+// 這類錯誤訊息仍然可讀。
+func redactQuery(match string) string {
+	base, suffix := splitTrailingPunctuation(match)
+	q := strings.IndexByte(base, '?')
+	if q < 0 {
+		return match
+	}
+	return base[:q] + "?redacted" + suffix
+}
+
+func splitTrailingPunctuation(s string) (string, string) {
+	end := len(s)
+	for end > 0 {
+		switch s[end-1] {
+		case '"', '\'', ':':
+			end--
+		default:
+			return s[:end], s[end:]
+		}
+	}
+	return s[:end], s[end:]
 }
 
 func redactURLPath(raw string) string {

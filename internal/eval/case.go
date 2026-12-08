@@ -119,7 +119,7 @@ var goldenFiles embed.FS
 
 // DefaultCases 載入內嵌黃金集，並要求 5 類 × 5 份。
 func DefaultCases() ([]Case, error) {
-	cases, err := loadFS(goldenFiles, "testdata/golden")
+	cases, err := loadFS(goldenFiles, "testdata/golden", "testdata/golden")
 	if err != nil {
 		return nil, err
 	}
@@ -139,18 +139,26 @@ func DefaultCases() ([]Case, error) {
 }
 
 // LoadDir 載入目錄下的 *.json 案例；不要求 5 類 × 5 份，供自訂資料集使用。
+// 先確認路徑本身，錯誤訊息才帶得出使用者實際傳入的路徑，而不是 os.DirFS 的 "."。
 func LoadDir(dir string) ([]Case, error) {
-	cases, err := loadFS(os.DirFS(dir), ".")
+	info, err := os.Stat(dir)
+	if err != nil {
+		return nil, fmt.Errorf("讀取資料集 %s：%w", dir, err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("資料集 %s 不是目錄", dir)
+	}
+	cases, err := loadFS(os.DirFS(dir), ".", dir)
 	if err != nil {
 		return nil, err
 	}
 	return cases, nil
 }
 
-func loadFS(fsys fs.FS, dir string) ([]Case, error) {
+func loadFS(fsys fs.FS, dir, label string) ([]Case, error) {
 	entries, err := fs.ReadDir(fsys, dir)
 	if err != nil {
-		return nil, fmt.Errorf("讀取資料集 %s：%w", dir, err)
+		return nil, fmt.Errorf("讀取資料集 %s：%w", label, err)
 	}
 	names := make([]string, 0, len(entries))
 	for _, entry := range entries {
