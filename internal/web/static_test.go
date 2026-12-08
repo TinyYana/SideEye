@@ -741,10 +741,21 @@ func TestStylesFollowDesignRules(t *testing.T) {
 	if strings.Contains(css, "tui-stage") || regexp.MustCompile(`\.tui-[^{]*\{[^}]*transform:\s*scale`).MatchString(css) {
 		t.Errorf("TUI canvas must use pure integer pixel sizes without fractional transform: scale()")
 	}
-	for _, want := range []string{"image-rendering: pixelated", "image-rendering: crisp-edges", "drop-shadow("} {
+	for _, want := range []string{"image-rendering: crisp-edges; image-rendering: pixelated;", "--pet-contour-filter:", "filter: var(--pet-contour-filter)", "@media (min-width: 641px) and (max-width: 1288px)"} {
 		if !strings.Contains(css, want) {
 			t.Errorf("styles.css missing %q", want)
 		}
+	}
+	darkBlock := regexp.MustCompile(`(?s)@media \(prefers-color-scheme: dark\)\s*\{(.*?)\n\}`).FindStringSubmatch(css)
+	if darkBlock == nil || !strings.Contains(darkBlock[1], "--pet-contour-filter:") {
+		t.Errorf("dark color-scheme block must override --pet-contour-filter")
+	}
+	if regexp.MustCompile(`#pet-canvas,\s*\.tui-canvas\s*\{\s*filter:\s*drop-shadow`).MatchString(css) {
+		t.Errorf("#pet-canvas, .tui-canvas must use var(--pet-contour-filter) instead of literal filter that overrides dark mode")
+	}
+	midDesktopRule := regexp.MustCompile(`(?s)@media \(min-width: 641px\) and \(max-width: 1288px\)\s*\{(.*?)\n\}`).FindStringSubmatch(css)
+	if midDesktopRule == nil || !strings.Contains(midDesktopRule[1], ".composer { padding-right: 268px; }") {
+		t.Errorf("mid-width desktop media query must reserve 268px right padding on .composer for grounded 224px pet")
 	}
 	tuiPetRule := regexp.MustCompile(`\.tui-pet\s*\{([^}]*)\}`).FindStringSubmatch(css)
 	if tuiPetRule == nil || !strings.Contains(tuiPetRule[1], "overflow: visible") {

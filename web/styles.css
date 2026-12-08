@@ -23,6 +23,7 @@
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK TC", monospace;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --composer-h: 120px;
+  --pet-contour-filter: drop-shadow(0 0 1px rgba(42, 24, 52, 0.25)) drop-shadow(0 2px 10px rgba(28, 32, 36, 0.14));
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -42,8 +43,8 @@
     --del-bg: #3b1219;
     --del-text: #ff977d;
     --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+    --pet-contour-filter: drop-shadow(0 0 2px rgba(214, 186, 232, 0.42)) drop-shadow(0 0 10px rgba(161, 119, 167, 0.24));
   }
-  #pet-canvas, .tui-canvas { filter: drop-shadow(0 0 2px rgba(214, 186, 232, 0.42)) drop-shadow(0 0 10px rgba(161, 119, 167, 0.24)); }
 }
 @media (min-resolution: 2dppx) {
   :root { --hair: 0.5px; }
@@ -174,8 +175,8 @@ button[disabled] { opacity: 0.5; cursor: default; }
 .pet-body canvas { display: block; transform-origin: bottom center; }
 .pet-body canvas[hidden], .tui-pet[hidden] { display: none; }
 .tui-pet { padding: 16px 4px 0; overflow: visible; position: relative; text-align: left; }
-.tui-canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; transform-origin: bottom center; }
-#pet-canvas, .tui-canvas { filter: drop-shadow(0 0 1px rgba(42, 24, 52, 0.25)) drop-shadow(0 2px 10px rgba(28, 32, 36, 0.14)); }
+.tui-canvas { display: block; image-rendering: crisp-edges; image-rendering: pixelated; transform-origin: bottom center; }
+#pet-canvas, .tui-canvas { filter: var(--pet-contour-filter); }
 .pet[data-sleeping="true"] { opacity: 0.6; pointer-events: none; transition: opacity 250ms var(--ease); }
 .pet[data-sleeping="true"]:not([data-skin="tui"]) { transform: scale(0.75); transform-origin: right bottom; transition: opacity 250ms var(--ease), transform 250ms var(--ease); }
 .bubble { max-width: 280px; background: var(--bg-2); border: var(--hair) solid var(--line-strong); border-radius: 14px 14px 4px 14px; box-shadow: var(--shadow); animation: pop-in 200ms var(--ease); }
@@ -247,6 +248,13 @@ button[disabled] { opacity: 0.5; cursor: default; }
 .slot figcaption { margin-top: 6px; color: var(--text-2); font-size: 12px; }
 .scrim { position: fixed; inset: 0; z-index: 45; background: rgba(0, 0, 0, 0.25); }
 .scrim[hidden] { display: none; }
+
+/* 中寬度桌面預留右側桌寵淨空，避免貼底 224px 立繪遮擋輸入列與送出按鈕，1440px 寬螢幕維持置中 */
+@media (min-width: 641px) and (max-width: 1288px) {
+  .stage { max-width: none; padding-right: 268px; }
+  .stage > * { max-width: 760px; margin-left: auto; margin-right: auto; }
+  .composer { padding-right: 268px; }
+}
 
 /* 窄螢幕：重新排列，不等比縮小 */
 @media (max-width: 640px) {
