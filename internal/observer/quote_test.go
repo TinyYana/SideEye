@@ -16,6 +16,10 @@ func TestQuoteForMatchKeepsRealCodeUnderGitDiff(t *testing.T) {
 		"-retries: 1",              // 刪除行
 		"return buildIndex(cache)", // 一般程式碼
 		"b/util.go\n+index := 0",   // 混合：路徑行剝離後仍有實質內容
+		"newFileMode := 0o644",     // 一般程式碼，不是 new file mode metadata
+		"similarity := 0.98",       // 一般程式碼，不是 similarity index metadata
+		"rename := func(from, to string) string { return from + to }", // 一般程式碼
+		"@@ -1 +1 @@\n+new file mode 100644",                          // 混合：hunk 與 metadata 剝離後仍有 payload
 	}
 	for _, quote := range accepted {
 		if _, ok := quoteForMatch(Evidence{Kind: EvidenceGitDiff, Quote: quote}); !ok {
@@ -34,7 +38,18 @@ func TestQuoteForMatchRejectsDiffHeaderPathsOnly(t *testing.T) {
 		"@@ -1 +1 @@",
 		"index 83c2a55..9b1f2ff 100644",
 		"index 0000000..1111111",
+		"index abc1..def2 100644",
+		"index ABCDEF..123456",
+		"new file mode 100644",
+		"deleted file mode 100755",
+		"rename from old/path.go",
+		"rename to new/path.go",
+		"copy from old/path.go",
+		"similarity index 100%",
+		"dissimilarity index 12%",
+		"Binary files a/logo.png and b/logo.png differ",
 		"b/x\na/y\n+++ b/x",
+		"index abc1..def2 100644\nnew file mode 100644\nrename to x.go",
 	}
 	for _, quote := range rejected {
 		if _, ok := quoteForMatch(Evidence{Kind: EvidenceGitDiff, Quote: quote}); ok {
@@ -60,7 +75,7 @@ func TestGateMatchesIndexAssignmentInDiff(t *testing.T) {
 	if err := gate.Check("s1", good, src); err != nil {
 		t.Fatalf("real code line rejected: %v", err)
 	}
-	for _, quote := range []string{"b/store/index.go", "index 83c2a55..9b1f2ff 100644", "diff --git a/store/index.go b/store/index.go"} {
+	for _, quote := range []string{"b/store/index.go", "index 83c2a55..9b1f2ff 100644", "index abc1..def2 100644", "new file mode 100644", "rename to store/index.go", "diff --git a/store/index.go b/store/index.go"} {
 		sig := testSignal("t2", "store/index.go", quote)
 		sig.Evidence[0] = Evidence{Kind: EvidenceGitDiff, Ref: "store/index.go", Quote: quote}
 		if err := gate.Check("s", sig, src); !errors.Is(err, ErrEvidence) {

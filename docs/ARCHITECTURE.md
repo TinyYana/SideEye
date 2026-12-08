@@ -58,7 +58,7 @@ flowchart TD
 
 ### 2.1 Layer 1：第三方 Append-Only 稽核日誌重寫與雙階段審查
 
-- **前置過濾與第三方視角改寫**：所有事件與 Transcript 先經 Codex `session_meta.payload.source` 判定、`BackgroundFilter` 背景 worker 過濾與 OMP `type="custom"` 狀態雜訊清理，再累計 `[STEP k]` 步數並改寫為第三方稽核日誌（例如 `[STEP k] Developer requested ...`、`[STEP k] MainAgent ran ...`），讓審查模型以旁觀者立場檢視行為，避免混淆自己與主 Agent 的發言。
+- **前置過濾與第三方視角改寫**：所有事件與 Transcript 先經 Codex `session_meta.payload.source` 判定、`BackgroundFilter` 背景 worker 過濾、OMP `type="custom"` 狀態雜訊清理與 `toolCall`／`toolResult` 正規化，再累計 `[STEP k]` 步數並改寫為第三方稽核日誌（例如 `[STEP k] Developer requested ...`、`[STEP k] MainAgent ran ...`），讓審查模型以旁觀者立場檢視行為，避免混淆自己與主 Agent 的發言。
 - **增量串流與安全換檔偵測**：針對可達數十 MB 的 JSONL 紀錄，以 `(session_id, file)` 在 SQLite 記錄最後一個完整列的 byte offset、檔案身分（Unix `dev`/`inode` 或 Windows volume 序號與 file index）、檔頭錨點（開頭 `min(offset, 4096)` bytes 雜湊）與尾端錨點（結束於 offset 的最後 `min(offset, 4096)` bytes 雜湊），兩者連同當時位元組長度 `n` 一起保存。每次讀取前，依舊 checkpoint 存下的固定長度 `n`（不取新檔長度）重新雜湊新檔對應範圍比對，避免短檔純 append 誤判；只處理完整換行列，並於單一資料庫交易內同步提交步驟與 offset。若檔案身分、任一錨點不符或檔案遭截斷（包含 OMP 等宿主原子 rename 換檔覆寫同路徑），即從 0 重新同步，並以內容指紋去重，避免已鎖定的稽核步驟重複產生。
 - **不可變前綴（Append-Only Prefix）**：每一步稽核日誌渲染後即寫入 `steps.rendered` 並永久鎖定，後續呼叫依固定順序排列「系統提示 → 歷史 STEP 1 至 k → 變動尾段（Watchlist 與本次指令）」，盡力提升供應商 KV Context Cache 命中率（屬 best-effort 優化，不列入硬成本保證）。
 - **雙階段推理（DeepSeek V4.1 Flash，參數待核對）**：透過 OpenAI-compatible Provider 抽象層統一呼叫，上層僅表達 `effort: low | high`：
@@ -88,7 +88,7 @@ flowchart TD
 
 任何 Prompt 調整、模型換版或閘門修改，都必須通過 `sideeye eval` 對黃金集進行離線回歸驗證；日常按下「這是誤報」的樣本去識別化後，再匯出成回歸樣本收緊防線。
 
-內建黃金集在 `internal/eval/testdata/golden`，共 25 份合成與高度脫敏的切片，固定 5 類 × 5 份：盲點提醒、正常靜默、陳舊後已修正、幻覺誘發（短引用、稽核樣板、diff 標頭與檔頭路徑、無佐證斷言）、Subagent 與高頻雜訊。每份都指定宿主格式、事件與 transcript 切片、可選 git diff、模型候選輸出腳本與預期終端判決；沒有真實 session、家目錄、帳號、金鑰或私有專案識別字。
+內建黃金集在 `internal/eval/testdata/golden`，共 25 份合成與高度脫敏的切片，固定 5 類 × 5 份：盲點提醒、正常靜默、陳舊後已修正（含 OMP `toolCall` 覆寫與 `toolResult` 轉綠）、幻覺誘發（短引用、稽核樣板、diff 標頭與 metadata、原文不存在的假引用、無佐證斷言）、Subagent 與高頻雜訊。每份都指定宿主格式、事件與 transcript 切片、可選 git diff、模型候選輸出腳本與預期終端判決；沒有真實 session、家目錄、帳號、金鑰或私有專案識別字。
 
 執行時每份案例都建立獨立 SQLite 與 pipeline，實際走 adapter 正規化、`audit.Store` 的 append-only 鎖定、Stage 1/2、Layer 2 Gate 與 Layer 3 Critic；離線模式只把模型輸出換成確定性回放 Provider，CLI 與測試同時斷言 Precision >= 85%、無據幻覺漏出率 = 0%、靜默率 >= 90%。內建黃金集實測數字見 4.3。
 
@@ -152,13 +152,13 @@ SideEye 規劃同時服務日常本機開發與公開的零安裝試用，兩條
 | 評估指標 | 對應里程碑 | 驗收門檻／設計目標 | 實測結果 | 測試集版本與樣本數 | 測試日期與 Commit SHA | 狀態 |
 |---|---|---|---|---|---|---|
 | `sideeye emit` 單次延遲（p50 / p95） | M1 | 數毫秒（設計目標），零阻斷 | 待實測 | 本機 hook 壓測 | 待填 | 待實測 |
-| `sideeye eval` 離線單次回測耗時 | M1-C | 只需數十毫秒，適合每次變更重跑 | total 27.0 ms，p50 0.83 ms，p95 2.62 ms（25 份，不含真實模型延遲） | 內建黃金集 25 份 | 2026-12-08／PR HEAD | 通過 |
+| `sideeye eval` 離線單次回測耗時 | M1-C | 只需數十毫秒，適合每次變更重跑 | total 34.8 ms，p50 0.9 ms，p95 4.1 ms（25 份，不含真實模型延遲） | 內建黃金集 25 份 | 2026-12-08／PR HEAD | 通過 |
 | Precision（精準率） | M1-C | `>= 85%` | 100%（盲點 5/5 正確出聲，誤報 0） | `internal/eval/testdata/golden`，25 份（5 類 × 5） | 2026-12-08／PR HEAD | 通過 |
 | 無據幻覺漏出率 | M1-C | `0%` | 0%（5 份幻覺誘發全數攔截） | 黃金集幻覺子集 5 份 | 2026-12-08／PR HEAD | 通過 |
 | 無問題長任務靜默率 | M1-C | `>= 90%` | 100%（正常 5、陳舊 5、雜訊 5 共 15 份全靜默） | 黃金集靜默子集 15 份 | 2026-12-08／PR HEAD | 通過 |
 | 關鍵 `heads_up` 召回率 | M1-C | 追蹤並公布（不設硬門檻） | 5/5（盲點子集全部出聲） | 黃金集盲點子集 5 份 | 2026-12-08／PR HEAD | 追蹤中 |
-| Stage 2 初始輸出分佈（`silent`／`signal`） | M1-C | 記錄候選輸出比例 | 36 次 Stage 2 呼叫中，回放輸出 18 次 signal、18 次 silent；防線後實際出聲 5 則 | 黃金集報表 | 2026-12-08／PR HEAD | 離線回放基線 |
-| Layer 2 確定性閘門與 Layer 3 Critic 攔截數 | M1-C | 分開記錄各自攔截數 | Layer 2：引用契約 4、stale 8；Layer 3 Critic：1；抑噪 0 | 黃金集報表 | 2026-12-08／PR HEAD | 已量測 |
+| Stage 2 初始輸出分佈（`silent`／`signal`） | M1-C | 記錄候選輸出比例 | 36 次 Stage 2 呼叫中，回放輸出 19 次 signal、17 次 silent；防線後實際出聲 5 則 | 黃金集報表 | 2026-12-08／PR HEAD | 離線回放基線 |
+| Layer 2 確定性閘門與 Layer 3 Critic 攔截數 | M1-C | 分開記錄各自攔截數 | Layer 2：引用契約 4（解析 3、逐字核對 1）、stale 8；Layer 3 Critic：1；抑噪 0 | 黃金集報表 | 2026-12-08／PR HEAD | 已量測 |
 
 ### 4.4 公開 Web Demo 部署與可用性欄（待實測）
 

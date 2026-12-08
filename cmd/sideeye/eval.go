@@ -19,6 +19,7 @@ func evalCmd(args []string, stdout, stderr io.Writer) int {
 	reviewEvery := fs.Int64("review-every", 0, "Stage 2 每幾步審查一次；0 使用預設")
 	caseTimeout := fs.Duration("case-timeout", sideeval.DefaultCaseTimeout, "單一案例逾時")
 	if err := fs.Parse(args); err != nil {
+		fmt.Fprintf(stderr, "sideeye eval: %v\n", err)
 		return 2
 	}
 	if *format != "text" && *format != "json" {
