@@ -38,6 +38,8 @@ SideEye 的目標是旁聽 coding agent 的對話，只在有據時用桌寵提�
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 模組職責、四層精度防線、實測指標 |
 | [`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md) | 視覺與互動規範 |
 | [`docs/MYGO_SPIKE_NOTES.md`](docs/MYGO_SPIKE_NOTES.md) | 依賴的實測版本與未驗證項目 |
+| [`docs/ASSETS_AND_LICENSES.md`](docs/ASSETS_AND_LICENSES.md) | 素材、來源與授權總清冊 |
+| [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) | 第三方聲明：契約借鑑、全部依賴的版本與授權 |
 
 ## 開發
 
@@ -52,6 +54,10 @@ bash scripts/cross-build.sh
 
 貢獻流程見 [`CONTRIBUTING.md`](CONTRIBUTING.md)，安全通報見 [`SECURITY.md`](SECURITY.md)。
 
-## 授權
+## 素材、來源與授權
 
-SideEye 以 [MIT 授權](LICENSE) 釋出。第三方依賴各有自己的授權，盤點與分發時要附的聲明見 [`docs/MYGO_SPIKE_NOTES.md`](docs/MYGO_SPIKE_NOTES.md) 第 9 節。
+SideEye 的程式與第一方素材以 [MIT 授權](LICENSE) 釋出（Copyright (c) 2026 TinyYana）。
+
+- [`docs/ASSETS_AND_LICENSES.md`](docs/ASSETS_AND_LICENSES.md)：原創角色圖、Web 分件、TUI 字符包的來源與產製流程，以及字體、圖示、音效與外部 CDN 的稽核結果（皆無內嵌字體、音效與外部 CDN）。
+- [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)：Keshin2D 契約借鑑、Radix Colors 色票來源，以及 `go.mod` 全部直接與間接依賴的版本、上游、授權與版權行。
+- 依賴轉譯生成檔裡的授權例證見 [`docs/MYGO_SPIKE_NOTES.md`](docs/MYGO_SPIKE_NOTES.md) 第 9.3 節。

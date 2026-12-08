@@ -339,24 +339,26 @@ Windows 的通過標準：不要求卡片開啟時前景仍是 `notepad`，因�
 
 ## 9. 第三方授權盤點
 
+本節是 2026-12-07 的盤點紀錄，逐模組的現行版本、授權與版權行以 [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) 為準，素材來源與授權總覽見 [`ASSETS_AND_LICENSES.md`](ASSETS_AND_LICENSES.md)。9.3 的生成檔授權例證仍有效，上述文件引用而不複製。
+
 日期：2026-12-07。方法：`go list -m` 取得模組目錄後讀各模組的 `LICENSE` 檔，`go list -deps`（`CGO_ENABLED=0`，三個目標平台）取得實際連結的模組，再對 `modernc.org/libc`、`modernc.org/sqlite`、`golang.org/x/net/publicsuffix` 的生成檔檔頭做來源核對。本節是工程盤點，不是法律意見；專案 `LICENSE` 為 MIT，發布二進位前應由維護者再審一次。
 
 ### 9.1 連結範圍
 
-- 現行 `cmd/sideeye` 沒有引入任何第三方模組。
-- 18 個第三方模組全部由 `internal/spike/uiprobe` 引入，M1 Spike 後刪除探針時會隨依賴圖改變，GUI 實作後重新盤點。
+- 現行 `cmd/sideeye` 連結 `go.mod` 列出的 19 個模組（2026-12-08 以 `go list -deps` 重驗：darwin/arm64 18 個、windows/amd64 18 個、linux/amd64 16 個，聯集 19）。9.2 的 18 個是桌寵 GUI 納入前的探針盤點，之後新增 `BurntSushi/toml`。
+- 這 18 個第三方模組當時由 `internal/spike/uiprobe` 引入；GUI 實作後已由 `cmd/sideeye` 的正式程式連結，現況見上一點。
 - `golang.org/x/net/publicsuffix` 只出現在 `windows/amd64` 的依賴圖，`darwin/arm64` 與 `linux/amd64` 沒有。
 
 ### 9.2 模組本身的授權（各模組根目錄 `LICENSE`）
 
 | 授權 | 模組 |
 |---|---|
-| MIT | `egoist/mygo`、`Cyenoch/mygoui`、`Cyenoch/mygoicons`、`dustin/go-humanize`、`mattn/go-isatty`、`ncruces/go-strftime` |
+| MIT | `BurntSushi/toml`（授權檔為 `COPYING`）、`egoist/mygo`、`Cyenoch/mygoui`、`Cyenoch/mygoicons`、`dustin/go-humanize`、`mattn/go-isatty`、`ncruces/go-strftime` |
 | Apache-2.0 | `ebitengine/purego` |
 | BSD-3-Clause | `google/uuid`、`remyoudompheng/bigfft`、`golang.org/x/image`、`golang.org/x/sys`、`golang.org/x/text`、`modernc.org/libc`、`modernc.org/mathutil`、`modernc.org/memory`、`modernc.org/sqlite`、`golang.org/x/net`（僅 Windows 目標的依賴圖會帶入，用於 `publicsuffix`） |
 | Unlicense 或 BSD | `go-text/typesetting` |
 
-以上共 18 個第三方模組（依平台各自連結 15 至 17 個，聯集 18，依 `go list -deps` 實測）。`hashicorp/golang-lru`（MPL-2.0）只在 module graph 內，沒有連結進任何目標平台的二進位。`mygoui` 與 `mygoicons` 另附 `licenses/` 目錄，內含 Lucide 等第三方圖示與設計素材的授權與聲明，分發時要一併附上。
+以上為 2026-12-07 探針盤點的 18 個第三方模組，加上後來新增的 `BurntSushi/toml` 共 19 個（依平台各自連結 16 至 18 個，聯集 19，2026-12-08 依 `go list -deps` 重驗）。`hashicorp/golang-lru`（MPL-2.0）只在 module graph 內，沒有連結進任何目標平台的二進位。`mygoui` 與 `mygoicons` 另附 `licenses/` 目錄，內含 Lucide 等第三方圖示與設計素材的授權與聲明，分發時要一併附上。
 
 ### 9.3 生成檔與嵌入資料中的其他授權
 

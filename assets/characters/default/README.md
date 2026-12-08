@@ -14,3 +14,7 @@ SideEye 是陪伴深夜開發工作的原創桌寵。設計採紫黑短髮、琥
 4. 各狀態的 `fallback` 檔名相對於角色包根目錄。重組資源載入失敗時可立即改用這張差分，呼吸和頭部微傾可用整張圖的變形。若沒有眼白遮罩，優先保留差分中的固定視線。
 
 離線驗證涵蓋所有預設表情的像素對齊和裁切。前髮、後髮、頭部與身體的獨立旋轉，以及正式 Web 互動和動效手感，待桌面目視初審和 Web renderer 接線後驗證。
+
+## 來源與授權
+
+本目錄的 6 張差分 PNG、`character.json`、26 張分件、`keshin/model.json` 與 `tui.json` 都是 SideEye 第一方素材，MIT 授權，著作權見根目錄 [`LICENSE`](../../../LICENSE)。`tui.json` 由 `scripts/gen_tui.go` 從 6 張差分離線轉換。來源、產製流程、已查證與未另行記載的項目見 [`docs/ASSETS_AND_LICENSES.md`](../../../docs/ASSETS_AND_LICENSES.md)，第三方聲明見 [`THIRD_PARTY_NOTICES.md`](../../../THIRD_PARTY_NOTICES.md)。
