@@ -18,7 +18,7 @@ import (
 	webassets "github.com/TinyYana/SideEye/web"
 )
 
-const cspHeader = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'"
+const cspHeader = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'"
 
 var validFeedbackActions = map[string]bool{
 	"archive":        true,
@@ -552,6 +552,13 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	case "app.js":
 		contentType = "application/javascript; charset=utf-8"
 		w.Header().Set("Cache-Control", "public, max-age=300")
+	case "favicon.svg":
+		contentType = "image/svg+xml"
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+	case "favicon.ico":
+		path = "favicon.svg"
+		contentType = "image/svg+xml"
+		w.Header().Set("Cache-Control", "public, max-age=86400")
 	default:
 		http.NotFound(w, r)
 		return

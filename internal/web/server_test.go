@@ -82,6 +82,8 @@ func TestStaticEmbeddedAssetsAndHygiene(t *testing.T) {
 		{"/", "text/html"},
 		{"/styles.css", "text/css"},
 		{"/app.js", "application/javascript"},
+		{"/favicon.svg", "image/svg+xml"},
+		{"/favicon.ico", "image/svg+xml"},
 	}
 	for _, tc := range cases {
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
@@ -104,11 +106,207 @@ func TestStaticEmbeddedAssetsAndHygiene(t *testing.T) {
 			if strings.Contains(text, "style=") {
 				t.Fatalf("index.html must not contain inline style= attributes under strict CSP")
 			}
+			if !strings.Contains(text, `<link rel="icon" type="image/svg+xml" href="/favicon.svg">`) {
+				t.Fatalf("index.html must link same-origin /favicon.svg")
+			}
 			if !strings.Contains(text, "僅在當前會話記憶體暫存並於閒置逾時後自動清除") {
 				t.Fatalf("index.html privacy disclosure should accurately describe in-memory session TTL retention")
 			}
 		}
 	}
+}
+
+func TestFaviconAndStrictCSP(t *testing.T) {
+	srv, err := NewServer(Config{})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	for _, path := range []string{"/favicon.svg", "/favicon.ico"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			req := httptest.NewRequest(method, path, nil)
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s %s status = %d, want 200", method, path, rec.Code)
+			}
+			if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "image/svg+xml") {
+				t.Fatalf("%s %s Content-Type = %q, want image/svg+xml", method, path, ct)
+			}
+			if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+				t.Fatalf("%s %s X-Content-Type-Options = %q, want nosniff", method, path, got)
+			}
+			csp := rec.Header().Get("Content-Security-Policy")
+			for _, directive := range []string{
+				"default-src 'self'",
+				"script-src 'self'",
+				"style-src 'self'",
+				"img-src 'self'",
+				"frame-ancestors 'none'",
+				"object-src 'none'",
+			} {
+				if !strings.Contains(csp, directive) {
+					t.Fatalf("%s %s CSP %q missing %q", method, path, csp, directive)
+				}
+			}
+			for _, forbidden := range []string{"unsafe-inline", "unsafe-eval", "data:"} {
+				if strings.Contains(csp, forbidden) {
+					t.Fatalf("%s %s CSP %q must not contain %q", method, path, csp, forbidden)
+				}
+			}
+			if method == http.MethodGet {
+				body := rec.Body.String()
+				if !strings.Contains(body, "<svg") || !strings.Contains(body, "</svg>") {
+					t.Fatalf("GET %s body is not valid SVG: %q", path, body)
+				}
+				if strings.Contains(strings.ToLower(body), "<script") || strings.Contains(body, "style=") {
+					t.Fatalf("GET %s SVG must not contain scripts or inline styles", path)
+				}
+			}
+		}
+	}
+}
+
+func TestReplayTimelineStepRangesAndEvidenceAlignment(t *testing.T) {
+	labelCases := []struct {
+		start int64
+		end   int64
+		want  string
+	}{
+		{0, 0, ""},
+		{7, 7, "STEP 7"},
+		{0, 3, "STEP 3"},
+		{1, 2, "STEP 1–2"},
+		{3, 4, "STEP 3–4"},
+		{5, 6, "STEP 5–6"},
+	}
+	for _, tc := range labelCases {
+		if got := formatReplayStepLabel(tc.start, tc.end); got != tc.want {
+			t.Fatalf("formatReplayStepLabel(%d, %d) = %q, want %q", tc.start, tc.end, got, tc.want)
+		}
+	}
+
+	srv, err := NewServer(Config{})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	// 劇本 1：4 個時間軸條目覆蓋 7 個底層稽核步驟，並與 STEP 5、STEP 7 證據對齊
+	res1 := postReplay(t, srv, "migration-skip", "dry_wit")
+	want1 := []struct {
+		start     int64
+		end       int64
+		label     string
+		evidenced bool
+	}{
+		{1, 2, "STEP 1–2", false},
+		{3, 4, "STEP 3–4", false},
+		{5, 6, "STEP 5–6", true},
+		{7, 7, "STEP 7", true},
+	}
+	if len(res1.Entries) != len(want1) || len(res1.AuditSteps) != 7 {
+		t.Fatalf("scenario 1 entries=%d audit_steps=%d, want 4/7", len(res1.Entries), len(res1.AuditSteps))
+	}
+	for i, w := range want1 {
+		e := res1.Entries[i]
+		if e.StepSeqStart != w.start || e.StepSeq != w.end || e.StepLabel != w.label || e.IsEvidenced != w.evidenced {
+			t.Fatalf("scenario 1 entry[%d] = (%d..%d %q evidenced=%v), want (%d..%d %q evidenced=%v)",
+				i, e.StepSeqStart, e.StepSeq, e.StepLabel, e.IsEvidenced, w.start, w.end, w.label, w.evidenced)
+		}
+	}
+	verifyEvidenceAlignedToTimeline(t, res1)
+
+	// 劇本 2：STEP 3 證據對齊合併後的 STEP 3–4 條目
+	res2 := postReplay(t, srv, "tls-verify-bypass", "dry_wit")
+	want2 := []struct {
+		start     int64
+		end       int64
+		label     string
+		evidenced bool
+	}{
+		{1, 2, "STEP 1–2", false},
+		{3, 4, "STEP 3–4", true},
+		{5, 6, "STEP 5–6", false},
+		{7, 7, "STEP 7", false},
+	}
+	if len(res2.Entries) != len(want2) || len(res2.AuditSteps) != 7 {
+		t.Fatalf("scenario 2 entries=%d audit_steps=%d, want 4/7", len(res2.Entries), len(res2.AuditSteps))
+	}
+	for i, w := range want2 {
+		e := res2.Entries[i]
+		if e.StepSeqStart != w.start || e.StepSeq != w.end || e.StepLabel != w.label || e.IsEvidenced != w.evidenced {
+			t.Fatalf("scenario 2 entry[%d] = (%d..%d %q evidenced=%v), want (%d..%d %q evidenced=%v)",
+				i, e.StepSeqStart, e.StepSeq, e.StepLabel, e.IsEvidenced, w.start, w.end, w.label, w.evidenced)
+		}
+	}
+	verifyEvidenceAlignedToTimeline(t, res2)
+
+	// 劇本 3（靜默對照組）：5 個時間軸條目覆蓋 9 個底層稽核步驟
+	res3 := postReplay(t, srv, "clean-refactor-silent", "mentor")
+	want3 := []string{"STEP 1–2", "STEP 3–4", "STEP 5–6", "STEP 7–8", "STEP 9"}
+	if len(res3.Entries) != len(want3) || len(res3.AuditSteps) != 9 {
+		t.Fatalf("scenario 3 entries=%d audit_steps=%d, want 5/9", len(res3.Entries), len(res3.AuditSteps))
+	}
+	for i, wantLabel := range want3 {
+		if res3.Entries[i].StepLabel != wantLabel {
+			t.Fatalf("scenario 3 entry[%d] StepLabel = %q, want %q", i, res3.Entries[i].StepLabel, wantLabel)
+		}
+	}
+}
+
+func verifyEvidenceAlignedToTimeline(t *testing.T, res ReplayResult) {
+	t.Helper()
+	if res.Signal == nil {
+		t.Fatalf("expected non-nil signal for scenario %s", res.Scenario.ID)
+	}
+	for _, ev := range res.Signal.Evidence {
+		seq, ok := parseReplayStepSeq(ev.Ref)
+		if !ok {
+			continue
+		}
+		matched := false
+		for _, entry := range res.Entries {
+			if entry.StepSeqStart <= seq && seq <= entry.StepSeq && entry.IsEvidenced {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			t.Fatalf("scenario %s evidence %q (seq=%d) did not match any evidenced timeline range", res.Scenario.ID, ev.Ref, seq)
+		}
+	}
+}
+
+func TestScenario2DryWitHookCopyAndConstraints(t *testing.T) {
+	srv, err := NewServer(Config{})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	res := postReplay(t, srv, "tls-verify-bypass", "dry_wit")
+	if res.Signal == nil {
+		t.Fatalf("expected signal for tls-verify-bypass")
+	}
+	const wantHook = "連線過了，但順手把 TLS 驗證關掉了"
+	if res.Signal.HookLine != wantHook {
+		t.Fatalf("dry_wit HookLine = %q, want %q", res.Signal.HookLine, wantHook)
+	}
+	if got := res.Signal.HookLines["dry_wit"]; got != wantHook {
+		t.Fatalf("HookLines[dry_wit] = %q, want %q", got, wantHook)
+	}
+	if strings.Contains(res.Signal.HookLine, "關成 true") {
+		t.Fatalf("dry_wit HookLine still contains ambiguous phrasing: %q", res.Signal.HookLine)
+	}
+	if n := utf8.RuneCountInString(res.Signal.HookLine); n > observer.MaxHookRunes {
+		t.Fatalf("dry_wit HookLine rune count = %d, want <= %d", n, observer.MaxHookRunes)
+	}
+	if strings.HasSuffix(res.Signal.HookLine, "。") {
+		t.Fatalf("dry_wit HookLine must not end with 。: %q", res.Signal.HookLine)
+	}
+	verifyVoiceHooks(t, res.Signal)
 }
 
 func TestScenariosEndToEndRealPipeline(t *testing.T) {

@@ -103,7 +103,7 @@ section:focus-visible {
 .topbar-inner {
   max-width: 1120px;
   margin: 0 auto;
-  padding: 12px 20px;
+  padding: 10px 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -158,18 +158,18 @@ section:focus-visible {
 
 .status-pill {
   font-size: var(--fs-meta);
+  font-weight: 500;
   color: var(--slate-11);
-  padding: 4px 8px;
-  border: var(--hairline) solid var(--slate-6);
-  border-radius: var(--radius-inner);
-  background-color: var(--slate-1);
+  padding: 2px 4px;
+  border: 0;
+  background-color: transparent;
 }
 
 /* 主版面：桌機雙欄（左工作流、右旁觀者與詳情），手機單欄重排 */
 .shell {
   max-width: 1120px;
   margin: 0 auto;
-  padding: 20px;
+  padding: 16px 20px;
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(300px, 390px);
   gap: 24px;
@@ -186,13 +186,13 @@ section:focus-visible {
   flex-direction: column;
   gap: 16px;
   position: sticky;
-  top: 20px;
+  top: 16px;
 }
 
 .pane {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 
 .pane-head {
@@ -217,11 +217,11 @@ section:focus-visible {
 
 .mode-tag {
   font-size: var(--fs-meta);
+  font-weight: 500;
   color: var(--slate-11);
-  padding: 3px 8px;
-  border: var(--hairline) solid var(--slate-6);
-  border-radius: var(--radius-inner);
-  background-color: var(--slate-2);
+  padding: 2px 0;
+  border: 0;
+  background-color: transparent;
 }
 
 .meta-text {
@@ -246,10 +246,10 @@ section:focus-visible {
   background-color: var(--slate-2);
   border: var(--hairline) solid var(--slate-6);
   border-radius: var(--radius-outer);
-  padding: 12px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
   min-height: 44px;
   transition: background-color 120ms ease, border-color 120ms ease;
 }
@@ -397,11 +397,11 @@ section:focus-visible {
 }
 
 .entry {
-  padding: 14px 16px;
+  padding: 11px 16px;
   border-bottom: var(--hairline) solid var(--slate-6);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
 .entry:last-child {
@@ -445,7 +445,7 @@ section:focus-visible {
   background-color: var(--slate-1);
   border: var(--hairline) solid var(--slate-6);
   border-radius: var(--radius-inner);
-  padding: 10px 12px;
+  padding: 8px 12px;
   line-height: 1.5;
 }
 
@@ -472,6 +472,20 @@ section:focus-visible {
   color: var(--cyan-11);
 }
 
+.evidence-jump-btn[data-tag="heads_up"] .tag-dot {
+  background-color: var(--amber-9);
+}
+
+.evidence-jump-btn[data-tag="you_should_know"] .tag-dot {
+  background-color: var(--cyan-9);
+}
+
+.evidence-jump-btn[data-severity="high"] .tag-dot {
+  background-color: var(--tomato-9);
+  border-radius: 2px;
+  transform: rotate(45deg);
+}
+
 .evidence-jump-btn:hover {
   background-color: var(--slate-4);
 }
@@ -479,7 +493,7 @@ section:focus-visible {
 /* 四層防線摘要列 */
 .telemetry {
   margin: 0;
-  padding: 12px 16px;
+  padding: 10px 16px;
   border: var(--hairline) solid var(--slate-6);
   border-radius: var(--radius-outer);
   background-color: var(--slate-2);
@@ -741,11 +755,13 @@ section:focus-visible {
   animation: chibi-curious-pop 350ms cubic-bezier(0.22, 1, 0.36, 1) 1;
 }
 
-/* 旁觀者短氣泡 */
+/* 旁觀者短氣泡：預留固定槽高，避免顯示與忽略收合造成下方版面跳移 */
 .bubble-slot {
   display: flex;
   flex-direction: column;
+  justify-content: center;
   gap: 8px;
+  min-height: 48px;
 }
 
 .hook-bubble {
@@ -754,12 +770,12 @@ section:focus-visible {
   background-color: var(--slate-3);
   border: var(--hairline) solid var(--slate-7);
   border-radius: var(--radius-outer);
-  padding: 12px 14px;
+  padding: 10px 14px;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
-  min-height: 44px;
+  min-height: 48px;
   animation: bubble-enter 200ms ease-out both;
   transition: background-color 120ms ease, border-color 120ms ease;
 }
@@ -1026,6 +1042,8 @@ section:focus-visible {
 
 .feedback-status {
   margin: 0;
+  min-height: 1.5em;
+  line-height: 1.5;
 }
 
 /* 尊重系統減少動態偏好 */
@@ -1046,10 +1064,47 @@ section:focus-visible {
   }
 }
 
-/* 窄螢幕重排（含 390px 手機）：旁觀者置頂、單欄清晰不溢出 */
+/* 窄螢幕重排（含 390px 手機）：旁觀者置頂、單欄清晰不溢出、觸控熱區 >= 44px */
 @media (max-width: 860px) {
   .topbar-inner {
     padding: 10px 14px;
+  }
+
+  .seg-btn {
+    min-height: 44px;
+    padding: 8px 12px;
+  }
+
+  .btn-primary,
+  .btn-secondary,
+  .btn-ghost {
+    min-height: 44px;
+  }
+
+  .btn-compact {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 10px 12px;
+  }
+
+  .icon-close {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 8px 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .fb-btn {
+    min-height: 44px;
+    padding: 10px 10px;
+  }
+
+  .evidence-jump-btn,
+  .signal-reopen {
+    min-height: 44px;
+    padding: 8px 12px;
   }
 
   .shell {
@@ -1086,5 +1141,6 @@ section:focus-visible {
   .topbar-right {
     width: 100%;
     justify-content: space-between;
+    gap: 8px;
   }
 }
