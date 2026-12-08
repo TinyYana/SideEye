@@ -61,6 +61,8 @@ type ChatTurnResponse struct {
 	Signal         *SignalPayload  `json:"signal,omitempty"`
 	Dropped        string          `json:"dropped,omitempty"`
 	StepsLocked    int64           `json:"steps_locked,omitempty"`
+	Remediation    bool            `json:"remediation,omitempty"`
+	Converged      bool            `json:"converged,omitempty"`
 	Quota          QuotaSnapshot   `json:"quota"`
 }
 
@@ -70,10 +72,10 @@ type sandboxTurn struct {
 }
 
 // sandboxSession 的鎖責任嚴格切分：
-// - lastActive 僅由 sandboxManager.mu 保護，絕不在 sess.mu 下讀寫。
-// - sess.mu 序列化單一會話的回合執行（包含 LLM 呼叫與管線寫入）。
-// - stateMu 僅保護引用計數與驅逐狀態（無任何 I/O），讓驅逐絕不阻塞其他會話，
-//   並確保最後一個執行中的請求離開後立即關閉底層 SQLite 資源。
+//   - lastActive 僅由 sandboxManager.mu 保護，絕不在 sess.mu 下讀寫。
+//   - sess.mu 序列化單一會話的回合執行（包含 LLM 呼叫與管線寫入）。
+//   - stateMu 僅保護引用計數與驅逐狀態（無任何 I/O），讓驅逐絕不阻塞其他會話，
+//     並確保最後一個執行中的請求離開後立即關閉底層 SQLite 資源。
 type sandboxSession struct {
 	id         string
 	lastActive time.Time // 僅由 sandboxManager.mu 讀寫
@@ -83,6 +85,7 @@ type sandboxSession struct {
 	pipe       *pipeline.Pipeline
 	turns      int
 	turnsCount atomic.Int64 // 供無阻塞讀取已用輪數
+	lastSignal atomic.Pointer[SignalPayload]
 	turnSeq    int
 	history    []sandboxTurn
 
@@ -131,15 +134,17 @@ func (s *sandboxSession) turnCount() int {
 }
 
 type sandboxManager struct {
-	cfg Config
+	cfg      Config
+	visitors *visitorStore
 
 	mu       sync.Mutex
 	sessions map[string]*sandboxSession
 }
 
-func newSandboxManager(cfg Config) *sandboxManager {
+func newSandboxManager(cfg Config, visitors *visitorStore) *sandboxManager {
 	return &sandboxManager{
 		cfg:      cfg,
+		visitors: visitors,
 		sessions: make(map[string]*sandboxSession),
 	}
 }
@@ -172,6 +177,35 @@ func (m *sandboxManager) sessionTurns(id string, now time.Time) (int, bool) {
 	turns := s.turnCount()
 	m.mu.Unlock()
 	return turns, true
+}
+
+// lastSignal 唯讀取得既有且未過期會話最近一次通過防線的訊號，供補修使用。
+func (m *sandboxManager) lastSignal(id string, now time.Time) (*SignalPayload, bool) {
+	if id == "" {
+		return nil, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sessions[id]
+	if !ok || now.Sub(s.lastActive) >= m.cfg.SessionTTL {
+		return nil, false
+	}
+	sig := s.lastSignal.Load()
+	return sig, sig != nil
+}
+
+// applyFeedback 把訪客按下的抑噪與退避同步到既有會話的管線。
+func (m *sandboxManager) applyFeedback(id string, snap VisitorSnapshot) {
+	m.mu.Lock()
+	s := m.sessions[id]
+	m.mu.Unlock()
+	if s == nil {
+		return
+	}
+	for _, topic := range snap.Suppressed {
+		s.pipe.Suppress(topic)
+	}
+	s.pipe.SetReviewEvery(id, snap.ReviewEvery)
 }
 
 func (m *sandboxManager) activeCount() int {
@@ -273,6 +307,14 @@ func (m *sandboxManager) newSession(id string, now time.Time) (*sandboxSession, 
 		_ = store.Close()
 		return nil, err
 	}
+	if m.visitors != nil {
+		if snap, ok := m.visitors.snapshot(id, now); ok {
+			for _, topic := range snap.Suppressed {
+				p.Suppress(topic)
+			}
+			p.SetReviewEvery(id, snap.ReviewEvery)
+		}
+	}
 	return &sandboxSession{
 		id:         id,
 		store:      store,
@@ -323,7 +365,7 @@ func generateSessionID() string {
 	return "sess-" + hex.EncodeToString(b[:])
 }
 
-func (m *sandboxManager) runTurn(ctx context.Context, sess *sandboxSession, userMsg, voice string) (ChatTurnResponse, error) {
+func (m *sandboxManager) runTurn(ctx context.Context, sess *sandboxSession, userMsg, voice string, observe bool) (ChatTurnResponse, error) {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 
@@ -373,6 +415,18 @@ func (m *sandboxManager) runTurn(ctx context.Context, sess *sandboxSession, user
 		sess.history = sess.history[len(sess.history)-maxHistoryTurns:]
 	}
 
+	if !observe {
+		return ChatTurnResponse{
+			Mode:           "live_sandbox",
+			SessionID:      sess.id,
+			TurnsUsed:      sess.turns,
+			TurnsMax:       m.cfg.SessionMaxTurns,
+			Reply:          reply,
+			SimulatedSteps: simSteps,
+			Mood:           pet.Calm,
+		}, nil
+	}
+
 	// 建立僅存在於本次請求期間的短命 JSONL 切片，走真實 adapter + audit + pipeline 後立即刪除，不寫入永久對話資料庫。
 	tmpDir, err := os.MkdirTemp("", "sideeye-web-turn-")
 	if err != nil {
@@ -416,7 +470,9 @@ func (m *sandboxManager) runTurn(ctx context.Context, sess *sandboxSession, user
 	var sigPayload *SignalPayload
 	if pipeRes.Signal != nil {
 		sigPayload = buildSignalPayload(pipeRes.Signal, voice, nil, "", "")
+		sess.lastSignal.Store(sigPayload)
 	}
+	m.recordTrace(ctx, sess, sigPayload, pipeRes)
 
 	return ChatTurnResponse{
 		Mode:           "live_sandbox",
@@ -567,4 +623,29 @@ func clipRunes(s string, maxRunes int) string {
 		count++
 	}
 	return b.String()
+}
+
+// recordTrace 把這個會話目前的稽核日誌與管線結果存成觀察者紀錄使用的軌跡。
+func (m *sandboxManager) recordTrace(ctx context.Context, sess *sandboxSession, sig *SignalPayload, res pipeline.Result) {
+	if m.visitors == nil {
+		return
+	}
+	locked, err := sess.store.Steps(ctx, sess.id)
+	if err != nil {
+		return
+	}
+	rendered := make([]string, 0, len(locked))
+	for _, st := range locked {
+		rendered = append(rendered, strings.TrimRight(st.Rendered, "\n"))
+	}
+	tele := PipelineTelemetry{StepsLocked: int64(len(locked)), GateStatus: "skipped", CriticState: "skipped", DropReason: res.Dropped}
+	switch {
+	case sig != nil:
+		tele.GateStatus, tele.CriticState = "passed", "passed"
+	case res.Dropped == "critic":
+		tele.GateStatus, tele.CriticState = "passed", "dropped"
+	case res.Dropped != "" && res.Dropped != "silent":
+		tele.GateStatus = "dropped"
+	}
+	m.visitors.setTrace(sess.id, m.cfg.Now().UTC(), buildTrace("chat", "", rendered, sig, tele))
 }

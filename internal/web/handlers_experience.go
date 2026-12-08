@@ -1,0 +1,333 @@
+package web
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+
+	"github.com/TinyYana/SideEye/internal/observer"
+	"github.com/TinyYana/SideEye/internal/pet"
+)
+
+const (
+	characterAssetPrefix = "/assets/characters/default/"
+	maxCharacterFile     = 2 << 20
+	maxCharacterFiles    = 64
+	maxModelJSONBytes    = 256 << 10
+)
+
+// CharacterManifest 告訴前端可用的角色皮膚。前端只讀這裡列出的檔案，缺圖時不會發出會 404 的請求。
+type CharacterManifest struct {
+	ID     string            `json:"id"`
+	Name   string            `json:"name"`
+	Voice  string            `json:"voice"`
+	Skin   string            `json:"skin"`
+	Canvas int               `json:"canvas"`
+	HoldMS map[string]int    `json:"hold_ms"`
+	Frames map[string]string `json:"frames,omitempty"`
+	Model  string            `json:"model,omitempty"`
+	Source string            `json:"source"` // pack 或 builtin
+}
+
+func builtinCharacter() CharacterManifest {
+	return CharacterManifest{
+		ID: "default", Name: "SideEye", Voice: "dry_wit", Skin: pet.SkinVector, Canvas: 512,
+		HoldMS: map[string]int{"side_eye": 1500, "curious": 4000}, Source: "builtin",
+	}
+}
+
+// loadCharacterManifest 把角色包複製到暫存目錄，交給 internal/pet 驗證契約，通過才採用；
+// 任何問題都退回內建向量皮膚。model.json 與 parts 只確認存在與大小，細節由前端寬鬆讀取並自行退回。
+func loadCharacterManifest(fsys fs.FS) CharacterManifest {
+	fallback := builtinCharacter()
+	if fsys == nil {
+		return fallback
+	}
+	tmp, err := os.MkdirTemp("", "sideeye-web-character-")
+	if err != nil {
+		return fallback
+	}
+	defer os.RemoveAll(tmp)
+	count := 0
+	err = fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return os.MkdirAll(filepath.Join(tmp, filepath.FromSlash(p)), 0o700)
+		}
+		count++
+		info, err := d.Info()
+		if err != nil || count > maxCharacterFiles || info.Size() > maxCharacterFile {
+			return errors.New("角色包檔案過多或過大")
+		}
+		data, err := fs.ReadFile(fsys, p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(tmp, filepath.FromSlash(p)), data, 0o600)
+	})
+	if err != nil {
+		return fallback
+	}
+	c, err := pet.Load(tmp)
+	if err != nil {
+		return fallback
+	}
+	m := CharacterManifest{ID: c.ID, Name: c.Name, Voice: c.Voice, Skin: c.Skin, Canvas: c.Canvas, HoldMS: c.HoldMS, Source: "pack"}
+	if m.HoldMS == nil {
+		m.HoldMS = fallback.HoldMS
+	}
+	if c.Skin == pet.SkinPNG {
+		m.Frames = make(map[string]string, len(c.Frames))
+		for name, file := range c.Frames {
+			m.Frames[name] = characterAssetPrefix + path.Clean(file)
+		}
+	}
+	if info, err := fs.Stat(fsys, "model.json"); err == nil && info.Size() <= maxModelJSONBytes {
+		if data, err := fs.ReadFile(fsys, "model.json"); err == nil && json.Valid(data) {
+			m.Model = characterAssetPrefix + "model.json"
+		}
+	}
+	return m
+}
+
+func (s *Server) handleCharacter(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "只允許 GET 請求")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	writeJSON(w, http.StatusOK, s.character)
+}
+
+func (s *Server) handleCharacterAsset(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	name := strings.TrimPrefix(r.URL.Path, characterAssetPrefix)
+	var contentType string
+	switch strings.ToLower(path.Ext(name)) {
+	case ".json":
+		contentType = "application/json; charset=utf-8"
+	case ".png":
+		contentType = "image/png"
+	}
+	if s.characterFS == nil || contentType == "" || !fs.ValidPath(name) {
+		http.NotFound(w, r)
+		return
+	}
+	info, err := fs.Stat(s.characterFS, name)
+	if err != nil || info.IsDir() || info.Size() > maxCharacterFile {
+		http.NotFound(w, r)
+		return
+	}
+	data, err := fs.ReadFile(s.characterFS, name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodGet {
+		_, _ = w.Write(data)
+	}
+}
+
+// serveReplay 執行預錄任務或補修回合。限流與並行上限先於任何管線工作。
+func (s *Server) serveReplay(w http.ResponseWriter, r *http.Request, scenarioID, voice, sessionID string, remediate bool) {
+	if sessionID != "" && !sessionIDPattern.MatchString(sessionID) {
+		writeJSONError(w, http.StatusBadRequest, "invalid_session", "session_id 格式不合法")
+		return
+	}
+	if voice != "" && !ValidVoices[voice] {
+		writeJSONError(w, http.StatusBadRequest, "invalid_voice", "不支援的語氣設定")
+		return
+	}
+	now := s.cfg.Now().UTC()
+	if !s.replayLimiter.Allow(s.clientIP(r), now) {
+		writeJSONError(w, http.StatusTooManyRequests, "replay_rate_limited", "請求過於頻繁，請稍候再試")
+		return
+	}
+	select {
+	case s.replaySem <- struct{}{}:
+		defer func() { <-s.replaySem }()
+	default:
+		writeJSONError(w, http.StatusTooManyRequests, "replay_busy", "目前同時執行的人數較多，請稍候再試")
+		return
+	}
+	var suppressed []string
+	if sessionID != "" {
+		suppressed = s.visitors.suppressedTopics(sessionID, now)
+	}
+	res, err := RunScenarioWith(r.Context(), RunOptions{ScenarioID: scenarioID, Voice: voice, Now: s.cfg.Now, Suppressed: suppressed, Remediate: remediate})
+	if err != nil {
+		if errors.Is(err, ErrNothingToFix) {
+			writeJSONError(w, http.StatusConflict, "nothing_to_fix", err.Error())
+			return
+		}
+		writeJSONError(w, http.StatusBadRequest, "invalid_scenario", err.Error())
+		return
+	}
+	if sessionID != "" {
+		s.visitors.setTrace(sessionID, now, buildTrace("task", scenarioID, res.AuditSteps, res.Signal, res.Telemetry))
+	}
+	if !remediate {
+		s.statsMu.Lock()
+		s.replayCount++
+		s.statsMu.Unlock()
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+type feedbackRequest struct {
+	SessionID  string `json:"session_id"`
+	Action     string `json:"action"`
+	TopicKey   string `json:"topic_key,omitempty"`
+	Tag        string `json:"tag,omitempty"`
+	ScenarioID string `json:"scenario_id,omitempty"`
+}
+
+func (s *Server) handleFeedback(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "只允許 POST 請求")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if !s.verifyJSONPost(w, r) {
+		return
+	}
+	var req feedbackRequest
+	if !s.decodeRequest(w, r, &req) {
+		return
+	}
+	if !validFeedbackActions[req.Action] {
+		writeJSONError(w, http.StatusBadRequest, "invalid_action", "不支援的回饋動作")
+		return
+	}
+	if req.Tag != "" && req.Tag != observer.TagHeadsUp && req.Tag != observer.TagYouShouldKnow {
+		writeJSONError(w, http.StatusBadRequest, "invalid_tag", "不支援的訊號標籤")
+		return
+	}
+	if !sessionIDPattern.MatchString(req.SessionID) {
+		writeJSONError(w, http.StatusBadRequest, "invalid_session", "session_id 格式不合法")
+		return
+	}
+	now := s.cfg.Now().UTC()
+	if !s.lightLimiter.Allow(s.clientIP(r), now) {
+		writeJSONError(w, http.StatusTooManyRequests, "rate_limited", "操作過於頻繁，請稍候再試")
+		return
+	}
+	snap, reject := s.visitors.applyFeedback(req.SessionID, req.Action, req.TopicKey, now)
+	if reject != "" {
+		writeJSONError(w, http.StatusConflict, reject, "找不到對應的提醒主題")
+		return
+	}
+	s.sandbox.applyFeedback(req.SessionID, snap)
+	s.statsMu.Lock()
+	s.feedbackCount[req.Action]++
+	s.statsMu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"recorded":          true,
+		"action":            req.Action,
+		"suppressed_topics": snap.Suppressed,
+		"backoff_level":     snap.BackoffLevel,
+		"review_every":      snap.ReviewEvery,
+		"stats":             s.statsSnapshot(),
+	})
+}
+
+type remediateRequest struct {
+	SessionID  string `json:"session_id"`
+	ScenarioID string `json:"scenario_id,omitempty"`
+	Voice      string `json:"voice,omitempty"`
+}
+
+// handleRemediate 觸發主代理補修回合。有 scenario_id 時重跑預錄任務並接上補修；
+// 否則對既有沙盒會話最近的一則提醒實際呼叫模型補修，與自由對話共用配額與輪數上限。
+func (s *Server) handleRemediate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "只允許 POST 請求")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if !s.verifyJSONPost(w, r) {
+		return
+	}
+	var req remediateRequest
+	if !s.decodeRequest(w, r, &req) {
+		return
+	}
+	req.SessionID, req.ScenarioID, req.Voice = strings.TrimSpace(req.SessionID), strings.TrimSpace(req.ScenarioID), strings.TrimSpace(req.Voice)
+	if req.ScenarioID != "" {
+		s.serveReplay(w, r, req.ScenarioID, req.Voice, req.SessionID, true)
+		return
+	}
+	if !sessionIDPattern.MatchString(req.SessionID) {
+		writeJSONError(w, http.StatusBadRequest, "invalid_session", "session_id 格式不合法")
+		return
+	}
+	voice := req.Voice
+	if voice == "" {
+		voice = "dry_wit"
+	}
+	if !ValidVoices[voice] {
+		writeJSONError(w, http.StatusBadRequest, "invalid_voice", "不支援的語氣設定")
+		return
+	}
+	if s.cfg.LLM == nil {
+		s.runLiveTurn(w, r, liveTurn{sessionID: req.SessionID, voice: voice, observe: true, remediation: true})
+		return
+	}
+	sig, ok := s.sandbox.lastSignal(req.SessionID, s.cfg.Now().UTC())
+	if !ok {
+		writeJSONError(w, http.StatusConflict, "nothing_to_fix", "這個對話目前沒有需要補修的提醒")
+		return
+	}
+	s.runLiveTurn(w, r, liveTurn{sessionID: req.SessionID, msg: remediationPrompt(sig), voice: voice, observe: true, remediation: true})
+}
+
+func remediationPrompt(sig *SignalPayload) string {
+	var b strings.Builder
+	b.WriteString("請補修剛才被指出的問題：")
+	b.WriteString(clipRunes(sig.Title, 80))
+	if sig.WhatHappened != "" {
+		b.WriteString("。")
+		b.WriteString(clipRunes(sig.WhatHappened, 200))
+	}
+	if sig.VerifyAction != "" {
+		b.WriteString("。請照這個方式查證並回報結果：")
+		b.WriteString(clipRunes(sig.VerifyAction, 120))
+	}
+	return b.String()
+}
+
+func (s *Server) handleObserverLog(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "只允許 GET 請求")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	id := strings.TrimSpace(r.URL.Query().Get("session_id"))
+	if !sessionIDPattern.MatchString(id) {
+		writeJSONError(w, http.StatusBadRequest, "invalid_session", "session_id 格式不合法")
+		return
+	}
+	now := s.cfg.Now().UTC()
+	if !s.lightLimiter.Allow(s.clientIP(r), now) {
+		writeJSONError(w, http.StatusTooManyRequests, "rate_limited", "操作過於頻繁，請稍候再試")
+		return
+	}
+	snap, ok := s.visitors.snapshot(id, now)
+	if !ok {
+		snap = VisitorSnapshot{SessionID: id, Suppressed: []string{}, ReviewEvery: reviewEveryFor(0), BackoffSteps: backoffSteps, Feedback: map[string]int64{}}
+	}
+	writeJSON(w, http.StatusOK, snap)
+}

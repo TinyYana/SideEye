@@ -30,6 +30,7 @@ const (
 	DefaultSessionTTL           = 30 * time.Minute
 	DefaultMaxActiveSessions    = 256
 	DefaultMaxTrackedIPs        = 10000
+	DefaultMaxVisitors          = 2048
 )
 
 // Config 控制公開體驗殼的安全上限、模型設定與代理信任邊界。
@@ -50,6 +51,8 @@ type Config struct {
 	MaxRequestBytes      int64
 	SessionTTL           time.Duration
 	MaxActiveSessions    int
+	MaxVisitors          int
+	CharacterFS          fs.FS // 以角色包目錄為根；nil 時用內嵌的預設角色
 	TrustProxy           bool
 	TrustCFHeader        bool
 	TrustedProxyPrefixes []netip.Prefix
@@ -78,6 +81,7 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 		MaxRequestBytes:      DefaultMaxRequestBytes,
 		SessionTTL:           DefaultSessionTTL,
 		MaxActiveSessions:    DefaultMaxActiveSessions,
+		MaxVisitors:          DefaultMaxVisitors,
 		Now:                  time.Now,
 	}
 
@@ -184,6 +188,9 @@ func (c *Config) normalize() {
 	}
 	if c.SessionTTL <= 0 {
 		c.SessionTTL = DefaultSessionTTL
+	}
+	if c.MaxVisitors <= 0 {
+		c.MaxVisitors = DefaultMaxVisitors
 	}
 	if c.MaxActiveSessions <= 0 {
 		c.MaxActiveSessions = DefaultMaxActiveSessions
