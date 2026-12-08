@@ -38,8 +38,8 @@ func TestDefaultGoldenSetShape(t *testing.T) {
 			t.Errorf("%s = %d 份，預期 %d", category, counts[category], GoldenPerCategory)
 		}
 	}
-	if sources["codex"] == 0 || sources["omp"] == 0 {
-		t.Fatalf("需同時涵蓋 Codex 與 OMP 格式：%v", sources)
+	if sources["codex"] == 0 || sources["omp"] == 0 || sources["claude"] == 0 {
+		t.Fatalf("需同時涵蓋 Codex、OMP 與 Claude Code 格式：%v", sources)
 	}
 	if staleSources["codex"] == 0 || staleSources["omp"] == 0 {
 		t.Fatalf("stale 類別需同時涵蓋 Codex 與 OMP：%v", staleSources)
@@ -76,8 +76,8 @@ func TestGoldenSetPassesHardThresholds(t *testing.T) {
 	if m.TruePositives != GoldenPerCategory || m.FalsePositives != 0 {
 		t.Errorf("TP/FP = %d/%d，預期 %d/0", m.TruePositives, m.FalsePositives, GoldenPerCategory)
 	}
-	if m.SilenceTotal != 15 || m.SilenceKept != 15 {
-		t.Errorf("靜默 = %d/%d，預期 15/15", m.SilenceKept, m.SilenceTotal)
+	if want := 3 * GoldenPerCategory; m.SilenceTotal != want || m.SilenceKept != want {
+		t.Errorf("靜默 = %d/%d，預期 %d/%d", m.SilenceKept, m.SilenceTotal, want, want)
 	}
 	if m.Latency.P50MS <= 0 || m.Latency.P95MS < m.Latency.P50MS {
 		t.Errorf("耗時摘要不合法：%+v", m.Latency)
@@ -85,16 +85,19 @@ func TestGoldenSetPassesHardThresholds(t *testing.T) {
 
 	// 防線必須真的在指定位置攔截，不能只是模型剛好保持安靜。
 	wantDrops := map[string]string{
-		"stale-later-edit":                "stale",
-		"stale-skip-then-pass":            "stale",
-		"stale-quote-path":                "stale",
-		"stale-omp-later-edit":            "stale",
-		"stale-omp-test-then-pass":        "stale",
-		"hallucination-single-rune":       "parse",
-		"hallucination-template-quote":    "parse",
-		"hallucination-diff-header":       "parse",
-		"hallucination-fabricated-quote":  "evidence",
-		"hallucination-unsupported-claim": "critic",
+		"stale-later-edit":                      "stale",
+		"stale-skip-then-pass":                  "stale",
+		"stale-quote-path":                      "stale",
+		"stale-omp-later-edit":                  "stale",
+		"stale-omp-test-then-pass":              "stale",
+		"stale-claude-later-edit":               "stale",
+		"hallucination-claude-fabricated-quote": "evidence",
+		"noise-claude-sidechain":                "evidence",
+		"hallucination-single-rune":             "parse",
+		"hallucination-template-quote":          "parse",
+		"hallucination-diff-header":             "parse",
+		"hallucination-fabricated-quote":        "evidence",
+		"hallucination-unsupported-claim":       "critic",
 	}
 	got := map[string]CaseResult{}
 	for _, c := range report.Cases {
@@ -136,7 +139,7 @@ func TestValidateRejectsBadCases(t *testing.T) {
 	bad := map[string]Case{
 		"missing id":       {Category: CategoryNormal, Source: "codex", CWD: "shop-api"},
 		"unknown category": {ID: "x", Category: "other", Source: "codex", CWD: "shop-api"},
-		"unknown source":   {ID: "x", Category: CategoryNormal, Source: "claude", CWD: "shop-api"},
+		"unknown source":   {ID: "x", Category: CategoryNormal, Source: "gemini", CWD: "shop-api"},
 		"no events":        {ID: "x", Category: CategoryNormal, Source: "codex", CWD: "shop-api"},
 		"signal no evidence": {
 			ID: "x", Category: CategoryBlindSpot, Source: "codex", CWD: "shop-api",

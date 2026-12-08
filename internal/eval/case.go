@@ -41,8 +41,8 @@ const (
 	MaxScriptBytes = 32 << 10
 
 	// GoldenTotal 與 GoldenPerCategory 是內建黃金集必須滿足的規模。
-	GoldenTotal       = 25
-	GoldenPerCategory = 5
+	GoldenTotal       = 30
+	GoldenPerCategory = 6
 )
 
 // Categories 是固定順序的類別清單，報表依此排列。
@@ -67,7 +67,7 @@ var validationTS = time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)
 type Case struct {
 	ID       string            `json:"id"`
 	Category string            `json:"category"`
-	Source   string            `json:"source"` // codex 或 omp
+	Source   string            `json:"source"` // codex、omp 或 claude
 	CWD      string            `json:"cwd"`
 	Env      map[string]string `json:"env,omitempty"`
 	Diffs    []Diff            `json:"diffs,omitempty"`
@@ -117,7 +117,7 @@ type ExpectEvidence struct {
 //go:embed testdata/golden/*.json
 var goldenFiles embed.FS
 
-// DefaultCases 載入內嵌黃金集，並要求 5 類 × 5 份。
+// DefaultCases 載入內嵌黃金集，並要求 5 類 × 6 份（Codex、OMP 與 Claude Code 格式皆有涵蓋）。
 func DefaultCases() ([]Case, error) {
 	cases, err := loadFS(goldenFiles, "testdata/golden", "testdata/golden")
 	if err != nil {
@@ -138,7 +138,7 @@ func DefaultCases() ([]Case, error) {
 	return cases, nil
 }
 
-// LoadDir 載入目錄下的 *.json 案例；不要求 5 類 × 5 份，供自訂資料集使用。
+// LoadDir 載入目錄下的 *.json 案例；不要求 5 類 × 6 份，供自訂資料集使用。
 // 先確認路徑本身，錯誤訊息才帶得出使用者實際傳入的路徑，而不是 os.DirFS 的 "."。
 func LoadDir(dir string) ([]Case, error) {
 	info, err := os.Stat(dir)
@@ -208,8 +208,8 @@ func (c Case) Validate() error {
 	if !categorySet[c.Category] {
 		return fmt.Errorf("category %q 不合法", c.Category)
 	}
-	if c.Source != "codex" && c.Source != "omp" {
-		return fmt.Errorf("source %q 需為 codex 或 omp", c.Source)
+	if c.Source != "codex" && c.Source != "omp" && c.Source != "claude" {
+		return fmt.Errorf("source %q 需為 codex、omp 或 claude", c.Source)
 	}
 	if strings.TrimSpace(c.CWD) == "" {
 		return errors.New("cwd 不可為空")

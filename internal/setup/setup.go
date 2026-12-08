@@ -23,15 +23,28 @@ const HookFormPrefix = ": sideeye-hook-form=1;"
 
 const hookTimeout = 10
 
-var codexHooks = []struct {
-	Event   string
-	Type    string
-	Command string
-}{
-	{"SessionStart", "session_start", HookFormPrefix + " sideeye emit --source codex --event session_start"},
-	{"UserPromptSubmit", "prompt_submit", HookFormPrefix + " sideeye emit --source codex --event prompt_submit"},
-	{"PostToolUse", "tool_step", HookFormPrefix + " sideeye emit --source codex --event tool_step"},
-	{"Stop", "turn_stop", HookFormPrefix + " sideeye emit --source codex --event stop"},
+type hookSpec struct{ Event, Command string }
+
+var codexHooks = []hookSpec{
+	{"SessionStart", HookFormPrefix + " sideeye emit --source codex --event session_start"},
+	{"UserPromptSubmit", HookFormPrefix + " sideeye emit --source codex --event prompt_submit"},
+	{"PostToolUse", HookFormPrefix + " sideeye emit --source codex --event tool_step"},
+	{"Stop", HookFormPrefix + " sideeye emit --source codex --event stop"},
+}
+
+// claudeHooks 刻意前景執行、不用 &：非互動 sh 的非同步命令 stdin 會被導向 /dev/null，payload 會消失。
+// emit 自己有 100ms 讀取與 150ms 轉發的硬上限，2>/dev/null || true 確保任何失敗都不影響宿主。
+// SubagentStop 只在 adapter 對應，不安裝。
+var claudeHooks = []hookSpec{
+	{"SessionStart", claudeCommand("session_start")},
+	{"UserPromptSubmit", claudeCommand("prompt_submit")},
+	{"PostToolUse", claudeCommand("tool_step")},
+	{"Stop", claudeCommand("stop")},
+	{"SessionEnd", claudeCommand("session_end")},
+}
+
+func claudeCommand(event string) string {
+	return HookFormPrefix + " sideeye emit --source claude --event " + event + " 2>/dev/null || true"
 }
 
 // Result 是一次安裝或移除的結果。Changed=false 時檔案完全未改動。
@@ -65,13 +78,40 @@ func OMPHome() string {
 	return filepath.Join(home, ".omp")
 }
 
+// ClaudeHome 解析 CLAUDE_CONFIG_DIR，未設定才退回 ~/.claude。
+func ClaudeHome() string {
+	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
+		return dir
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".claude")
+}
+
 // SideEyeCodexHooks 在 codexHome/hooks.json 上安裝或移除 SideEye 的四個 hooks。
 func SideEyeCodexHooks(codexHome string, remove bool) (Result, error) {
-	path := filepath.Join(codexHome, "hooks.json")
-	res := Result{Path: path}
 	if codexHome == "" {
-		return res, errors.New("Codex 設定目錄不可為空")
+		return Result{}, errors.New("Codex 設定目錄不可為空")
 	}
+	return mergeHooksFile(filepath.Join(codexHome, "hooks.json"), codexHooks, remove, false)
+}
+
+// SideEyeClaudeHooks 在 claudeHome/settings.json 上安裝或移除 SideEye 的五個 hooks。
+// settings.json 的其他頂層欄位（permissions、env、mcpServers 等）與第三方 hook 原樣保留。
+func SideEyeClaudeHooks(claudeHome string, remove bool) (Result, error) {
+	if claudeHome == "" {
+		return Result{}, errors.New("Claude Code 設定目錄不可為空")
+	}
+	return mergeHooksFile(filepath.Join(claudeHome, "settings.json"), claudeHooks, remove, true)
+}
+
+// mergeHooksFile 以非破壞方式在 JSON 設定檔的 hooks 物件尾端 append SideEye 群組，
+// 或精準移除 SideEye 認領的項目。Codex hooks.json 與 Claude settings.json 共用。
+// indent 用在人會手動維護的 settings.json，輸出兩格縮排；hooks.json 維持緊湊。
+func mergeHooksFile(path string, specs []hookSpec, remove, indent bool) (Result, error) {
+	res := Result{Path: path}
 	lock, err := lockfile.Acquire(path + ".lock")
 	if err != nil {
 		return res, fmt.Errorf("%s 正由其他程序更新：%w", path, err)
@@ -110,7 +150,7 @@ func SideEyeCodexHooks(codexHome string, remove bool) (Result, error) {
 	}
 
 	changed := false
-	for _, h := range codexHooks {
+	for _, h := range specs {
 		eventRaw, exists := hooks[h.Event]
 		var groups []json.RawMessage
 		if exists {
@@ -130,7 +170,7 @@ func SideEyeCodexHooks(codexHome string, remove bool) (Result, error) {
 			delete(hooks, h.Event)
 			continue
 		}
-		encoded, err := json.Marshal(next)
+		encoded, err := marshalCompact(next)
 		if err != nil {
 			return res, err
 		}
@@ -140,11 +180,10 @@ func SideEyeCodexHooks(codexHome string, remove bool) (Result, error) {
 		return res, nil
 	}
 	top["hooks"] = mustMarshal(hooks)
-	encoded, err := json.Marshal(top)
+	encoded, err := marshalTop(top, indent)
 	if err != nil {
 		return res, err
 	}
-	encoded = append(encoded, '\n')
 	// 寫前備份契約：真實 .sideeye.bak 必須先寫成功，才可替換 hooks.json。
 	if existed {
 		if err := writeAtomicVerified(path+".sideeye.bak", data, 0o600, nil); err != nil {
@@ -284,15 +323,44 @@ func sideEyeGroup(command string) (json.RawMessage, error) {
 			"type": "command", "command": command, "timeout": hookTimeout,
 		}},
 	}
-	return json.Marshal(group)
+	return marshalCompact(group)
 }
 
 func mustMarshal(v any) json.RawMessage {
-	b, err := json.Marshal(v)
+	b, err := marshalCompact(v)
 	if err != nil {
 		panic(err) // 只用在 map 與 RawMessage，編碼不會失敗
 	}
 	return b
+}
+
+// marshalCompact 不做 HTML 跳脫：使用者與第三方 hook 的 > 與 & 不應被改寫成 \u003e 與 \u0026。
+func marshalCompact(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(buf.Bytes(), "\n"), nil
+}
+
+// marshalTop 輸出結尾換行的 JSON；indent 時為兩格縮排。頂層鍵依字母排序，語意與原檔相同。
+func marshalTop(v any, indent bool) ([]byte, error) {
+	compact, err := marshalCompact(v)
+	if err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	if indent {
+		if err := json.Indent(&out, compact, "", "  "); err != nil {
+			return nil, err
+		}
+	} else {
+		out.Write(compact)
+	}
+	out.WriteByte('\n')
+	return out.Bytes(), nil
 }
 
 func fileMode(path string, fallback os.FileMode) os.FileMode {

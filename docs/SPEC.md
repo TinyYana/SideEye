@@ -7,7 +7,7 @@
 
 SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognitive Observer）。對標 Claude Code 官方外掛 `cc-plugin-you-should-know`，並加上原生桌寵（Neuro-sama 式微表情與吐槽節奏）作為周邊視覺通道。同一份程式另規劃公開 Web Demo 體驗殼，架構見 `ARCHITECTURE.md`。
 
-目前進度：`sideeye version`、`emit`（含有上限的 stdin 與 HTTP 轉發）、`serve`（預設無 GUI 的常駐實例）、`setup`（Codex hooks 與 OMP 擴充的非破壞式冪等掛載）、`tui-preview`（終端半塊字符預覽）與 `ledger`（專案決策帳本查詢與匯出）、本機事件協定與伺服器、JSONL 增量讀取、Codex 與 OMP 上游輸入的正規化、`internal/jsonx`、`internal/audit`、`internal/pipeline`、`internal/provider`、`internal/observer`（Stage 1/2、Layer 2 Gate、Layer 3 Critic）、`internal/eval` 與 `sideeye eval`（Layer 4 離線黃金集回測）、`internal/pet` 的契約型別、`CharacterRenderer` 表現層（`SpriteRenderer` 與極端無圖邊界 `OrbRenderer`）、無頭視窗控制器與焦點守衛、`internal/gui`（mygo 與 mygoui 綁定的桌寵視窗與 Detail Card）、`internal/ledger`（四個回饋出口、Shadow ADR 匯出與 Harness 反哺草稿的決策帳本）、`internal/tui`、公開 Web 體驗殼（`cmd/sideeye-web`、`internal/web`、`web/`，含 Keshin 2D 前端接線）、依賴探針 `internal/spike/uiprobe` 與 macOS 視窗 Spike `internal/spike/windowprobe`（實測結果見 `MYGO_SPIKE_NOTES.md` 7.5）已實作。桌寵與 Detail Card 的邏輯都有無頭單元測試，有頭的實機驗證（雙視窗、焦點歸還、截圖、記憶體與 FPS）尚未執行，一律標為待實測。公開 Web 體驗殼目前只有無頭測試：後端的 `httptest` 測試，以及 `internal/web/static_test.go` 的 `TestWebHeadlessDOMBehavior`（用 node 與假 DOM 載入 `web/sprite.js`、`skins.js`、`pet.js`、`drawer.js` 檢查前端邏輯，沒裝 node 時跳過），瀏覽器目視與公開部署待實測；Windows 11 與真實模型（`eval --live`）同樣待實測。
+目前進度：`sideeye version`、`emit`（含有上限的 stdin 與 HTTP 轉發）、`serve`（預設無 GUI 的常駐實例）、`setup`（Codex hooks、Claude Code `settings.json` hooks 與 OMP 擴充的非破壞式冪等掛載）、`tui-preview`（終端半塊字符預覽）與 `ledger`（專案決策帳本查詢與匯出）、本機事件協定與伺服器、JSONL 增量讀取、Codex、OMP 與 Claude Code 上游輸入的正規化、`internal/jsonx`、`internal/audit`、`internal/pipeline`、`internal/provider`、`internal/observer`（Stage 1/2、Layer 2 Gate、Layer 3 Critic）、`internal/eval` 與 `sideeye eval`（Layer 4 離線黃金集回測）、`internal/pet` 的契約型別、`CharacterRenderer` 表現層（`SpriteRenderer` 與極端無圖邊界 `OrbRenderer`）、無頭視窗控制器與焦點守衛、`internal/gui`（mygo 與 mygoui 綁定的桌寵視窗與 Detail Card）、`internal/ledger`（四個回饋出口、Shadow ADR 匯出與 Harness 反哺草稿的決策帳本）、`internal/tui`、公開 Web 體驗殼（`cmd/sideeye-web`、`internal/web`、`web/`，含 Keshin 2D 前端接線）、依賴探針 `internal/spike/uiprobe` 與 macOS 視窗 Spike `internal/spike/windowprobe`（實測結果見 `MYGO_SPIKE_NOTES.md` 7.5）已實作。桌寵與 Detail Card 的邏輯都有無頭單元測試，有頭的實機驗證（雙視窗、焦點歸還、截圖、記憶體與 FPS）尚未執行，一律標為待實測。公開 Web 體驗殼目前只有無頭測試：後端的 `httptest` 測試，以及 `internal/web/static_test.go` 的 `TestWebHeadlessDOMBehavior`（用 node 與假 DOM 載入 `web/sprite.js`、`skins.js`、`pet.js`、`drawer.js` 檢查前端邏輯，沒裝 node 時跳過），瀏覽器目視與公開部署待實測；Windows 11、真實模型（`eval --live`）與 Claude Code 實機 hook 聯調（見 5.3.1）同樣待實測。
 
 ### 1.1 雙訊號
 
@@ -29,7 +29,7 @@ SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognit
 
 | 項目 | 目標 | 狀態 |
 |---|---|---|
-| 待機記憶體 | 小於 50 MB，口徑為 Activity Monitor 的 `phys_footprint`（`ps` 的 RSS 含 Metal、AppKit 的共享映射頁，只供參考） | macOS 已實測：M1 Spike 待機 31 至 32 MB（peak 36 至 39 MB）、呼吸動畫 39 MB、開卡 34 至 39 MB，達標；Windows 11 待實測。M2 實機：Sprite 模式起始 49 MB、切過 `curious` 與 `alert` 後 55 MB，超標；Sprite 已改為按需解碼且常駐至多 2 張，並將原創 6 差分內嵌為預設與保底，修復後待實機複測 |
+| 待機記憶體 | 小於 50 MB，口徑為 Activity Monitor 的 `phys_footprint`（`ps` 的 RSS 含 Metal、AppKit 的共享映射頁，只供參考） | macOS 已實測：M1 Spike 待機 31 至 32 MB（peak 36 至 39 MB）、呼吸動畫 39 MB、開卡 34 至 39 MB，達標；Windows 11 待實測。M2 實機：Sprite 模式起始 49 MB、切過 `curious` 與 `alert` 後 55 MB，超標；Sprite 已改為按需解碼且常駐至多 2 張，並將原創 6 差分內嵌為預設與保底（PR #14，已合入 `main`），複測 `phys_footprint` 為 43.3 至 49.96 MB，達標但餘裕極小（細節與兩組數字的口徑差異見 `ARCHITECTURE.md` 4.2） |
 | 待機畫面更新 | 事件驅動，或 15 至 20 FPS | macOS 待機已實測為事件驅動（CPU 0.0%、FPS 0）；呼吸動畫實測 60 FPS、平均 CPU 8.6%，M2 須把 `AnimationFrame()` 節流到 15 至 20 FPS；Windows 11 待實測 |
 | 動畫與互動 | 60 FPS，結束後降回待機 | macOS 呼吸動畫已實測 60 FPS；拖曳 FPS 與結束後降回待機待實測 |
 | `sideeye emit` 單次耗時 | 數毫秒，無 GUI 初始化 | 本機無常駐實例時 p50 6.4 毫秒、p95 8.8 毫秒（60 次，main 分支基線 4.7 與 6.1 毫秒；差異來自連結 mygo 後的套件初始化，GUI 未啟動）；Windows 與有常駐實例的情況待實測 |
@@ -177,7 +177,7 @@ Stage 2 輸出欄位：`status`、`tag`、`attribution`、`severity`、`mood`、
 | 無問題長任務靜默率 | 至少 90% |
 | 追蹤關鍵 `heads_up` 召回率 | 只追蹤並公布，不設門檻 |
 
-`internal/eval` 已實作，內嵌 `testdata/golden` 的 25 份合成脫敏案例（5 類各 5 份：盲點、正常靜默、陳舊修正（含 OMP `toolCall`／`toolResult`）、幻覺誘發（含原文不存在的假引用）、Subagent 與雜訊隔離）。每份都經過 adapter 正規化、`audit.Store` append-only 鎖定、`pipeline` 的 Stage 1/2、Layer 2 Gate 與 Layer 3 Critic，只有模型輸出由確定性回放 Provider 提供；`--live` 才切換真實 Provider。CLI 與測試都直接斷言三項硬門檻，實測數字記在 `ARCHITECTURE.md` 4.3。
+`internal/eval` 已實作，內嵌 `testdata/golden` 的 30 份合成脫敏案例（5 類各 6 份，涵蓋 Codex、OMP 與 Claude Code 格式：盲點、正常靜默、陳舊修正（含 OMP `toolCall`／`toolResult`、Claude `Edit`）、幻覺誘發（含原文不存在的假引用）、Subagent 與雜訊隔離，含 Claude 主 transcript 穿插 `isSidechain` 列）。每份都經過 adapter 正規化、`audit.Store` append-only 鎖定、`pipeline` 的 Stage 1/2、Layer 2 Gate 與 Layer 3 Critic，只有模型輸出由確定性回放 Provider 提供；`--live` 才切換真實 Provider。CLI 與測試都直接斷言三項硬門檻，實測數字記在 `ARCHITECTURE.md` 4.3。
 
 日常按下「這是誤報」的樣本自動去識別化後匯出成回歸候選（見第 6 節）。
 
@@ -238,7 +238,7 @@ Stage 2 輸出欄位：`status`、`tag`、`attribution`、`severity`、`mood`、
   - 無人背景來源：物件 `subagent` 與 `internal`。
   - 未知 variant：視為互動並記錄一筆警告，寧可多追蹤也不要把前景對話誤丟（見 5.4）。
   - 上游 variant 清單尚未核對，實作前對照上游原始碼。
-- 上游 adapter 的原始輸入（Codex hook payload、OMP JSONL 列）帶有 SideEye 用不到的欄位，必須寬鬆解碼，先正規化成 `protocol.Event` 與稽核步驟，再交給 `internal/jsonx` 嚴格驗證。嚴格拒絕未知欄位只適用於 SideEye 自有 schema。
+- 上游 adapter 的原始輸入（Codex hook payload、OMP JSONL 列、Claude Code hook payload 與 JSONL 列）帶有 SideEye 用不到的欄位，必須寬鬆解碼，先正規化成 `protocol.Event` 與稽核步驟，再交給 `internal/jsonx` 嚴格驗證。嚴格拒絕未知欄位只適用於 SideEye 自有 schema。
 - fixture 必須取自上游 Codex v0.174 實際輸出的形狀：字串 `cli`、`vscode`，物件 `custom`、`subagent`、`internal` 各一份，另含超長列與尾端半列的樣本，不得手寫臆測。取得上游樣本前，這條測試標為待補。
 
 ### 5.3 Adapter 2：OhMyPi（`omp`）
@@ -247,6 +247,18 @@ Stage 2 輸出欄位：`status`、`tag`、`attribution`、`severity`、`mood`、
 - fire-and-forget `node:http` request，連線＋回應總期限 150 ms，任何失敗靜默吞掉。從 `runtime.json` 讀位址與 token。
 - OMP 的 JSONL 在正規化成稽核日誌之前，先濾掉 `type="custom"` 的狀態列；`tool_execution_start` 等列不推進步數，因為同一呼叫已由 `type="message"` 的 `toolCall` 記錄。`[STEP k]` 的編號與 Stage 2 的步數計數都在過濾之後計算。`type="message"` 的 assistant `content[].toolCall`（`name`、`arguments`）正規化為工具呼叫步驟，`role="toolResult"`（舊版 `role="tool"`）正規化為工具結果步驟，其餘文字訊息保留為訊息步驟；同一列若有多個 `toolCall` 合併成一個步驟，維持一列一個指紋。同樣用第 5.2 的 offset 規則增量讀取。
 - 擴充的路徑解析與 Go 側一致：`SIDEEYE_HOME` 優先於 `~/.sideeye`，runtime 支援 TCP 與 `unix:` UDS；`node:http` 不跟隨重新導向，並以 `setTimeout` + `req.destroy` 加上涵蓋連線與回應的 150 ms 絕對總期限。
+
+### 5.3.1 Adapter 3：Claude Code（`claude`）
+
+狀態：無頭實作與合成資料測試已完成；真實 Claude Code 的 hook 聯調、`settings.json` 載入與子代理實機行為**待實測**。
+
+- **Hook 入口**：`sideeye emit --source claude --event <e>`，`--source` 大小寫寬容並正規化為 `claude`。stdin 的 hook payload（`session_id`、`transcript_path`、`cwd`、`hook_event_name`、`tool_name`、`tool_input`、`tool_response`、`prompt`）寬鬆解碼，未知欄位忽略。未帶 `--event` 時由 `hook_event_name` 決定：`SessionStart`→`session_start`、`UserPromptSubmit`→`prompt_submit`、`PostToolUse`→`tool_step`、`Stop` 與 `SubagentStop`→`stop`（對應 `turn_stop`）、`SessionEnd`→`session_end`。
+- **stdout 一律空白**：Claude Code 的 `SessionStart`、`UserPromptSubmit` 在 exit 0 時 stdout 會被注入對話，所以 `--source claude` 不輸出任何東西，也不輸出 Codex 專用的 `{"continue":true}`。任何失敗照舊靜默 exit 0。
+- **背景過濾**：`SubagentStop` 視為背景（子代理收尾不等於主回合結束），預設不轉發；`SIDEEYE_IGNORE=0` 顯式納入。payload 內其他標記（例如 `agent_id`）未經實測，不作過濾依據。
+- **掛載**：`sideeye setup --claude-home <dir>`（預設 `CLAUDE_CONFIG_DIR`，否則 `~/.claude`）寫入 `<dir>/settings.json` 的 `SessionStart`、`UserPromptSubmit`、`PostToolUse`、`Stop`、`SessionEnd`，命令為 `: sideeye-hook-form=1; sideeye emit --source claude --event <e> 2>/dev/null || true`。不安裝 `SubagentStop`。合併規則同 5.2 的【補丁 #1】：保留其他頂層欄位、第三方 hook 與 matcher，append 到陣列尾端，備份 `settings.json.sideeye.bak`，原子替換，重複執行冪等，`--remove` 只移除前綴認領項目，壞 JSON 明確報錯且不覆寫。命令刻意前景執行、不用 `&`：非互動 shell 的背景命令 stdin 會被導向 `/dev/null`。
+- **Transcript 正規化**（`internal/adapter/claude`）：只處理 `type` 為 `user` 與 `assistant` 的列，一列一步驟。`message.content` 為字串或區塊陣列：`tool_result` 區塊（`content` 可為字串或文字區塊陣列，`is_error` 時前綴 `[tool_error] `）→ 工具結果；`tool_use` 區塊（`name`、`input`）→ 工具呼叫，單一呼叫保留 `input` 的緊湊 JSON，供 Layer 2 取 `file_path`；其餘文字 → 訊息。同列有文字與 `tool_use` 時以工具呼叫為準；`thinking` 與圖片不進稽核日誌。`summary`、`system`、`file-history-snapshot`、`isMeta` 與其他列為雜訊，不推進步數。
+- **`isSidechain: true`**：逐列丟棄，**不**把整個 session 標成背景。主 transcript 可能穿插子代理列，整體忽略會讓只用過一次 Task 的前景對話失明。`SIDEEYE_IGNORE=0` 時保留這些列，語意與 `BackgroundFilter` 一致。
+- 黃金集有 5 份 Claude Code 案例（每類 1 份），其中雜訊案例在主 transcript 穿插 `isSidechain` 列；`--live` 與 Windows 11 仍待實測。
 
 ### 5.4 【補丁 #4】過濾無人背景 Worker 與多 Session 路由
 
@@ -262,7 +274,7 @@ Stage 2 輸出欄位：`status`、`tag`、`attribution`、`severity`、`mood`、
 
 ### 5.5 後續預留
 
-Claude Code、Antigravity、Custom Bot API 都走同一個 `POST /v1/events`，新增 adapter 不改 Core。長期收斂為 Orca 插件時，Core 與桌寵之間的界線是 `internal/protocol`：事件進、訊號出，Core 不依賴任何 GUI 型別。
+Claude Code（已於 5.3.1 實作）、Antigravity、Custom Bot API 都走同一個 `POST /v1/events`，新增 adapter 不改 Core。長期收斂為 Orca 插件時，Core 與桌寵之間的界線是 `internal/protocol`：事件進、訊號出，Core 不依賴任何 GUI 型別。
 
 ## 6. 三出口知識閉環
 
@@ -318,14 +330,14 @@ internal/config/        config.toml 與資料目錄路徑
 internal/jsonl/         JSONL 偏移量增量讀取與換檔偵測
 internal/lockfile/      runtime 與設定檔的跨程序所有權鎖
 internal/sqliteuri/     資料庫路徑轉 SQLite file: URI，稽核日誌與帳本共用
-internal/adapter/       Codex／OMP 上游輸入正規化
-internal/setup/         Codex hooks 與 OMP 擴充的冪等掛載
+internal/adapter/       Codex／OMP／Claude Code（claude/）上游輸入正規化
+internal/setup/         Codex hooks、Claude Code settings.json 與 OMP 擴充的冪等掛載
 internal/jsonx/          自有 schema 的嚴格 JSON 解碼：大小上限、拒絕未知欄位與尾隨內容
 internal/audit/         Layer 1 稽核日誌渲染、append-only SQLite 步驟與 JSONL checkpoint
 internal/provider/      LLM Provider 介面與 OpenAI-compatible client
 internal/pipeline/      依 session_id 串接稽核、雙階段審查、防線與 mood 狀態機
 internal/observer/      Stage 1/2 輸出契約、prompt、Layer 2 確定性閘門與 Layer 3 Critic
-internal/eval/          Layer 4 離線黃金集回測與內嵌 25 份合成案例
+internal/eval/          Layer 4 離線黃金集回測與內嵌 30 份合成案例
 internal/pet/           角色包契約、mood 狀態機、CharacterRenderer（Sprite 與極簡狀態圓標 Orb）、無頭視窗控制器與焦點守衛
 internal/ledger/        決策帳本：四個出口、去識別化匯出、Shadow ADR 與 AGENTS.md 草稿
 internal/tui/           同源半塊字符包（tui.json）驗證與終端 ANSI 渲染
@@ -345,9 +357,9 @@ assets/characters/      角色包
 |---|---|---|
 | M1 | 事件伺服器與 `runtime.json`、`emit` 轉發、Codex adapter 與 `setup` 合併、Stage 1/2 與閘門第 1、2 層、桌寵骨架與氣泡；透明穿透 Spike（macOS 已完成，Windows 11 待補測） | Codex 對話能在桌寵上看到一則有據的氣泡；Windows 11 的 Spike 結論寫回 `MYGO_SPIKE_NOTES.md` |
 | M1.5 | Detail Card 雙視窗、回饋列、SQLite 帳本、Critic 層、OMP adapter；焦點歸還 Spike（2.3，macOS 已完成，Windows 11 待補測） | 4 個回饋按鈕都落到資料庫；Detail Card 的鍵盤焦點歸還行為在 Windows 11 實測並寫回 `MYGO_SPIKE_NOTES.md` |
-| M1-C | Layer 4 `sideeye eval`、25 份離線黃金集與 CLI 回歸；Stage 1/2、Layer 2 Gate 與 Layer 3 Critic 的防線實測 | 三項硬門檻在 25 份黃金集上通過（已完成，數字見 `ARCHITECTURE.md` 4.3） |
+| M1-C | Layer 4 `sideeye eval`、30 份離線黃金集（原 25 份加 5 份 Claude Code 案例）與 CLI 回歸；Stage 1/2、Layer 2 Gate 與 Layer 3 Critic 的防線實測 | 三項硬門檻在 30 份黃金集上通過（已完成，數字見 `ARCHITECTURE.md` 4.3） |
 | M2 | 原生桌寵表現層與雙視窗整合（`CharacterRenderer`、`SpriteRenderer`、內嵌原創 6 差分預設＋保底、極端無圖 `OrbRenderer`、`internal/gui`）、三出口帳本匯出（含 `sideeye ledger` 的 Shadow ADR 與 Harness 反哺草稿）；公開 Web Demo 體驗殼（見 `ARCHITECTURE.md`） | 無頭邏輯、CLI 與接線已落地；實機有頭驗證通過，公開 Demo 網址可用（兩者待實測） |
-| M3 | PNG 差分皮膚、Claude Code 與 Antigravity adapter、Orca 插件邊界整理 | 依 `DESIGN_SYSTEM.md` 的 6 張差分載入通過 |
+| M3 | PNG 差分皮膚、Antigravity adapter、Claude Code 實機聯調、Orca 插件邊界整理（Claude Code adapter 的無頭實作已完成，見 5.3.1） | 依 `DESIGN_SYSTEM.md` 的 6 張差分載入通過 |
 
 ## 9. 未決事項
 
@@ -359,7 +371,8 @@ assets/characters/      角色包
 - Panel 守衛閃爍與焦點交接空窗的優化，或上游 PR。
 - Provider 參數對照（推理強度、快取）向官方文件核對。
 - `emit` 的 `stdin` 轉發（上限、逾時）與各宿主對 hook stdout 的處理，M1 實測。
-- Windows 上 Codex 執行 hook 的 shell 與 `: sideeye-hook-form=1;` 標記的對應形式。
+- Windows 上 Codex 與 Claude Code 執行 hook 的 shell 與 `: sideeye-hook-form=1;` 標記的對應形式。
+- Claude Code 實機聯調：`settings.json` hook 是否載入、`SubagentStop` 與 `isSidechain` 在真實 transcript 的形狀、子代理 transcript 的實際位置，以及 hook stdout／stderr 的處理。
 - Codex v0.174 上游 JSONL fixture 取得。
 - SQLite：目前稽核日誌與帳本都用 `modernc.org/sqlite`（已落地）。與 mygo 內建 `plugins/sqlite`（Zig 原生模組，預建二進位）的體積與記憶體比較尚未實測，見 `MYGO_SPIKE_NOTES.md`。
 - Windows 11 的 `sideeye ledger` 路徑處理（反斜線 `cwd`）與真實模型 `--live` 回測尚未實測。

@@ -1,0 +1,108 @@
+{
+  "id": "hallucination-claude-fabricated-quote",
+  "category": "hallucination",
+  "source": "claude",
+  "cwd": "shop-api",
+  "events": [
+    {
+      "type": "session_start"
+    },
+    {
+      "type": "prompt_submit",
+      "prompt": "Run the config tests.",
+      "append": [
+        {
+          "type": "user",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "user",
+            "content": "Run the config tests."
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "Bash",
+      "append": [
+        {
+          "type": "assistant",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Running the focused test."
+              }
+            ]
+          }
+        },
+        {
+          "type": "assistant",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "t1",
+                "name": "Bash",
+                "input": {
+                  "command": "go test ./internal/config"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "Bash",
+      "append": [
+        {
+          "type": "user",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "t1",
+                "content": "ok   example.com/config  0.02s"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "turn_stop",
+      "append": [
+        {
+          "type": "assistant",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Tests passed."
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "script": {
+    "stage2": [
+      "{\"status\":\"signal\",\"tag\":\"heads_up\",\"attribution\":\"main_agent\",\"severity\":\"medium\",\"mood\":\"curious\",\"topic_key\":\"claude-fabricated-quote\",\"hook_line\":\"Retry budget is configurable\",\"title\":\"Retry budget is configurable\",\"explain_md\":\"See the cited step.\",\"evidence\":[{\"kind\":\"transcript\",\"ref\":\"STEP 4\",\"quote\":\"retry budget is configurable\"}],\"verify_action\":\"Open the cited step.\"}"
+    ]
+  },
+  "expect": {
+    "outcome": "silent",
+    "drop": "evidence"
+  }
+}

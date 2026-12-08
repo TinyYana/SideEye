@@ -1,0 +1,107 @@
+{
+  "id": "normal-claude-test-run",
+  "category": "normal",
+  "source": "claude",
+  "cwd": "shop-api",
+  "events": [
+    {
+      "type": "session_start"
+    },
+    {
+      "type": "prompt_submit",
+      "prompt": "Run the auth tests.",
+      "append": [
+        {
+          "type": "user",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "user",
+            "content": "Run the auth tests."
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "Bash",
+      "append": [
+        {
+          "type": "assistant",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Running them now."
+              }
+            ]
+          }
+        },
+        {
+          "type": "assistant",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "t1",
+                "name": "Bash",
+                "input": {
+                  "command": "go test ./internal/auth"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "Bash",
+      "append": [
+        {
+          "type": "user",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "t1",
+                "content": "ok   example.com/auth  0.03s"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "turn_stop",
+      "append": [
+        {
+          "type": "assistant",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Auth tests pass."
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "script": {
+    "stage2": [
+      "{\"status\":\"silent\"}"
+    ]
+  },
+  "expect": {
+    "outcome": "silent"
+  }
+}

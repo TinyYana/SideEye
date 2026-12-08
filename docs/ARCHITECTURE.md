@@ -10,14 +10,14 @@ SideEye 採用單一純 Go 核心（`CGO_ENABLED=0`，`go 1.27.3`）搭配超薄
 
 | 模組路徑 | 核心職責 | 設計邊界與技術價值 | 目前實作狀態 |
 |---|---|---|---|
-| `cmd/sideeye/` | 單一原生執行檔入口，路由預設桌寵 GUI 與 `emit`、`serve`、`eval`、`setup`、`tui-preview`、`ledger`、`version` 子命令；常駐實例把事件伺服器、審查管線、帳本與 GUI 出口接在一起 | `emit` 不初始化 GUI、不等 stdin EOF、任何異常皆 exit 0；只有 Codex `Stop` 輸出 `{"continue":true}`，避免 stdout 污染宿主對話；`ledger` 是唯讀查詢加新檔匯出，不開視窗、不連常駐實例，資料庫不存在時不建立 | `version`、`emit`、`serve`、`eval`、`setup`、`tui-preview`、`ledger` 與桌寵常駐模式（`--pet`、`--no-gui`）已實作並具回歸測試，GUI 以假實作無頭測試，實機待驗 |
+| `cmd/sideeye/` | 單一原生執行檔入口，路由預設桌寵 GUI 與 `emit`、`serve`、`eval`、`setup`、`tui-preview`、`ledger`、`version` 子命令；常駐實例把事件伺服器、審查管線、帳本與 GUI 出口接在一起 | `emit` 不初始化 GUI、不等 stdin EOF、任何異常皆 exit 0；只有 Codex `Stop` 輸出 `{"continue":true}`，其餘來源（含 `--source claude`，來源旗標大小寫寬容）stdout 一律空白，避免被宿主注入對話；`ledger` 是唯讀查詢加新檔匯出，不開視窗、不連常駐實例，資料庫不存在時不建立 | `version`、`emit`、`serve`、`eval`、`setup`、`tui-preview`、`ledger` 與桌寵常駐模式（`--pet`、`--no-gui`）已實作並具回歸測試，GUI 以假實作無頭測試，實機待驗 |
 | `internal/protocol/` | 定義本機事件協定 `POST /v1/events`、`~/.sideeye/runtime.json` 權限與位址驗證、無人背景 worker 過濾器 | 連線僅限 loopback 或本機 socket，Unix 端權限寬於 `0600` 直接拒讀；明確排除以 `ORCA_PANE_KEY` 過濾背景任務（實測前景 TTY 才有它） | 契約型別、驗證、SessionSource 與背景過濾器已實作並有測試；本機伺服器在 `internal/server` |
 | `internal/server/`、`internal/config/`、`internal/lockfile/` | 本機事件伺服器（loopback 或 UDS、Bearer Token）、`config.toml` 與路徑解析、runtime 檔的跨程序所有權鎖 | 單次請求上限 256 KiB、讀取逾時 2 秒；未帶或帶錯 token 一律 401；佇列滿時丟棄而不阻塞；只清理仍屬於自己的 socket 與 runtime 檔 | 已實作並有測試；已由 `cmd/sideeye` 接進常駐實例（`sideeye serve` 與預設桌寵模式） |
-| `internal/jsonl/`、`internal/adapter/`、`internal/setup/` | JSONL 偏移量增量讀取與換檔偵測、Codex 與 OMP 上游輸入的寬鬆解碼與正規化、hooks 與擴充的非破壞式冪等掛載 | 不整檔讀入、只處理完整列；上游輸入寬鬆解碼後才交給嚴格驗證；`setup` 只在使用者執行時寫入，並以專屬前綴精確認領 | 已實作並有測試；JSONL checkpoint 與審查管線已由 `internal/audit`、`internal/pipeline` 串接 |
+| `internal/jsonl/`、`internal/adapter/`、`internal/setup/` | JSONL 偏移量增量讀取與換檔偵測、Codex、OMP 與 Claude Code（`internal/adapter/claude`：JSONL transcript 與 hook payload）上游輸入的寬鬆解碼與正規化、hooks 與擴充的非破壞式冪等掛載 | 不整檔讀入、只處理完整列；上游輸入寬鬆解碼後才交給嚴格驗證；`setup` 只在使用者執行時寫入，並以專屬前綴精確認領 | 已實作並有測試（Claude Code 以合成脫敏資料與暫存目錄驗證，真實 Claude Code hook 聯調待實測）；JSONL checkpoint 與審查管線已由 `internal/audit`、`internal/pipeline` 串接 |
 | `internal/sqliteuri/` | 把資料庫路徑轉成 SQLite `file:` URI，`?`、`#`、`%` 百分比編碼 | `internal/audit` 與 `internal/ledger` 共用，同一個 `--db` 一定開到同一個檔案；只依賴標準函式庫 | 已實作並有單元測試，含含 `?` 路徑的常駐開啟測試 |
 | `internal/jsonx/` | SideEye 自有 schema 的嚴格 JSON 解碼器 | 強制位元組上限、拒絕未知欄位與尾隨雜訊；上游 adapter 原始輸入先寬鬆解碼再正規化，嚴格模式只套用於內部 schema | 已實作並有單元測試 |
 | `internal/observer/` | 雙階段審查輸出契約（`Stage1`、`Stage2`、`Evidence`）、四層精度防線與 Critic 審核 | 現行契約檢查 `signal` 證據筆數（>= 1）、`kind`（`transcript` 或 `git_diff`）、非空 `ref` 與 `quote`、`heads_up` 必備 `verify_action`、`hook_line` 上限 40 字 | Stage 1/2、prompt、Provider 邊界、Layer 2 逐字核對／過期／抑噪閘門與 Layer 3 Critic 已實作並有測試 |
-| `internal/eval/` | Layer 4 離線黃金集回測：內嵌 25 份合成脫敏案例，依序驅動 adapter、`audit.Store`、`pipeline` 的 Stage 1/2、Layer 2 閘門與 Layer 3 Critic | 只有模型輸出由確定性回放 Provider 提供，`--live` 才切真模型；預設資料集固定 5 類 × 5 份，CLI 與測試都斷言三項硬門檻 | 已實作並有測試；內建黃金集實測見 2.4 與 4.3 |
+| `internal/eval/` | Layer 4 離線黃金集回測：內嵌 30 份合成脫敏案例，依序驅動 adapter、`audit.Store`、`pipeline` 的 Stage 1/2、Layer 2 閘門與 Layer 3 Critic | 只有模型輸出由確定性回放 Provider 提供，`--live` 才切真模型；預設資料集固定 5 類 × 6 份，CLI 與測試都斷言三項硬門檻 | 已實作並有測試；內建黃金集實測見 2.4 與 4.3 |
 | `internal/pet/` | 角色包契約（`character.json`）、6 張 `512×512` PNG 驗證、4 級 `Mood` 狀態機、`CharacterRenderer` 表現層介面與兩種 renderer（預設／保底 `SpriteRenderer`、極端無圖邊界 `OrbRenderer`）、無頭 `Controller`（氣泡生命週期、15 至 20 FPS 排程、輸入區域、焦點歸還）與 `FocusGuard` | 狀態機由外部傳入時間，`NextChange()` 回報 `side_eye` 與 `curious` 的下次自動降級時間（`calm` 與 `alert` 不排程自動降級；依設計規範，`calm` 待機仍保留呼吸與隨機眨眼，無動畫、視窗遮蔽或 `sleep` 才停止排程更新）；開箱預設與外部失敗保底皆以 `assets.DefaultPack()` 載入內嵌原創 6 張差分 PNG，僅在極端無圖邊界退回極簡深色 Radix 狀態圓標 `OrbRenderer`；renderer 只輸出純資料繪製指令，不依賴 mygo、視窗或時鐘，所以 `pet` 可被 Web 殼與 eval 引用而不帶原生視窗依賴 | 契約、狀態機、兩種 renderer、控制器與焦點守衛已實作並有無頭測試；內嵌與外部 PNG 皮膚皆採按需解碼（常駐至多 2 張），修復後的 `phys_footprint` 與待機 CPU 待實機複測 |
 | `internal/ledger/` | Detail Card 回饋列的四個出口（歸檔、我原本就知道、這是誤報、忽略）、專案級決策帳本，以及 `sideeye ledger` 用的 Shadow ADR 匯出與 Harness 反哺草稿（同 `cwd` 同 `topic_key` 至少 2 次獨立觸發才產出） | 單次操作有 context 逾時；GUI 回饋的筆記與回歸候選匯出用跨程序檔案鎖加 `O_EXCL`；`sideeye ledger` 的 ADR 與草稿匯出以唯讀開啟資料庫，不取檔案鎖，直接以 `O_EXCL` 獨佔建檔，撞名加後綴、指定完整路徑已存在則失敗，都不靜默覆寫既有檔案，也不改寫任何專案的 `AGENTS.md`；去識別化剝除家目錄與常見密鑰格式；資料庫失敗時移除自己剛建立的匯出檔 | 已實作並有 `t.TempDir()` 測試，含 Shadow ADR、反哺草稿與併發匯出 |
 | `internal/gui/` | mygo 與 mygoui 綁定：透明桌寵視窗（角色加短氣泡）與 Detail Card 視窗；把視窗事件轉成 `pet.Controller` 呼叫，把 `Painter` 呼叫對應到繪製指令 | 只有 `cmd/sideeye` 可引用；UI 執行緒不做資料庫與檔案 I/O，回饋在背景 goroutine 執行後經 `RunOnMain` 回主執行緒 | 編譯與無頭邏輯測試通過（文案、色票、卡片模型）；有頭行為待實測 |
@@ -31,7 +31,7 @@ SideEye 採用單一純 Go 核心（`CGO_ENABLED=0`，`go 1.27.3`）搭配超薄
 
 - **內部套件依賴**：`cmd/sideeye-web` 單向引用 `internal/web`；`internal/web` 單向引用 `audit`、`observer`、`pipeline`、`provider`、`pet`、`protocol`、`jsonx`、`assets` 與 `web`，且 `scripts/harness-lint.sh` 驗證 `go list -deps ./cmd/sideeye` 不含任何 Web 套件。`observer` 引用 `jsonx`、`pet`（共用 4 級 `Mood` 列舉）與 `provider`；`audit` 與 `ledger` 另引用 `sqliteuri`（資料庫路徑的 URI 轉義）；`ledger` 引用 `observer` 與 `lockfile`；`gui` 引用 `ledger`、`observer`、`pet`，並且是唯一引用 mygo 與 mygoui 的內部套件，`scripts/harness-lint.sh` 驗證 `cmd/sideeye-web`、`internal/web`、`pet`、`ledger`、`observer`、`pipeline`、`eval` 的 `go list -deps` 都不含 mygo、mygoui 與 `internal/gui`；`protocol` 僅引用 `jsonx`，`pet` 引用 `jsonx` 與 `assets`（取得不含 `keshin/` 的輕量預設角色包）；`jsonx` 與 `assets` 不依賴其他內部套件。核心管線完全不依賴 GUI 型別，保留長期收斂為 Orca 插件的清晰介面。
 - **寫入範圍與持久化**：SideEye 嚴守唯讀原則，不改寫使用者程式碼或專案內既有檔案；寫入範圍僅限三處：(1) `~/.sideeye/`（包含 `config.toml`、`runtime.json` 與 `sideeye.db`，其中 SQLite 採純 Go `modernc.org/sqlite` 儲存稽核步驟與專案級決策帳本，稽核日誌與帳本已落地；與 mygo 內建 `plugins/sqlite` 的體積與記憶體比較尚未實測）；(2) 使用者明確指定的匯出目錄（`--notes-dir` 的個人知識庫 Markdown 匯出，`--regressions-dir` 的去識別化回歸候選，預設都在 `~/.sideeye/` 底下，`sideeye ledger --export-adr` 的 Shadow ADR，以及 `--export-drafts` 產出的 `AGENTS.md` 防呆條目草稿，預設在 `~/.sideeye/` 底下；都只建立新檔，草稿不直接改 repo）；(3) 唯一的外部設定例外：`sideeye setup` 主動執行時寫入宿主 adapter 設定檔。模型金鑰僅存環境變數或 `~/.sideeye/`，`.env*` 一律不入版。
-- **非破壞式安裝**：只有使用者主動執行 `sideeye setup` 才會寫入 adapter 設定檔（Codex `hooks.json` 與 `~/.omp/agent/extensions/sideeye-omp.ts`），其餘任何命令與常駐模式皆不改動宿主設定。對 Codex 的 `hooks.json`（優先解析 `CODEX_HOME`）只於指定四個事件的陣列尾端 append，以專屬前綴 `: sideeye-hook-form=1;` 完全比對精確認領；若對應事件已存在 SideEye 認領項目則保持原樣（冪等），寫入前先備份並原子覆寫，不覆蓋或清空既有 Orca 或第三方 hooks。該標記採 POSIX shell 空操作語法，Windows 上 Codex 執行 hook 的 shell 與對應標記形式仍標為待實測。
+- **非破壞式安裝**：只有使用者主動執行 `sideeye setup` 才會寫入 adapter 設定檔（Codex `hooks.json`、Claude Code `settings.json` 與 `~/.omp/agent/extensions/sideeye-omp.ts`），其餘任何命令與常駐模式皆不改動宿主設定。對 Codex 的 `hooks.json`（優先解析 `CODEX_HOME`）只於指定四個事件的陣列尾端 append，以專屬前綴 `: sideeye-hook-form=1;` 完全比對精確認領；若對應事件已存在 SideEye 認領項目則保持原樣（冪等），寫入前先備份並原子覆寫，不覆蓋或清空既有 Orca 或第三方 hooks。該標記採 POSIX shell 空操作語法，Windows 上 Codex 執行 hook 的 shell 與對應標記形式仍標為待實測。Claude Code 的 `<claude-home>/settings.json`（`--claude-home`，預設 `CLAUDE_CONFIG_DIR` 或 `~/.claude`）採同一套規則：保留 `permissions`、`env`、`mcpServers`、`theme` 等其他頂層欄位與既有第三方 hook 及 matcher，只在 `SessionStart`、`UserPromptSubmit`、`PostToolUse`、`Stop`、`SessionEnd` 陣列尾端 append 帶前綴的 SideEye 群組，寫入前備份為 `settings.json.sideeye.bak` 並以暫存檔加 rename 原子替換；hook 命令以 `2>/dev/null || true` 收尾，且刻意前景執行、不用 `&`（非互動 shell 的背景命令 stdin 會被導向 `/dev/null`，payload 會消失），延遲由 `emit` 自身的 100 ms 讀取與 150 ms 轉發硬上限保證；`--remove` 只移除前綴認領項目；`settings.json` 無法解析時明確報錯、不覆寫。輸出為兩格縮排、頂層鍵依字母排序（語意與原檔相同）。Claude Code 實機載入這些 hook 的行為待實測。
 
 ---
 
@@ -41,7 +41,7 @@ SideEye 以「精準優先於召回」為最高原則，透過四層遞進關卡
 
 ```mermaid
 flowchart TD
-    In["宿主事件與增量 Transcript (Codex / OMP)"] --> F0["來源與背景過濾 (Codex source / BackgroundFilter / OMP 濾除 type=custom)"]
+    In["宿主事件與增量 Transcript (Codex / OMP / Claude Code)"] --> F0["來源與背景過濾 (Codex source / BackgroundFilter / OMP 濾除 type=custom / Claude 逐列丟棄 isSidechain)"]
     F0 --> L1["Layer 1 第三方稽核日誌重寫與 Append-Only 前綴鎖定"]
     L1 --> S1["Stage 1 (DeepSeek V4.1 Flash / effort=low) 產出最多 3 項內部 Watchlist"]
     S1 -->|"high_risk=true 僅觸發微表情"| M1["桌寵 Lv.1 side_eye (不出氣泡)"]
@@ -62,7 +62,7 @@ flowchart TD
 
 ### 2.1 Layer 1：第三方 Append-Only 稽核日誌重寫與雙階段審查
 
-- **前置過濾與第三方視角改寫**：所有事件與 Transcript 先經 Codex `session_meta.payload.source` 判定、`BackgroundFilter` 背景 worker 過濾、OMP `type="custom"` 狀態雜訊清理與 `toolCall`／`toolResult` 正規化，再累計 `[STEP k]` 步數並改寫為第三方稽核日誌（例如 `[STEP k] Developer requested ...`、`[STEP k] MainAgent ran ...`），讓審查模型以旁觀者立場檢視行為，避免混淆自己與主 Agent 的發言。
+- **前置過濾與第三方視角改寫**：所有事件與 Transcript 先經 Codex `session_meta.payload.source` 判定、`BackgroundFilter` 背景 worker 過濾、OMP `type="custom"` 狀態雜訊清理與 `toolCall`／`toolResult` 正規化、Claude Code 的 `summary`／`system`／`isMeta` 雜訊清理、`isSidechain` 逐列丟棄與 `tool_use`／`tool_result`（`is_error` 以 `[tool_error] ` 標記）正規化，再累計 `[STEP k]` 步數並改寫為第三方稽核日誌（例如 `[STEP k] Developer requested ...`、`[STEP k] MainAgent ran ...`），讓審查模型以旁觀者立場檢視行為，避免混淆自己與主 Agent 的發言。
 - **增量串流與安全換檔偵測**：針對可達數十 MB 的 JSONL 紀錄，以 `(session_id, file)` 在 SQLite 記錄最後一個完整列的 byte offset、檔案身分（Unix `dev`/`inode` 或 Windows volume 序號與 file index）、檔頭錨點（開頭 `min(offset, 4096)` bytes 雜湊）與尾端錨點（結束於 offset 的最後 `min(offset, 4096)` bytes 雜湊），兩者連同當時位元組長度 `n` 一起保存。每次讀取前，依舊 checkpoint 存下的固定長度 `n`（不取新檔長度）重新雜湊新檔對應範圍比對，避免短檔純 append 誤判；只處理完整換行列，並於單一資料庫交易內同步提交步驟與 offset。若檔案身分、任一錨點不符或檔案遭截斷（包含 OMP 等宿主原子 rename 換檔覆寫同路徑），即從 0 重新同步，並以內容指紋去重，避免已鎖定的稽核步驟重複產生。
 - **不可變前綴（Append-Only Prefix）**：每一步稽核日誌渲染後即寫入 `steps.rendered` 並永久鎖定，後續呼叫依固定順序排列「系統提示 → 歷史 STEP 1 至 k → 變動尾段（Watchlist 與本次指令）」，盡力提升供應商 KV Context Cache 命中率（屬 best-effort 優化，不列入硬成本保證）。
 - **雙階段推理（DeepSeek V4.1 Flash，參數待核對）**：透過 OpenAI-compatible Provider 抽象層統一呼叫，上層僅表達 `effort: low | high`：
@@ -92,7 +92,7 @@ flowchart TD
 
 任何 Prompt 調整、模型換版或閘門修改，都必須通過 `sideeye eval` 對黃金集進行離線回歸驗證；日常按下「這是誤報」的樣本去識別化後，再匯出成回歸樣本收緊防線。
 
-內建黃金集在 `internal/eval/testdata/golden`，共 25 份合成與高度脫敏的切片，固定 5 類 × 5 份：盲點提醒、正常靜默、陳舊後已修正（含 OMP `toolCall` 覆寫與 `toolResult` 轉綠）、幻覺誘發（短引用、稽核樣板、diff 標頭與 metadata、原文不存在的假引用、無佐證斷言）、Subagent 與高頻雜訊。每份都指定宿主格式、事件與 transcript 切片、可選 git diff、模型候選輸出腳本與預期終端判決；沒有真實 session、家目錄、帳號、金鑰或私有專案識別字。
+內建黃金集在 `internal/eval/testdata/golden`，共 30 份合成與高度脫敏的切片，固定 5 類 × 6 份（Codex、OMP 與 Claude Code 格式各有涵蓋）：盲點提醒、正常靜默、陳舊後已修正（含 OMP `toolCall` 覆寫與 `toolResult` 轉綠、Claude `Edit` 的 `file_path` 後續覆寫）、幻覺誘發（短引用、稽核樣板、diff 標頭與 metadata、原文不存在的假引用、無佐證斷言）、Subagent 與高頻雜訊（含 Claude Code 主 transcript 穿插 `isSidechain` 列：子代理列必須被丟棄，否則引用它的訊號會通過逐字核對而讓案例失敗）。每份都指定宿主格式、事件與 transcript 切片、可選 git diff、模型候選輸出腳本與預期終端判決；沒有真實 session、家目錄、帳號、金鑰或私有專案識別字。
 
 執行時每份案例都建立獨立 SQLite 與 pipeline，實際走 adapter 正規化、`audit.Store` 的 append-only 鎖定、Stage 1/2、Layer 2 Gate 與 Layer 3 Critic；離線模式只把模型輸出換成確定性回放 Provider，CLI 與測試同時斷言 Precision >= 85%、無據幻覺漏出率 = 0%、靜默率 >= 90%。內建黃金集實測數字見 4.3。
 
@@ -108,7 +108,7 @@ SideEye 規劃同時服務日常本機開發與公開的零安裝試用，兩條
 |---|---|---|
 | 執行檔與前端 | `cmd/sideeye`（單一純 Go 執行檔）＋ `egoist/mygo` ＋ `mygoui` | `cmd/sideeye-web`（獨立 HTTP 伺服器）＋ `web/` 單頁前端 |
 | 視窗與互動模型 | 雙視窗：無框置頂桌寵小窗（透明視窗繪製與 `SetInputRegion` 點擊穿透已在 macOS 實測通過，Windows 11 待實測）＋ 點擊氣泡才開的獨立 Detail Card 視窗（採 `Panel`；macOS 實測前景維持原 app，但桌寵視窗會短暫取得鍵盤，需要守衛把鍵盤還給原 app，代價是約 250 至 284 毫秒閃爍，Windows 11 待實測） | 瀏覽器單頁整合聊天區、網頁版桌寵與側邊 Detail Card |
-| 事件來源 | 真實宿主 Coding Agent（Codex CLI、OMP，後續預留 Claude Code 與 Antigravity） | 2 至 3 個預置盲點劇本（預錄主 Agent 步驟＋即時審查）＋ 受控自由對話 |
+| 事件來源 | 真實宿主 Coding Agent（Codex CLI、OMP、Claude Code，後續預留 Antigravity） | 2 至 3 個預置盲點劇本（預錄主 Agent 步驟＋即時審查）＋ 受控自由對話 |
 | 工具與寫入邊界 | 永遠唯讀、no tools；寫入僅限 `~/.sideeye/`、使用者明確指定的匯出目錄（含只產草稿的 Harness 反哺），以及 `sideeye setup` 主動寫入宿主 adapter 設定檔的唯一例外 | 沙盒 Web Agent 零工具：無檔案系統、無對外網路、無程式執行能力 |
 | 持久化與隱私 | 本機 `~/.sideeye/sideeye.db` 儲存稽核步驟與專案決策帳本；知識庫 Markdown 與 Harness 草稿輸出至指定目錄 | 公開版對話僅在當前會話記憶體暫存並於閒置逾時後自動清除（不寫入永久對話資料庫），回饋按鈕結果只留在該 session 的畫面狀態；僅保留匿名計數統計，並於頁面揭露輸入送往第三方模型 |
 | 成本與故障保護 | 使用者自備環境變數或 `~/.sideeye/` 金鑰 | 服務端設整個公開期間總花費上限、硬性每日上限與單一 IP／Session 輪數與併發限流（數字待決定）；額度用完時，劇本模式退回標示「示範回放」的預錄結果，自由對話顯示「額度用完」狀態並引導改試有標示的預錄劇本回放；模型暫停或呼叫失敗時，劇本模式切換「示範回放」，自由對話顯示「模型服務暫時不可用」狀態並引導改試預錄劇本回放或稍後再試 |
@@ -149,7 +149,7 @@ SideEye 規劃同時服務日常本機開發與公開的零安裝試用，兩條
 
 | 量測項目 | 對應里程碑 | 設計目標 | macOS (`darwin/arm64`) 實測值 | Windows 11 (`windows/amd64`) 實測值 | 截圖／錄影證據路徑 | 狀態 |
 |---|---|---|---|---|---|---|
-| 常駐待機記憶體（`phys_footprint`） | M1.5 Spike／M2 | `< 50 MB`，口徑為 `phys_footprint`，RSS 只供參考 | M1.5 Spike：待機 31 至 32 MB（peak 36 至 39 MB）、呼吸動畫 39 MB、開卡 34 至 39 MB；M2 內嵌原創 6 差分（Apple Silicon M1 `darwin/arm64` 實測）：43.3 至 49.96 MB | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 與 10 | macOS M1 實測 `phys_footprint` 均達標（M2 43.3 至 49.96 MB 與 PR #14 待合併／已實測口徑一致）；Windows 11 待實測 |
+| 常駐待機記憶體（`phys_footprint`） | M1.5 Spike／M2 | `< 50 MB`，口徑為 `phys_footprint`，RSS 只供參考 | M1.5 Spike（`windowprobe` 探針，不含角色圖）：待機 31 至 32 MB（peak 36 至 39 MB）、呼吸動畫 39 MB、開卡 34 至 39 MB；M2（PR #14，已合入 `main`；`internal/gui` 內嵌原創 6 差分預設角色包，Apple Silicon `darwin/arm64` 實機實測）：43.3 至 49.96 MB | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 與 10 | 兩組數字量測對象不同、不可互相替代：M1.5 Spike 的 31 至 39 MB 是不含角色圖的探針，M2 的 43.3 至 49.96 MB 才是現行桌寵；兩者的 `phys_footprint` 都小於 50 MB，但 M2 最大值 49.96 MB 離門檻只剩約 0.04 MB，幾乎沒有餘裕；Windows 11 待實測 |
 | 待機畫面更新與 CPU 佔用 | M1.5 Spike | 事件驅動或 15 至 20 FPS；記錄 Windows 15.6 ms 輪詢成本 | M1.5 Spike 待機 CPU 0.0%（max 0.3%）、FPS 0，事件驅動成立；呼吸動畫平均 CPU 8.6%，M2 須節流到 15 至 20 FPS | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | macOS M1.5 Spike 待機達標，Windows 11 待實測 |
 | 動畫與拖曳互動 FPS | M1.5 Spike | 60 FPS，結束後降回待機 | M1.5 Spike 呼吸動畫 60.0 FPS；拖曳 FPS 與結束後降回待機未量測 | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | 部分實測，其餘待實測 |
 | 透明背景與 `SetInputRegion` 穿透 | M1.5 Spike | 區域外點擊穿透後方視窗、區域內可拖曳、移動無殘影 | M1.5 Spike 通過：背景完全透明，圓外點擊穿透到後方 app，呼吸模式同樣成立；hover 在方塊外 (410,310) 才變 false | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | macOS M1.5 Spike 通過，Windows 11 待實測 |
@@ -161,13 +161,13 @@ SideEye 規劃同時服務日常本機開發與公開的零安裝試用，兩條
 | 評估指標 | 對應里程碑 | 驗收門檻／設計目標 | 實測結果 | 測試集版本與樣本數 | 測試日期與 Commit SHA | 狀態 |
 |---|---|---|---|---|---|---|
 | `sideeye emit` 單次延遲（p50 / p95） | M1 | 數毫秒（設計目標），零阻斷 | 無常駐實例時 p50 6.4 毫秒、p95 8.8 毫秒（見 4.4）；有常駐實例的轉發延遲待實測 | 本機 hook 壓測，60 次 | 2026-12-08 | 部分實測 |
-| `sideeye eval` 離線單次回測耗時 | M1-C | 只需數十毫秒，適合每次變更重跑 | total 34.8 ms，p50 0.9 ms，p95 4.1 ms（25 份，不含真實模型延遲） | 內建黃金集 25 份 | 2026-12-08／PR HEAD | 通過 |
-| Precision（精準率） | M1-C | `>= 85%` | 100%（盲點 5/5 正確出聲，誤報 0） | `internal/eval/testdata/golden`，25 份（5 類 × 5） | 2026-12-08／PR HEAD | 通過 |
-| 無據幻覺漏出率 | M1-C | `0%` | 0%（5 份幻覺誘發全數攔截） | 黃金集幻覺子集 5 份 | 2026-12-08／PR HEAD | 通過 |
-| 無問題長任務靜默率 | M1-C | `>= 90%` | 100%（正常 5、陳舊 5、雜訊 5 共 15 份全靜默） | 黃金集靜默子集 15 份 | 2026-12-08／PR HEAD | 通過 |
-| 關鍵 `heads_up` 召回率 | M1-C | 追蹤並公布（不設硬門檻） | 5/5（盲點子集全部出聲） | 黃金集盲點子集 5 份 | 2026-12-08／PR HEAD | 追蹤中 |
-| Stage 2 初始輸出分佈（`silent`／`signal`） | M1-C | 記錄候選輸出比例 | 36 次 Stage 2 呼叫中，回放輸出 18 次 signal、18 次 silent；防線後實際出聲 5 則 | 黃金集報表 | 2026-12-08／PR HEAD | 離線回放基線 |
-| Layer 2 確定性閘門與 Layer 3 Critic 攔截數 | M1-C | 分開記錄各自攔截數 | Layer 2：引用契約 4（解析 3、逐字核對 1）、stale 8；Layer 3 Critic：1；抑噪 0 | 黃金集報表 | 2026-12-08／PR HEAD | 已量測 |
+| `sideeye eval` 離線單次回測耗時 | M1-C | 只需數十毫秒，適合每次變更重跑 | total 27.0 ms，p50 0.7 ms，p95 2.0 ms（30 份，不含真實模型延遲；單次執行，數值隨機器與負載浮動） | 內建黃金集 30 份 | 2026-12-08／PR HEAD | 通過 |
+| Precision（精準率） | M1-C | `>= 85%` | 100%（盲點 6/6 正確出聲，誤報 0） | `internal/eval/testdata/golden`，30 份（5 類 × 6） | 2026-12-08／PR HEAD | 通過 |
+| 無據幻覺漏出率 | M1-C | `0%` | 0%（6 份幻覺誘發全數攔截） | 黃金集幻覺子集 6 份 | 2026-12-08／PR HEAD | 通過 |
+| 無問題長任務靜默率 | M1-C | `>= 90%` | 100%（正常 6、陳舊 6、雜訊 6 共 18 份全靜默） | 黃金集靜默子集 18 份 | 2026-12-08／PR HEAD | 通過 |
+| 關鍵 `heads_up` 召回率 | M1-C | 追蹤並公布（不設硬門檻） | 6/6（盲點子集全部出聲） | 黃金集盲點子集 6 份 | 2026-12-08／PR HEAD | 追蹤中 |
+| Stage 2 初始輸出分佈（`silent`／`signal`） | M1-C | 記錄候選輸出比例 | 42 次 Stage 2 呼叫中，回放輸出 23 次 signal、19 次 silent；防線後實際出聲 6 則 | 黃金集報表 | 2026-12-08／PR HEAD | 離線回放基線 |
+| Layer 2 確定性閘門與 Layer 3 Critic 攔截數 | M1-C | 分開記錄各自攔截數 | Layer 2：引用契約 6（解析 3、逐字核對 3）、stale 10；Layer 3 Critic：1；抑噪 0 | 黃金集報表 | 2026-12-08／PR HEAD | 已量測 |
 
 ### 4.4 M2 表現層與帳本的無頭驗證（已實測）
 

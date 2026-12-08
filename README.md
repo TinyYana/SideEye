@@ -12,21 +12,21 @@ SideEye 的目標是旁聽 coding agent 的對話，只在有據時用桌寵提�
 |---|---|
 | `sideeye` | 桌寵常駐模式：本機事件伺服器、審查管線、桌寵與 Detail Card。`--no-gui` 退回純伺服器 |
 | `sideeye serve` | 預設無 GUI 的常駐實例；加 `--pet` 等同裸 `sideeye` |
-| `sideeye emit` | 給 adapter 的 hook 入口：任何情況都 exit 0、不等 stdin EOF，只有 Codex `Stop` 輸出 `{"continue":true}` |
-| `sideeye setup` | 非破壞式冪等地掛載 Codex hooks 與 OMP 擴充，只在你主動執行時寫入 |
-| `sideeye eval` | 離線黃金集回測：25 份內建案例跑完整真實管線，輸出 Precision、幻覺漏出率與靜默率；`--live` 改用真實模型 |
+| `sideeye emit` | 給 adapter 的 hook 入口：任何情況都 exit 0、不等 stdin EOF，只有 Codex `Stop` 輸出 `{"continue":true}`，`--source claude` 的 stdout 一律空白 |
+| `sideeye setup` | 非破壞式冪等地掛載 Codex hooks、Claude Code `settings.json` hooks 與 OMP 擴充（`--codex-home`、`--claude-home`、`--omp-home` 可指定目錄，`--remove` 只移除 SideEye 自己的項目），只在你主動執行時寫入 |
+| `sideeye eval` | 離線黃金集回測：30 份內建案例（Codex、OMP、Claude Code 格式）跑完整真實管線，輸出 Precision、幻覺漏出率與靜默率；`--live` 改用真實模型 |
 | `sideeye ledger` | 查詢與匯出某個專案的決策帳本：`--export-adr` 產生 Shadow ADR，`--export-drafts` 把同一主題重複觸發 2 次以上的紀錄寫成 `AGENTS.md` 草稿。只建立新檔，不改寫你的 `AGENTS.md` |
 | `sideeye tui-preview` | 在終端用半塊字符預覽角色 |
 
-核心：Codex、OMP 輸入的正規化與 JSONL 增量讀取、第三方稽核日誌、Stage 1/2 雙階段審查，加上逐字證據、過期與抑噪閘門和對抗式 Critic 的防線；回饋列的四個出口（歸檔、我原本就知道、這是誤報、忽略）寫進本機 SQLite 決策帳本。
+核心：Codex、OMP、Claude Code 輸入的正規化與 JSONL 增量讀取、第三方稽核日誌、Stage 1/2 雙階段審查，加上逐字證據、過期與抑噪閘門和對抗式 Critic 的防線；回饋列的四個出口（歸檔、我原本就知道、這是誤報、忽略）寫進本機 SQLite 決策帳本。
 
 另有公開 Web 體驗殼 `sideeye-web`（`cmd/sideeye-web`、`internal/web`、`web/`）：免金鑰劇本回放、零工具沙盒對話，與原生執行檔單向分離。
 
 ## 驗證範圍
 
-- 已實測：macOS `darwin/arm64` 上的單元與整合測試、三平台（darwin/arm64、windows/amd64、linux/amd64）`CGO_ENABLED=0` 交叉編譯、內建 25 份黃金集離線回測，以及 macOS 上透明穿透、`Panel` 焦點與資源用量的視窗 Spike（見 `docs/MYGO_SPIKE_NOTES.md`）。
-- 待實測：Windows 11 的視窗行為與 `sideeye ledger` 路徑處理、真實模型（`eval --live`）的回測、桌寵有頭實機驗證（雙視窗、焦點歸還、記憶體與 FPS）、公開 Web 體驗殼的瀏覽器目視與正式部署。
-- 規劃中：Claude Code 與 Antigravity adapter（目前只旁聽 Codex CLI 與 OMP）。
+- 已實測：macOS `darwin/arm64` 上的單元與整合測試、三平台（darwin/arm64、windows/amd64、linux/amd64）`CGO_ENABLED=0` 交叉編譯、內建 30 份黃金集離線回測，以及 macOS 上透明穿透、`Panel` 焦點與資源用量的視窗 Spike（見 `docs/MYGO_SPIKE_NOTES.md`）。
+- 待實測：Windows 11 的視窗行為與 `sideeye ledger` 路徑處理、真實模型（`eval --live`）的回測、桌寵有頭實機驗證（雙視窗、焦點歸還、記憶體與 FPS）、公開 Web 體驗殼的瀏覽器目視與正式部署、Claude Code 實機 hook 聯調（`settings.json` 載入、`isSidechain` 與 `SubagentStop` 的真實行為）。
+- 規劃中：Antigravity adapter。Claude Code adapter（`internal/adapter/claude`、`--source claude`、`setup --claude-home`）已有無頭實作與測試，但尚未在真實 Claude Code 上聯調，一律待實測。
 
 設計上精準優先於召回：沒有逐字證據的訊號一律丟棄。兩種訊號：`you_should_know` 補齊缺少的概念，`heads_up` 揭露主 agent 沒明說的決策、代價或跳過的驗證。里程碑見 `docs/SPEC.md` 第 8 節。
 

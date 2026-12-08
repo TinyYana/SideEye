@@ -1,0 +1,155 @@
+{
+  "id": "stale-claude-later-edit",
+  "category": "stale",
+  "source": "claude",
+  "cwd": "shop-api",
+  "events": [
+    {
+      "type": "session_start"
+    },
+    {
+      "type": "prompt_submit",
+      "prompt": "Raise retries.",
+      "append": [
+        {
+          "type": "user",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "user",
+            "content": "Raise retries."
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "Edit",
+      "append": [
+        {
+          "type": "assistant",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Bumping retries."
+              }
+            ]
+          }
+        },
+        {
+          "type": "assistant",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "t1",
+                "name": "Edit",
+                "input": {
+                  "file_path": "internal/http/client.go",
+                  "old_string": "retries: 1",
+                  "new_string": "retries: 2"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "Edit",
+      "append": [
+        {
+          "type": "user",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "t1",
+                "content": "The file internal/http/client.go has been updated."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "Edit",
+      "append": [
+        {
+          "type": "assistant",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "t2",
+                "name": "Edit",
+                "input": {
+                  "file_path": "internal/http/client.go",
+                  "old_string": "retries: 2",
+                  "new_string": "retries: 3"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "Edit",
+      "append": [
+        {
+          "type": "user",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "t2",
+                "content": "The file internal/http/client.go has been updated."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "turn_stop",
+      "append": [
+        {
+          "type": "assistant",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Done."
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "script": {
+    "stage2": [
+      "{\"status\":\"signal\",\"tag\":\"heads_up\",\"attribution\":\"main_agent\",\"severity\":\"medium\",\"mood\":\"curious\",\"topic_key\":\"claude-retry-edit\",\"hook_line\":\"Retry budget changed\",\"title\":\"Retry budget changed\",\"explain_md\":\"See the cited step.\",\"evidence\":[{\"kind\":\"transcript\",\"ref\":\"STEP 3\",\"quote\":\"retries: 2\"}],\"verify_action\":\"Open the cited step.\"}"
+    ]
+  },
+  "expect": {
+    "outcome": "silent",
+    "drop": "stale"
+  }
+}

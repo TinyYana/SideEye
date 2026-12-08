@@ -11,7 +11,7 @@ import (
 	sideeval "github.com/TinyYana/SideEye/internal/eval"
 )
 
-// 直接執行 CLI，確認內建 25 份黃金集真的跑過完整管線並滿足三項硬門檻。
+// 直接執行 CLI，確認內建 30 份黃金集真的跑過完整管線並滿足三項硬門檻。
 func TestEvalCommandGoldenSetJSON(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := run([]string{"eval", "--format", "json"}, strings.NewReader(""), &out, &errb); code != 0 {
