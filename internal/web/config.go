@@ -4,7 +4,9 @@ package web
 
 import (
 	"fmt"
+	"io"
 	"io/fs"
+	"math"
 	"net/netip"
 	"os"
 	"strconv"
@@ -20,6 +22,7 @@ const (
 	DefaultLLMModel             = "deepseek-v4.1-flash"
 	DefaultIPDailyLimit         = 20
 	DefaultGlobalDailyLimit     = 150
+	DefaultCampaignBudgetUSD    = 8.0
 	DefaultReplayPerMinLimit    = 30
 	DefaultReplayMaxConcurrency = 8
 	DefaultSessionMaxTurns      = 6
@@ -39,27 +42,32 @@ const (
 // 直接對外暴露時必須保持 false，否則客戶端可偽造代理標頭。
 // TrustCFHeader 僅限前端經過 Cloudflare 且由受信任代理轉送時啟用，單純 Nginx 反代請維持 false。
 type Config struct {
-	Addr                 string
-	LLM                  provider.Provider
-	IPDailyLimit         int
-	GlobalDailyLimit     int
-	ReplayPerMinLimit    int
-	ReplayMaxConcurrency int
-	SessionMaxTurns      int
-	LLMTimeout           time.Duration
-	MaxInputRunes        int
-	AgentMaxTokens       int
-	MaxRequestBytes      int64
-	SessionTTL           time.Duration
-	MaxActiveSessions    int
-	MaxVisitors          int
-	CharacterFS          fs.FS // 以角色包目錄為根；nil 時用內嵌的預設角色
-	TrustProxy           bool
-	TrustCFHeader        bool
-	TrustedProxyPrefixes []netip.Prefix
-	AllowedOrigins       []string
-	Assets               fs.FS
-	Now                  func() time.Time
+	Addr                  string
+	LLM                   provider.Provider
+	IPDailyLimit          int
+	GlobalDailyLimit      int
+	CampaignBudgetUSD     float64
+	DisableCampaignBudget bool
+	CampaignMaxCalls      int
+	UsageStatePath        string
+	ReplayPerMinLimit     int
+	ReplayMaxConcurrency  int
+	SessionMaxTurns       int
+	LLMTimeout            time.Duration
+	MaxInputRunes         int
+	AgentMaxTokens        int
+	MaxRequestBytes       int64
+	SessionTTL            time.Duration
+	MaxActiveSessions     int
+	MaxVisitors           int
+	CharacterFS           fs.FS // 以角色包目錄為根；nil 時用內嵌的預設角色
+	TrustProxy            bool
+	TrustCFHeader         bool
+	TrustedProxyPrefixes  []netip.Prefix
+	AllowedOrigins        []string
+	Assets                fs.FS
+	LogWriter             io.Writer
+	Now                   func() time.Time
 }
 
 // ConfigFromEnv 從環境變數載入保守預設配置。未設定 SIDEEYE_API_KEY 時只啟用免金鑰劇本回放，
@@ -73,6 +81,7 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 		Addr:                 resolveAddr(getenv),
 		IPDailyLimit:         DefaultIPDailyLimit,
 		GlobalDailyLimit:     DefaultGlobalDailyLimit,
+		CampaignBudgetUSD:    DefaultCampaignBudgetUSD,
 		ReplayPerMinLimit:    DefaultReplayPerMinLimit,
 		ReplayMaxConcurrency: DefaultReplayMaxConcurrency,
 		SessionMaxTurns:      DefaultSessionMaxTurns,
@@ -93,6 +102,13 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	if cfg.GlobalDailyLimit, err = envPositiveInt(getenv, "SIDEEYE_WEB_GLOBAL_DAILY_LIMIT", DefaultGlobalDailyLimit); err != nil {
 		return Config{}, err
 	}
+	if cfg.CampaignBudgetUSD, cfg.DisableCampaignBudget, err = envCampaignBudget(getenv, "SIDEEYE_WEB_CAMPAIGN_BUDGET_USD", DefaultCampaignBudgetUSD); err != nil {
+		return Config{}, err
+	}
+	if cfg.CampaignMaxCalls, err = envNonNegativeInt(getenv, "SIDEEYE_WEB_CAMPAIGN_MAX_CALLS", 0); err != nil {
+		return Config{}, err
+	}
+	cfg.UsageStatePath = strings.TrimSpace(getenv("SIDEEYE_WEB_USAGE_STATE_PATH"))
 	if cfg.ReplayPerMinLimit, err = envPositiveInt(getenv, "SIDEEYE_WEB_REPLAY_PER_MIN", DefaultReplayPerMinLimit); err != nil {
 		return Config{}, err
 	}
@@ -156,7 +172,13 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	return cfg, nil
 }
 
-func (c *Config) normalize() {
+func (c *Config) normalize() error {
+	if c.CampaignBudgetUSD < 0 || math.IsNaN(c.CampaignBudgetUSD) || math.IsInf(c.CampaignBudgetUSD, 0) {
+		return fmt.Errorf("SIDEEYE_WEB_CAMPAIGN_BUDGET_USD 需為非負有限數字")
+	}
+	if c.CampaignMaxCalls < 0 {
+		return fmt.Errorf("SIDEEYE_WEB_CAMPAIGN_MAX_CALLS 需為非負整數")
+	}
 	if strings.TrimSpace(c.Addr) == "" {
 		c.Addr = DefaultAddr
 	}
@@ -166,6 +188,10 @@ func (c *Config) normalize() {
 	if c.GlobalDailyLimit <= 0 {
 		c.GlobalDailyLimit = DefaultGlobalDailyLimit
 	}
+	if !c.DisableCampaignBudget && c.CampaignBudgetUSD == 0 {
+		c.CampaignBudgetUSD = DefaultCampaignBudgetUSD
+	}
+	c.UsageStatePath = strings.TrimSpace(c.UsageStatePath)
 	if c.ReplayPerMinLimit <= 0 {
 		c.ReplayPerMinLimit = DefaultReplayPerMinLimit
 	}
@@ -199,9 +225,13 @@ func (c *Config) normalize() {
 	if len(c.TrustedProxyPrefixes) == 0 {
 		c.TrustedProxyPrefixes = defaultTrustedProxyPrefixes()
 	}
+	if c.LogWriter == nil {
+		c.LogWriter = io.Discard
+	}
 	if c.Now == nil {
 		c.Now = time.Now
 	}
+	return nil
 }
 
 func resolveAddr(getenv func(string) string) string {
@@ -224,6 +254,33 @@ func envPositiveInt(getenv func(string) string, name string, fallback int) (int,
 		return 0, fmt.Errorf("%s 需為正整數", name)
 	}
 	return v, nil
+}
+
+func envNonNegativeInt(getenv func(string) string, name string, fallback int) (int, error) {
+	raw := strings.TrimSpace(getenv(name))
+	if raw == "" {
+		return fallback, nil
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < 0 {
+		return 0, fmt.Errorf("%s 需為非負整數（0 表示停用）", name)
+	}
+	return v, nil
+}
+
+func envCampaignBudget(getenv func(string) string, name string, fallback float64) (float64, bool, error) {
+	raw := strings.TrimSpace(getenv(name))
+	if raw == "" {
+		return fallback, false, nil
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0, false, fmt.Errorf("%s 需為非負有限數字（0 表示停用）", name)
+	}
+	if v == 0 {
+		return 0, true, nil
+	}
+	return v, false, nil
 }
 
 func envPositiveDuration(getenv func(string) string, name string, fallback time.Duration) (time.Duration, error) {

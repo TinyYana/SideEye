@@ -18,15 +18,38 @@ import (
 )
 
 func main() {
-	os.Exit(run(os.Getenv, os.Stderr))
+	os.Exit(runArgs(os.Args[1:], os.Getenv, os.Stderr))
 }
 
 func run(getenv func(string) string, stderr io.Writer) int {
+	return runArgs(nil, getenv, stderr)
+}
+
+func runArgs(args []string, getenv func(string) string, stderr io.Writer) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "--check-env", "check-env":
+			if len(args) > 1 {
+				fmt.Fprintf(stderr, "sideeye-web: %s 不接受額外參數\n", args[0])
+				return 1
+			}
+			if err := web.CheckEnv(getenv, stderr); err != nil {
+				fmt.Fprintf(stderr, "sideeye-web check-env: 失敗：%v\n", err)
+				return 1
+			}
+			return 0
+		default:
+			fmt.Fprintf(stderr, "sideeye-web: 不支援的參數 %q（可用旗標：--check-env）\n", args[0])
+			return 2
+		}
+	}
+
 	cfg, err := web.ConfigFromEnv(getenv)
 	if err != nil {
 		fmt.Fprintf(stderr, "sideeye-web: 設定不合法：%v\n", err)
 		return 2
 	}
+	cfg.LogWriter = stderr
 	srv, err := web.NewServer(cfg)
 	if err != nil {
 		fmt.Fprintf(stderr, "sideeye-web: 初始化伺服器失敗：%v\n", err)

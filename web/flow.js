@@ -18,7 +18,7 @@
   SE.state = state;
 
   var KNEW = { gremlin: '哼，那你怎麼不早說', dry_wit: '好，這題記在你頭上', mentor: '很好，這題你已經掌握了' };
-  var HARD_STOP = { no_api_key: 1, session_limit_exceeded: 1, ip_quota_exceeded: 1, global_quota_exceeded: 1 };
+  var HARD_STOP = { no_api_key: 1, session_limit_exceeded: 1, ip_quota_exceeded: 1, global_quota_exceeded: 1, campaign_budget_exceeded: 1, campaign_calls_exceeded: 1 };
   var revealTimer = 0, revealCancel = null, observerEpoch = 0, sessionGen = 0, busyGen = 0;
 
   function clearBusy(gen) { if (gen === undefined || gen === busyGen) state.busy = false; }
