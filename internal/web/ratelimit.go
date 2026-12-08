@@ -28,7 +28,7 @@ const (
 )
 
 // DailyLimiter 依 UTC 日曆日執行全站與單 IP 的保守硬上限。
-// 資料只存在記憶體，換日自動清零，不落磁碟。
+// 資料只存在記憶體，換日自動清零，不落磁碟；IPv6 全域位址自動聚合為 /64 首碼。
 type DailyLimiter struct {
 	ipLimit     int
 	globalLimit int
@@ -52,31 +52,33 @@ func NewDailyLimiter(ipLimit, globalLimit int) *DailyLimiter {
 
 // AllowAndConsume 檢查並在允許時立即扣減 1 次全站與單 IP 額度。
 func (l *DailyLimiter) AllowAndConsume(ip string, now time.Time) (QuotaSnapshot, QuotaDenial) {
+	key := RateLimitKey(ip)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.rolloverLocked(now)
 
 	if l.globalUsed >= l.globalLimit {
-		return l.snapshotLocked(ip), QuotaGlobalExceeded
+		return l.snapshotLocked(key), QuotaGlobalExceeded
 	}
-	used, exists := l.ipUsed[ip]
+	used, exists := l.ipUsed[key]
 	if !exists && len(l.ipUsed) >= l.maxIPs {
-		return l.snapshotLocked(ip), QuotaGlobalExceeded
+		return l.snapshotLocked(key), QuotaGlobalExceeded
 	}
 	if used >= l.ipLimit {
-		return l.snapshotLocked(ip), QuotaIPExceeded
+		return l.snapshotLocked(key), QuotaIPExceeded
 	}
 	l.globalUsed++
-	l.ipUsed[ip] = used + 1
-	return l.snapshotLocked(ip), QuotaAllowed
+	l.ipUsed[key] = used + 1
+	return l.snapshotLocked(key), QuotaAllowed
 }
 
 // Snapshot 回傳指定 IP 的當日剩餘配額，不扣減額度。
 func (l *DailyLimiter) Snapshot(ip string, now time.Time) QuotaSnapshot {
+	key := RateLimitKey(ip)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.rolloverLocked(now)
-	return l.snapshotLocked(ip)
+	return l.snapshotLocked(key)
 }
 
 func (l *DailyLimiter) rolloverLocked(now time.Time) {
@@ -88,8 +90,8 @@ func (l *DailyLimiter) rolloverLocked(now time.Time) {
 	}
 }
 
-func (l *DailyLimiter) snapshotLocked(ip string) QuotaSnapshot {
-	ipRem := l.ipLimit - l.ipUsed[ip]
+func (l *DailyLimiter) snapshotLocked(key string) QuotaSnapshot {
+	ipRem := l.ipLimit - l.ipUsed[key]
 	if ipRem < 0 {
 		ipRem = 0
 	}
@@ -107,6 +109,7 @@ func (l *DailyLimiter) snapshotLocked(ip string) QuotaSnapshot {
 }
 
 // MinuteLimiter 提供輕量的單 IP 每分鐘頻率限制（用於 /api/replay 避免無上限建暫存目錄與 SQLite）。
+// IPv6 全域位址自動聚合為 /64 首碼，與 DailyLimiter 一致。
 type MinuteLimiter struct {
 	limit  int
 	maxIPs int
@@ -130,6 +133,7 @@ func NewMinuteLimiter(limit int) *MinuteLimiter {
 
 // Allow 檢查並在允許時扣減該 IP 當分鐘 1 次額度。
 func (m *MinuteLimiter) Allow(ip string, now time.Time) bool {
+	key := RateLimitKey(ip)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	bucket := now.UTC().Unix() / 60
@@ -137,15 +141,33 @@ func (m *MinuteLimiter) Allow(ip string, now time.Time) bool {
 		m.minute = bucket
 		m.ipUsed = make(map[string]int)
 	}
-	used, exists := m.ipUsed[ip]
+	used, exists := m.ipUsed[key]
 	if !exists && len(m.ipUsed) >= m.maxIPs {
 		return false
 	}
 	if used >= m.limit {
 		return false
 	}
-	m.ipUsed[ip] = used + 1
+	m.ipUsed[key] = used + 1
 	return true
+}
+
+// RateLimitKey 把 IP 正規化為限流分桶鍵：
+// 清除 IPv6 zone 與 IPv4-mapped 封裝；IPv4 維持精確 /32；
+// 全域 IPv6 位址（非 loopback、私網或 link-local）聚合至 /64 首碼，
+// 防止單一 IPv6 /64 用戶端輪換後 64 bit 尾碼繞過限流或灌爆 maxIPs。
+func RateLimitKey(rawIP string) string {
+	addr, ok := parseValidAddr(rawIP)
+	if !ok {
+		if trimmed := strings.TrimSpace(rawIP); trimmed != "" {
+			return trimmed
+		}
+		return "unknown"
+	}
+	if addr.Is6() && !addr.IsLoopback() && !addr.IsPrivate() && !addr.IsLinkLocalUnicast() {
+		return netip.PrefixFrom(addr, 64).Masked().String()
+	}
+	return addr.String()
 }
 
 func defaultTrustedProxyPrefixes() []netip.Prefix {
@@ -168,18 +190,26 @@ func defaultTrustedProxyPrefixes() []netip.Prefix {
 }
 
 // ClientIP 解析請求來源 IP。預設 trustProxy=false 時完全忽略代理標頭並退回 RemoteAddr。
-// 僅限運行在受信任反向代理之後才可啟用 trustProxy=true：優先採信受信任邊緣標頭 CF-Connecting-IP，
-// 否則由右往左掃描 X-Forwarded-For，跳過內部代理跳點並取最右端第一個非受信任代理的合法 IP，
-// 防止客戶端偽造最左端 IP 繞過單 IP 限流或灌爆 maxIPs。
+// 僅在 trustProxy=true 且實際 TCP RemoteAddr 落在預設受信任代理前綴內時，才由右往左掃描 X-Forwarded-For。
 func ClientIP(r *http.Request, trustProxy bool) string {
-	return ClientIPWithProxies(r, trustProxy, defaultTrustedProxyPrefixes())
+	return ClientIPWithOptions(r, trustProxy, false, defaultTrustedProxyPrefixes())
 }
 
-// ClientIPWithProxies 依自訂受信任代理 CIDR 清單解析來源 IP。
+// ClientIPWithProxies 依自訂受信任代理 CIDR 清單解析來源 IP（不採信 CF-Connecting-IP）。
 func ClientIPWithProxies(r *http.Request, trustProxy bool, trustedProxies []netip.Prefix) string {
-	if trustProxy {
-		if addr, ok := parseValidAddr(r.Header.Get("CF-Connecting-IP")); ok {
-			return addr.String()
+	return ClientIPWithOptions(r, trustProxy, false, trustedProxies)
+}
+
+// ClientIPWithOptions 先驗證實際 TCP RemoteAddr 必須落在 trustedProxies 之內，才允許採信轉發標頭：
+// - 若 trustCFHeader=true，優先採信受信任邊緣標頭 CF-Connecting-IP。
+// - 否則由右往左掃描 X-Forwarded-For，跳過內部代理跳點並取最右端第一個非受信任代理的合法 IP。
+// 若 RemoteAddr 不在 trustedProxies 之內，一律忽略轉發標頭並退回 RemoteAddr。
+func ClientIPWithOptions(r *http.Request, trustProxy, trustCFHeader bool, trustedProxies []netip.Prefix) string {
+	if isTrustedProxyPeer(r, trustProxy, trustedProxies) {
+		if trustCFHeader {
+			if addr, ok := parseValidAddr(r.Header.Get("CF-Connecting-IP")); ok {
+				return addr.String()
+			}
 		}
 		if vals := r.Header.Values("X-Forwarded-For"); len(vals) > 0 {
 			var parts []string
@@ -212,7 +242,19 @@ func ClientIPWithProxies(r *http.Request, trustProxy bool, trustedProxies []neti
 	return remoteAddrIP(r.RemoteAddr)
 }
 
+func isTrustedProxyPeer(r *http.Request, trustProxy bool, trustedProxies []netip.Prefix) bool {
+	if !trustProxy {
+		return false
+	}
+	peer, ok := parseRemoteAddr(r.RemoteAddr)
+	if !ok {
+		return false
+	}
+	return isTrustedProxyAddr(peer, trustedProxies)
+}
+
 func isTrustedProxyAddr(addr netip.Addr, prefixes []netip.Prefix) bool {
+	addr = addr.Unmap().WithZone("")
 	for _, p := range prefixes {
 		if p.Contains(addr) {
 			return true
@@ -221,13 +263,21 @@ func isTrustedProxyAddr(addr netip.Addr, prefixes []netip.Prefix) bool {
 	return false
 }
 
-func remoteAddrIP(raw string) string {
+func parseRemoteAddr(raw string) (netip.Addr, bool) {
 	host := strings.TrimSpace(raw)
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
-	if addr, ok := parseValidAddr(host); ok {
+	return parseValidAddr(host)
+}
+
+func remoteAddrIP(raw string) string {
+	if addr, ok := parseRemoteAddr(raw); ok {
 		return addr.String()
+	}
+	host := strings.TrimSpace(raw)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
 	}
 	if host == "" {
 		return "unknown"
@@ -235,6 +285,8 @@ func remoteAddrIP(raw string) string {
 	return host
 }
 
+// parseValidAddr 解析並正規化 IP：解除 IPv4-mapped 並清除 IPv6 zone，
+// 避免攻擊者藉 2001:db8::1%a / %b 繞過限流、灌爆 maxIPs 或讓 Prefix.Contains 失效。
 func parseValidAddr(raw string) (netip.Addr, bool) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -244,5 +296,5 @@ func parseValidAddr(raw string) (netip.Addr, bool) {
 	if err != nil {
 		return netip.Addr{}, false
 	}
-	return addr.Unmap(), true
+	return addr.Unmap().WithZone(""), true
 }

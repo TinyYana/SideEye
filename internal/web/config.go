@@ -35,6 +35,7 @@ const (
 // Config 控制公開體驗殼的安全上限、模型設定與代理信任邊界。
 // TrustProxy 僅限服務部署於受信任反向代理（例如 Cloudflare、Nginx、Fly.io、Cloud Run）之後才可啟用；
 // 直接對外暴露時必須保持 false，否則客戶端可偽造代理標頭。
+// TrustCFHeader 僅限前端經過 Cloudflare 且由受信任代理轉送時啟用，單純 Nginx 反代請維持 false。
 type Config struct {
 	Addr                 string
 	LLM                  provider.Provider
@@ -50,6 +51,7 @@ type Config struct {
 	SessionTTL           time.Duration
 	MaxActiveSessions    int
 	TrustProxy           bool
+	TrustCFHeader        bool
 	TrustedProxyPrefixes []netip.Prefix
 	AllowedOrigins       []string
 	Assets               fs.FS
@@ -105,6 +107,9 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.TrustProxy, err = envBool(getenv, "SIDEEYE_WEB_TRUST_PROXY", false); err != nil {
+		return Config{}, err
+	}
+	if cfg.TrustCFHeader, err = envBool(getenv, "SIDEEYE_WEB_TRUST_CF_HEADER", false); err != nil {
 		return Config{}, err
 	}
 	if raw := strings.TrimSpace(getenv("SIDEEYE_WEB_TRUSTED_PROXIES")); raw != "" {

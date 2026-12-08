@@ -119,6 +119,11 @@ SideEye 規劃同時服務日常本機開發與公開的零安裝試用，兩條
   2. **方案 B（次選）**：採雲端託管預設網址（如 Fly.io 或 Cloud Run）時，須先鎖定服務名稱與區域，公開期間禁止重建或更名。
   3. **方案 C（網址失效備援）**：純靜態頁放 GitHub Pages，僅在方案 A 或 B 失效時啟用，提供預錄劇本回放，不含模型金鑰與自由對話。
 - **同網址服務降級策略**：同一網址於異常時均不顯示錯誤頁。達到公開期間總花費上限、硬性每日上限或單一 IP／Session 限額時，劇本模式自動切換為標示「示範回放」的預錄結果，自由對話則顯示「額度用完」狀態並引導使用者改試預錄劇本回放；若為模型供應商暫停或呼叫失敗，劇本模式同樣退回標示「示範回放」的預錄結果，自由對話則顯示「模型服務暫時不可用」狀態並引導改試預錄劇本回放或稍後再試。
+- **反向代理部署注意事項（Nginx／Cloudflare）**：
+  - `SIDEEYE_WEB_TRUST_PROXY=true` 僅限部署於受信任反向代理之後啟用；伺服器會先核對實際 TCP `RemoteAddr` 落在 `SIDEEYE_WEB_TRUSTED_PROXIES`（預設本機與 RFC1918／CGNAT／ULA 內部網段）之內，才採信轉發標頭。
+  - 若前端經過 Cloudflare，才額外啟用 `SIDEEYE_WEB_TRUST_CF_HEADER=true` 以採信 `CF-Connecting-IP`；單純 Nginx 反代應維持 `false`，改由右往左掃描 `X-Forwarded-For` 跳過受信任內部跳點。
+  - Nginx 使用 `proxy_pass` 時，建議設定 `proxy_set_header Host $host;`、`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`、`proxy_set_header X-Forwarded-Host $host;`，並於正式環境明確設定 `SIDEEYE_WEB_ALLOWED_ORIGINS`（例如 `https://demo.example.com`），避免同源 `POST` 因內部 `Host` 落差被拒。
+  - 單 IP 每日與每分鐘限流對 IPv4 採精確 `/32`，對全域 IPv6 自動聚合至 `/64` 首碼並清除 zone，防止單一 `/64` 用戶輪換尾碼或 zone 繞過限流與灌爆記憶體追蹤表。
 
 ---
 

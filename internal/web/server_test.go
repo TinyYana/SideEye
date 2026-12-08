@@ -320,6 +320,7 @@ func TestChatLiveSandboxSignalAndRateLimits(t *testing.T) {
 		LLMTimeout:       2 * time.Second,
 		MaxInputRunes:    50,
 		TrustProxy:       true,
+		TrustCFHeader:    true,
 		Now:              clock,
 	})
 	if err != nil {
@@ -328,6 +329,7 @@ func TestChatLiveSandboxSignalAndRateLimits(t *testing.T) {
 	defer srv.Close()
 
 	req1 := newJSONPost("/api/chat", `{"message":"幫我快速改完付款流程"}`)
+	req1.RemoteAddr = "127.0.0.1:41001"
 	req1.Header.Set("CF-Connecting-IP", "203.0.113.10")
 	rec1 := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec1, req1)
@@ -347,6 +349,7 @@ func TestChatLiveSandboxSignalAndRateLimits(t *testing.T) {
 
 	for i := 0; i < 2; i++ {
 		req := newJSONPost("/api/chat", `{"session_id":"`+r1.SessionID+`","message":"再幫我看一下日誌"}`)
+		req.RemoteAddr = "127.0.0.1:41002"
 		req.Header.Set("CF-Connecting-IP", "203.0.113.10")
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, req)
@@ -366,6 +369,7 @@ func TestChatLiveSandboxSignalAndRateLimits(t *testing.T) {
 	}
 
 	reqB1 := newJSONPost("/api/chat", `{"message":"另一個訪客測試"}`)
+	reqB1.RemoteAddr = "10.0.0.2:41003"
 	reqB1.Header.Set("X-Forwarded-For", "198.51.100.22, 10.0.0.1")
 	recB1 := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(recB1, reqB1)
@@ -374,6 +378,7 @@ func TestChatLiveSandboxSignalAndRateLimits(t *testing.T) {
 	}
 
 	reqB2 := newJSONPost("/api/chat", `{"message":"超過全站每日上限"}`)
+	reqB2.RemoteAddr = "10.0.0.2:41004"
 	reqB2.Header.Set("X-Forwarded-For", "198.51.100.22")
 	recB2 := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(recB2, reqB2)
@@ -388,6 +393,7 @@ func TestChatLiveSandboxSignalAndRateLimits(t *testing.T) {
 
 	now = now.Add(24 * time.Hour)
 	reqNextDay := newJSONPost("/api/chat", `{"message":"隔日重新測試"}`)
+	reqNextDay.RemoteAddr = "127.0.0.1:41005"
 	reqNextDay.Header.Set("CF-Connecting-IP", "203.0.113.10")
 	recNextDay := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(recNextDay, reqNextDay)
@@ -563,6 +569,7 @@ func TestQuotaExhaustedIPCannotSpawnOrEvictSessions(t *testing.T) {
 		SessionMaxTurns:   5,
 		MaxActiveSessions: 2,
 		TrustProxy:        true,
+		TrustCFHeader:     true,
 	})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -571,6 +578,7 @@ func TestQuotaExhaustedIPCannotSpawnOrEvictSessions(t *testing.T) {
 
 	// 受害者建立既有會話
 	victimReq := newJSONPost("/api/chat", `{"session_id":"victim-session-1","message":"受害者對話"}`)
+	victimReq.RemoteAddr = "127.0.0.1:42001"
 	victimReq.Header.Set("CF-Connecting-IP", "198.51.100.10")
 	victimRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(victimRec, victimReq)
@@ -580,6 +588,7 @@ func TestQuotaExhaustedIPCannotSpawnOrEvictSessions(t *testing.T) {
 
 	// 攻擊者耗盡其唯一 1 次額度，填滿 MaxActiveSessions=2
 	atkFirst := newJSONPost("/api/chat", `{"session_id":"attacker-sess-0","message":"第一次"}`)
+	atkFirst.RemoteAddr = "127.0.0.1:42002"
 	atkFirst.Header.Set("CF-Connecting-IP", "203.0.113.77")
 	atkFirstRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(atkFirstRec, atkFirst)
@@ -590,6 +599,7 @@ func TestQuotaExhaustedIPCannotSpawnOrEvictSessions(t *testing.T) {
 	// 已耗盡額度的攻擊者用 10 個隨機 session_id 連打，絕不得建立新會話或驅逐受害者會話
 	for i := 1; i <= 10; i++ {
 		req := newJSONPost("/api/chat", fmt.Sprintf(`{"session_id":"attacker-rand-%02d","message":"灌爆會話"}`, i))
+		req.RemoteAddr = "127.0.0.1:42003"
 		req.Header.Set("CF-Connecting-IP", "203.0.113.77")
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, req)
@@ -766,21 +776,152 @@ func TestHardeningReplayLimitAndPostContentTypeAndOrigin(t *testing.T) {
 }
 
 func TestClientIPTrustBoundary(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
-	req.RemoteAddr = "192.0.2.55:41234"
-	req.Header.Set("CF-Connecting-IP", "198.51.100.7")
-	req.Header.Set("X-Forwarded-For", "6.6.6.6, 203.0.113.9, 10.0.0.1")
-
-	if got := ClientIP(req, false); got != "192.0.2.55" {
-		t.Fatalf("untrusted proxy IP = %q, want 192.0.2.55", got)
+	// 1. 非受信任公網 Peer（RemoteAddr=198.51.100.1）即使開啟 TrustProxy 與 TrustCFHeader，也絕不可偽造標頭
+	untrusted := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	untrusted.RemoteAddr = "198.51.100.1:41234"
+	untrusted.Header.Set("CF-Connecting-IP", "6.6.6.6")
+	untrusted.Header.Set("X-Forwarded-For", "6.6.6.6")
+	if got := ClientIPWithOptions(untrusted, true, true, defaultTrustedProxyPrefixes()); got != "198.51.100.1" {
+		t.Fatalf("untrusted peer with CF-Connecting-IP = %q, want 198.51.100.1", got)
 	}
-	if got := ClientIP(req, true); got != "198.51.100.7" {
-		t.Fatalf("trusted CF-Connecting-IP = %q, want 198.51.100.7", got)
+	if got := ClientIP(untrusted, false); got != "198.51.100.1" {
+		t.Fatalf("trustProxy=false IP = %q, want 198.51.100.1", got)
 	}
 
-	req.Header.Del("CF-Connecting-IP")
-	if got := ClientIP(req, true); got != "203.0.113.9" {
-		t.Fatalf("trusted rightmost non-proxy XFF = %q, want 203.0.113.9", got)
+	// 2. 受信任代理（127.0.0.1）：未開 TrustCFHeader 時忽略 CF-Connecting-IP，取 XFF 最右端非代理 IP
+	nginxReq := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	nginxReq.RemoteAddr = "127.0.0.1:41234"
+	nginxReq.Header.Set("CF-Connecting-IP", "6.6.6.6")
+	nginxReq.Header.Set("X-Forwarded-For", "6.6.6.6, 203.0.113.9, 10.0.0.1")
+	if got := ClientIPWithOptions(nginxReq, true, false, defaultTrustedProxyPrefixes()); got != "203.0.113.9" {
+		t.Fatalf("pure nginx peer ignoring CF header = %q, want 203.0.113.9", got)
+	}
+
+	// 3. 受信任代理 + 明確開啟 TrustCFHeader（Cloudflare + Nginx）：採信 CF-Connecting-IP
+	if got := ClientIPWithOptions(nginxReq, true, true, defaultTrustedProxyPrefixes()); got != "6.6.6.6" {
+		t.Fatalf("trusted peer with TrustCFHeader=true = %q, want 6.6.6.6", got)
+	}
+
+	// 4. 帶 zone 的 link-local / loopback 代理 peer 經 WithZone("") 後仍正確命中受信任前綴
+	zonedPeer := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	zonedPeer.RemoteAddr = "[fe80::1%en0]:41234"
+	zonedPeer.Header.Set("X-Forwarded-For", "6.6.6.6, 203.0.113.44")
+	if got := ClientIP(zonedPeer, true); got != "203.0.113.44" {
+		t.Fatalf("zoned trusted proxy peer = %q, want 203.0.113.44", got)
+	}
+}
+
+func TestIPv6ZoneStrippingAndSlash64Bucketing(t *testing.T) {
+	now := time.Date(2026, 12, 8, 3, 0, 0, 0, time.UTC)
+
+	// 1. 帶不同 zone 的同位址（2001:db8::1%a 與 2001:db8::1%b）與同 /64 輪換尾碼必須共用同一個限流桶
+	if a, b := RateLimitKey("2001:db8::1%a"), RateLimitKey("2001:db8::1%b"); a != "2001:db8::/64" || a != b {
+		t.Fatalf("zoned IPv6 keys = %q vs %q, want both 2001:db8::/64", a, b)
+	}
+	if a, b := RateLimitKey("2001:db8:abcd:1234::1"), RateLimitKey("2001:db8:abcd:1234:ffff:eeee:dddd:cccc"); a != b || a != "2001:db8:abcd:1234::/64" {
+		t.Fatalf("same /64 keys = %q vs %q", a, b)
+	}
+	if RateLimitKey("2001:db8:abcd:1235::1") == RateLimitKey("2001:db8:abcd:1234::1") {
+		t.Fatal("different /64 prefixes should not collide")
+	}
+	// IPv4 維持精確 /32，且 IPv4-mapped IPv6 歸一至同一個 IPv4 桶
+	if RateLimitKey("203.0.113.1") == RateLimitKey("203.0.113.2") {
+		t.Fatal("different IPv4 addresses should not collide")
+	}
+	if RateLimitKey("::ffff:203.0.113.1") != "203.0.113.1" {
+		t.Fatalf("IPv4-mapped key = %q, want 203.0.113.1", RateLimitKey("::ffff:203.0.113.1"))
+	}
+
+	// 2. DailyLimiter：2001:db8::1%a、2001:db8::1%b、2001:db8::dead:beef 共用同 1 格且達上限即攔截
+	dl := NewDailyLimiter(2, 50)
+	dl.maxIPs = 2
+	if _, d := dl.AllowAndConsume("2001:db8::1%a", now); d != QuotaAllowed {
+		t.Fatalf("daily 1 denied: %q", d)
+	}
+	if _, d := dl.AllowAndConsume("2001:db8::1%b", now); d != QuotaAllowed {
+		t.Fatalf("daily 2 denied: %q", d)
+	}
+	if _, d := dl.AllowAndConsume("2001:db8::dead:beef", now); d != QuotaIPExceeded {
+		t.Fatalf("daily 3 = %q, want ip_quota_exceeded", d)
+	}
+	if len(dl.ipUsed) != 1 {
+		t.Fatalf("daily tracked buckets = %d, want 1", len(dl.ipUsed))
+	}
+
+	// 3. MinuteLimiter（/api/replay）同樣歸一 zone 與 /64
+	ml := NewMinuteLimiter(2)
+	if !ml.Allow("2001:db8::1%a", now) || !ml.Allow("2001:db8::1%b", now) {
+		t.Fatal("minute limiter should allow first 2 calls")
+	}
+	if ml.Allow("2001:db8::9999", now) {
+		t.Fatal("minute limiter should block 3rd call in same /64")
+	}
+	if len(ml.ipUsed) != 1 {
+		t.Fatalf("minute tracked buckets = %d, want 1", len(ml.ipUsed))
+	}
+}
+
+func TestNginxForwardedHostOriginValidation(t *testing.T) {
+	srv, err := NewServer(Config{
+		LLM:              &mockSandboxLLM{},
+		IPDailyLimit:     10,
+		GlobalDailyLimit: 50,
+		TrustProxy:       true,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	// 1. Nginx 預設 proxy_pass（Host=127.0.0.1:8080）+ 受信任 peer + X-Forwarded-Host 核對同源 Origin -> 200
+	okReq := newJSONPost("/api/chat", `{"message":"透過 Nginx 反代"}`)
+	okReq.RemoteAddr = "127.0.0.1:52001"
+	okReq.Host = "127.0.0.1:8080"
+	okReq.Header.Set("Origin", "https://demo.example.com")
+	okReq.Header.Set("X-Forwarded-Host", "demo.example.com")
+	okRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("nginx forwarded host status = %d, want 200, body = %s", okRec.Code, okRec.Body.String())
+	}
+
+	// 2. 帶預設埠 443 的 X-Forwarded-Host 也應正確正規化匹配
+	portReq := newJSONPost("/api/chat", `{"message":"預設埠號正規化"}`)
+	portReq.RemoteAddr = "127.0.0.1:52002"
+	portReq.Host = "127.0.0.1:8080"
+	portReq.Header.Set("Origin", "https://demo.example.com")
+	portReq.Header.Set("X-Forwarded-Host", "evil.example, demo.example.com:443")
+	portRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(portRec, portReq)
+	if portRec.Code != http.StatusOK {
+		t.Fatalf("nginx forwarded host with :443 status = %d, want 200", portRec.Code)
+	}
+
+	// 3. 受信任代理但 Origin 與最右端 X-Forwarded-Host 不符 -> 403
+	mismatchReq := newJSONPost("/api/chat", `{"message":"偽造左端 host"}`)
+	mismatchReq.RemoteAddr = "127.0.0.1:52003"
+	mismatchReq.Host = "127.0.0.1:8080"
+	mismatchReq.Header.Set("Origin", "https://evil.example")
+	mismatchReq.Header.Set("X-Forwarded-Host", "evil.example, demo.example.com")
+	mismatchRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(mismatchRec, mismatchReq)
+	if mismatchRec.Code != http.StatusForbidden {
+		t.Fatalf("mismatched forwarded host status = %d, want 403", mismatchRec.Code)
+	}
+
+	// 4. 非受信任公網 peer 偽造 X-Forwarded-Host -> 403 且不扣配額
+	spoofReq := newJSONPost("/api/chat", `{"message":"公網偽造 forwarded host"}`)
+	spoofReq.RemoteAddr = "198.51.100.1:52004"
+	spoofReq.Host = "127.0.0.1:8080"
+	spoofReq.Header.Set("Origin", "https://evil.example")
+	spoofReq.Header.Set("X-Forwarded-Host", "evil.example")
+	spoofRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(spoofRec, spoofReq)
+	if spoofRec.Code != http.StatusForbidden {
+		t.Fatalf("untrusted peer spoofed X-Forwarded-Host status = %d, want 403", spoofRec.Code)
+	}
+	if rem := srv.limiter.Snapshot("198.51.100.1", time.Now().UTC()).IPRemaining; rem != 10 {
+		t.Fatalf("rejected untrusted X-Forwarded-Host should not consume quota, rem = %d", rem)
 	}
 }
 
@@ -830,6 +971,8 @@ func TestFeedbackAndCORSAndConfigFromEnv(t *testing.T) {
 			return "25"
 		case "SIDEEYE_WEB_TRUST_PROXY":
 			return "true"
+		case "SIDEEYE_WEB_TRUST_CF_HEADER":
+			return "true"
 		case "SIDEEYE_WEB_TRUSTED_PROXIES":
 			return "10.0.0.0/8,192.168.1.1"
 		default:
@@ -839,7 +982,7 @@ func TestFeedbackAndCORSAndConfigFromEnv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConfigFromEnv: %v", err)
 	}
-	if cfg.Addr != ":9090" || cfg.IPDailyLimit != 12 || cfg.GlobalDailyLimit != 80 || cfg.ReplayPerMinLimit != 25 || !cfg.TrustProxy || len(cfg.TrustedProxyPrefixes) != 2 || cfg.LLM != nil {
+	if cfg.Addr != ":9090" || cfg.IPDailyLimit != 12 || cfg.GlobalDailyLimit != 80 || cfg.ReplayPerMinLimit != 25 || !cfg.TrustProxy || !cfg.TrustCFHeader || len(cfg.TrustedProxyPrefixes) != 2 || cfg.LLM != nil {
 		t.Fatalf("unexpected ConfigFromEnv result: %+v", cfg)
 	}
 }

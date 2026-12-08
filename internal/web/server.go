@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -166,14 +167,14 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 }
 
 func (s *Server) clientIP(r *http.Request) string {
-	return ClientIPWithProxies(r, s.cfg.TrustProxy, s.cfg.TrustedProxyPrefixes)
+	return ClientIPWithOptions(r, s.cfg.TrustProxy, s.cfg.TrustCFHeader, s.cfg.TrustedProxyPrefixes)
 }
 
 // verifyJSONPost 防禦簡單跨站表單 POST（text/plain、application/x-www-form-urlencoded）
 // 與未核准的跨站 Origin，避免外部網站消耗訪客 IP 配額。
 func (s *Server) verifyJSONPost(w http.ResponseWriter, r *http.Request) bool {
 	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
-		if !s.originAllowed(origin, r.Host) {
+		if !s.originAllowed(origin, r) {
 			writeJSONError(w, http.StatusForbidden, "forbidden_origin", "不允許來自此來源的跨站請求")
 			return false
 		}
@@ -186,15 +187,74 @@ func (s *Server) verifyJSONPost(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-func (s *Server) originAllowed(origin, reqHost string) bool {
+func (s *Server) originAllowed(origin string, r *http.Request) bool {
 	if s.origins[origin] {
 		return true
 	}
 	u, err := url.Parse(origin)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
 		return false
 	}
-	return reqHost != "" && strings.EqualFold(u.Host, reqHost)
+	originHost := normalizeHostPort(u.Host, u.Scheme)
+	if originHost == "" {
+		return false
+	}
+	if reqHost := normalizeHostPort(r.Host, u.Scheme); reqHost != "" && originHost == reqHost {
+		return true
+	}
+	if isTrustedProxyPeer(r, s.cfg.TrustProxy, s.cfg.TrustedProxyPrefixes) {
+		if fwdHost := rightmostForwardedHost(r.Header.Values("X-Forwarded-Host")); fwdHost != "" {
+			if norm := normalizeHostPort(fwdHost, u.Scheme); norm != "" && originHost == norm {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func rightmostForwardedHost(vals []string) string {
+	var parts []string
+	for _, v := range vals {
+		for _, p := range strings.Split(v, ",") {
+			if trimmed := strings.TrimSpace(p); trimmed != "" {
+				parts = append(parts, trimmed)
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	host := parts[len(parts)-1]
+	if strings.ContainsAny(host, " \t\r\n/@\\") {
+		return ""
+	}
+	return host
+}
+
+func normalizeHostPort(raw, scheme string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n/@\\") {
+		return ""
+	}
+	u, err := url.Parse(scheme + "://" + raw)
+	if err != nil || u.Host == "" || u.User != nil {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return ""
+	}
+	port := u.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		return net.JoinHostPort(host, port)
+	}
+	if strings.Contains(host, ":") {
+		return "[" + host + "]"
+	}
+	return host
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
