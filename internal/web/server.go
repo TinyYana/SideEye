@@ -26,6 +26,11 @@ var staticAssets = map[string]staticAsset{
 	"styles.css":  {"text/css; charset=utf-8", "public, max-age=300"},
 	"app.js":      {"application/javascript; charset=utf-8", "public, max-age=300"},
 	"pet.js":      {"application/javascript; charset=utf-8", "public, max-age=300"},
+	"flow.js":     {"application/javascript; charset=utf-8", "public, max-age=300"},
+	"stream.js":   {"application/javascript; charset=utf-8", "public, max-age=300"},
+	"drawer.js":   {"application/javascript; charset=utf-8", "public, max-age=300"},
+	"skins.js":    {"application/javascript; charset=utf-8", "public, max-age=300"},
+	"sprite.js":   {"application/javascript; charset=utf-8", "public, max-age=300"},
 	"favicon.svg": {"image/svg+xml", "public, max-age=86400"},
 	"favicon.ico": {"image/svg+xml", "public, max-age=86400"},
 }
@@ -502,7 +507,11 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 	resp.Quota = quota
 	if lt.remediation && !resp.Degraded {
 		resp.Remediation = true
-		resp.Converged = resp.Signal == nil
+		// 只有審查明確判定沉默才算收斂；模型逾時、解析失敗或冷卻中被丟棄都不能當成已修好。
+		resp.Converged = resp.Signal == nil && resp.Dropped == "silent"
+		if resp.Converged {
+			sess.lastSignal.Store(nil)
+		}
 	}
 	if resp.Degraded {
 		status := http.StatusOK

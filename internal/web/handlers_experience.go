@@ -42,7 +42,7 @@ func builtinCharacter() CharacterManifest {
 }
 
 // loadCharacterManifest 把角色包複製到暫存目錄，交給 internal/pet 驗證契約，通過才採用；
-// 任何問題都退回內建向量皮膚。model.json 與 parts 只確認存在與大小，細節由前端寬鬆讀取並自行退回。
+// 任何問題都退回內建向量皮膚。keshin/model.json 與 parts 只確認存在與大小，細節由前端寬鬆讀取並自行退回。
 func loadCharacterManifest(fsys fs.FS) CharacterManifest {
 	fallback := builtinCharacter()
 	if fsys == nil {
@@ -89,9 +89,14 @@ func loadCharacterManifest(fsys fs.FS) CharacterManifest {
 			m.Frames[name] = characterAssetPrefix + path.Clean(file)
 		}
 	}
-	if info, err := fs.Stat(fsys, "model.json"); err == nil && info.Size() <= maxModelJSONBytes {
-		if data, err := fs.ReadFile(fsys, "model.json"); err == nil && json.Valid(data) {
-			m.Model = characterAssetPrefix + "model.json"
+	for _, name := range []string{"keshin/model.json", "model.json"} {
+		info, err := fs.Stat(fsys, name)
+		if err != nil || info.Size() > maxModelJSONBytes {
+			continue
+		}
+		if data, err := fs.ReadFile(fsys, name); err == nil && json.Valid(data) {
+			m.Model = characterAssetPrefix + name
+			break
 		}
 	}
 	return m

@@ -27,8 +27,9 @@
 |---|---|
 | `cmd/sideeye/` | 子命令路由：預設桌寵 GUI（`--no-gui` 退回純伺服器）、`emit`、`serve`（預設無 GUI，`--pet` 開桌寵）、`eval`、`setup`、`version` |
 | `cmd/sideeye-web/` | 公開 Web 體驗殼獨立入口，只單向引用 `internal/web` |
-| `internal/web/` | 公開 Web 體驗殼 HTTP 伺服器、免金鑰劇本回放、零工具沙盒代理與每日限流 |
-| `web/` | 零打包依賴單頁前端（HTML/CSS/Vanilla JS）與 Go `embed.FS` |
+| `internal/web/` | 公開 Web 體驗殼 HTTP 伺服器：免金鑰劇本回放（走真實稽核與防線）、零工具沙盒代理、補修／回饋／觀察者紀錄 API、角色包 manifest 與每日限流 |
+| `web/` | 零打包依賴單頁前端（HTML/CSS/Vanilla JS，分檔載入）與 Go `embed.FS` |
+| `assets/` | 以 `go:embed` 內嵌預設角色包，只給 `internal/web` 引用 |
 | `internal/protocol/` | `POST /v1/events` 與 `runtime.json` 型別、SessionSource 與背景 worker 過濾 |
 | `internal/server/` | 本機事件伺服器：loopback／UDS、Bearer Token、請求大小與讀取逾時 |
 | `internal/config/` | `~/.sideeye/config.toml` 與路徑解析 |
@@ -51,7 +52,7 @@
 | `scripts/` | `harness-lint.sh`、`public-hygiene.allow`、`cross-build.sh` |
 | `.github/` | CI 與 PR 範本 |
 
-依賴方向：`cmd/sideeye-web` 引用 `internal/web`；`internal/web` 單向引用 `audit`、`observer`、`pipeline`、`provider`、`pet`、`protocol`、`jsonx` 與 `web`（`cmd/sideeye` 嚴禁反向引用 `cmd/sideeye-web`、`internal/web` 或 `web`，由 `harness-lint.sh` 強制）；`cmd/sideeye` 引用 `gui`、`ledger`、`pipeline` 等；`gui` 引用 `ledger`、`observer`、`pet`，是唯一引用 mygo 與 mygoui 的內部套件（Web 殼、`pet`、`ledger`、`observer`、`pipeline`、`eval` 的依賴樹不得含它們，由 `harness-lint.sh` 強制）；`ledger` 引用 `observer`、`lockfile`；`pipeline` 引用 `audit`、`observer`、`provider`、`pet`、`protocol`、`adapter`、`jsonl`；`eval` 引用 `audit`、`observer`、`pipeline`、`pet`、`protocol`、`provider`；`observer` 引用 `pet`、`provider`；`audit` 引用 `adapter`、`jsonl`；`protocol`、`pet` 只另外引用 `jsonx`；`server`、`adapter` 引用 `protocol`；`provider`、`jsonx` 不引用其他內部套件。
+依賴方向：`cmd/sideeye-web` 引用 `internal/web`；`internal/web` 單向引用 `audit`、`observer`、`pipeline`、`provider`、`pet`、`protocol`、`jsonx`、`assets` 與 `web`（`cmd/sideeye` 嚴禁反向引用 `cmd/sideeye-web`、`internal/web` 或 `web`，由 `harness-lint.sh` 強制）；`cmd/sideeye` 引用 `gui`、`ledger`、`pipeline` 等；`gui` 引用 `ledger`、`observer`、`pet`，是唯一引用 mygo 與 mygoui 的內部套件（Web 殼、`pet`、`ledger`、`observer`、`pipeline`、`eval` 的依賴樹不得含它們，由 `harness-lint.sh` 強制）；`ledger` 引用 `observer`、`lockfile`；`pipeline` 引用 `audit`、`observer`、`provider`、`pet`、`protocol`、`adapter`、`jsonl`；`eval` 引用 `audit`、`observer`、`pipeline`、`pet`、`protocol`、`provider`；`observer` 引用 `pet`、`provider`；`audit` 引用 `adapter`、`jsonl`；`protocol`、`pet` 只另外引用 `jsonx`；`server`、`adapter` 引用 `protocol`；`provider`、`jsonx` 不引用其他內部套件。
 
 ## 文件索引
 

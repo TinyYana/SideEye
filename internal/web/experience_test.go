@@ -293,6 +293,12 @@ func TestLiveRemediateRunsRealTurnWithinQuotaAndTurnCap(t *testing.T) {
 		t.Fatalf("remediation must consume quota, got %+v", fix.Quota)
 	}
 
+	// 已收斂的提醒不能再補修第二次。
+	again := doJSON(t, srv, http.MethodPost, "/api/remediate", map[string]string{"session_id": testSID})
+	if again.Code != http.StatusConflict {
+		t.Fatalf("second remediate = %d, want 409", again.Code)
+	}
+
 	// 補修與一般回合共用輪數上限。
 	postChat(t, srv, map[string]any{"session_id": testSID, "message": "再確認一次"})
 	capped := doJSON(t, srv, http.MethodPost, "/api/remediate", map[string]string{"session_id": testSID})
@@ -389,5 +395,36 @@ func TestCharacterManifestAndAssetServing(t *testing.T) {
 	}
 	if got := loadCharacterManifest(nil); got.Source != "builtin" {
 		t.Fatalf("nil fs manifest = %+v", got)
+	}
+}
+
+func TestLiveRemediateNotConvergedWhenReviewFails(t *testing.T) {
+	llm := liveSignalLLM()
+	srv := newTestServer(t, Config{LLM: llm, LLMTimeout: 2 * time.Second, SessionMaxTurns: 6})
+	if first := postChat(t, srv, map[string]any{"session_id": testSID, "message": "幫我快速改完付款流程"}); first.Signal == nil {
+		t.Fatalf("expected signal")
+	}
+	llm.mu.Lock()
+	llm.stage2 = `not json`
+	llm.mu.Unlock()
+	rec := doJSON(t, srv, http.MethodPost, "/api/remediate", map[string]string{"session_id": testSID})
+	var fix ChatTurnResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &fix)
+	if rec.Code != http.StatusOK || !fix.Remediation || fix.Converged {
+		t.Fatalf("failed review must not count as converged: %d %+v", rec.Code, fix)
+	}
+	if _, ok := srv.sandbox.lastSignal(testSID, time.Now()); !ok {
+		t.Fatalf("unconverged remediation must keep the signal for a retry")
+	}
+}
+
+func TestCharacterManifestFindsKeshinModel(t *testing.T) {
+	pack := fstest.MapFS{
+		"character.json":    {Data: []byte(`{"schema":1,"id":"x","name":"x","voice":"dry_wit","canvas":512,"skin":"vector_eyes"}`)},
+		"keshin/model.json": {Data: []byte(`{"schema":1,"size":[512,512],"layers":[],"base":[],"expressions":{}}`)},
+	}
+	m := loadCharacterManifest(pack)
+	if m.Source != "pack" || m.Model != characterAssetPrefix+"keshin/model.json" {
+		t.Fatalf("manifest = %+v", m)
 	}
 }

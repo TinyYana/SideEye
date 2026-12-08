@@ -82,6 +82,12 @@ func TestStaticEmbeddedAssetsAndHygiene(t *testing.T) {
 		{"/", "text/html"},
 		{"/styles.css", "text/css"},
 		{"/app.js", "application/javascript"},
+		{"/flow.js", "application/javascript"},
+		{"/stream.js", "application/javascript"},
+		{"/drawer.js", "application/javascript"},
+		{"/pet.js", "application/javascript"},
+		{"/skins.js", "application/javascript"},
+		{"/sprite.js", "application/javascript"},
 		{"/favicon.svg", "image/svg+xml"},
 		{"/favicon.ico", "image/svg+xml"},
 	}
