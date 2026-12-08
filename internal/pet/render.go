@@ -48,9 +48,10 @@ type RenderInput struct {
 type OpKind uint8
 
 const (
-	OpRect   OpKind = iota // 圓角矩形，W==H 且 Radius==W/2 即為圓
-	OpLine                 // 線段 (X,Y)→(X2,Y2)
-	OpSprite               // 整張差分圖，鋪滿畫布
+	OpRect     OpKind = iota // 圓角矩形，W==H 且 Radius==W/2 即為圓
+	OpLine                   // 線段 (X,Y)→(X2,Y2)
+	OpPolyline               // 折線 Pts，圓角端點；眉、呆毛、閉眼與領口用
+	OpSprite                 // 整張差分圖，鋪滿畫布
 )
 
 // Op 是一條繪製指令。Alpha 為 0 至 1。
@@ -62,8 +63,9 @@ type Op struct {
 	Stroke  Token   // OpRect 外框；空字串表示無框
 	StrokeW float32 // OpRect 外框寬、OpLine 線寬
 	X2, Y2  float32 // OpLine 終點，起點是 (R.X, R.Y)
+	Pts     []Point // OpPolyline 的頂點，至少 2 個
 	Image   image.Image
-	Name    string // OpSprite 的 frames 鍵，便於測試斷言
+	Name    string // OpSprite 的 frames 鍵；向量皮膚的部位標籤（head、pupil、lid 等），便於測試斷言
 	Alpha   float32
 }
 
@@ -71,6 +73,11 @@ type Op struct {
 type Frame struct {
 	Ops  []Op
 	Next time.Duration
+	// Defer 是 Next 最多可以被拉長到多久而不錯過已排定的事件（例如眨眼起點）；0 表示沒有這類事件。
+	// 畫面連續不變時，Controller 會在這個上限內拉長排程間隔，省下無意義的重繪。
+	Defer time.Duration
+	// Retain 是 renderer 仍常駐的差分名稱（OpSprite 的 Name）；gui 只保留這些與本幀用到的位圖，其餘立刻釋放。
+	Retain []string
 }
 
 const (
@@ -85,6 +92,7 @@ const (
 
 	breathPeriod  = 3600 * time.Millisecond
 	breathAmp     = 0.015
+	breathSteps   = 3
 	blinkClose    = 90 * time.Millisecond
 	blinkOpen     = 120 * time.Millisecond
 	blinkMin      = 3 * time.Second
@@ -137,6 +145,7 @@ type state struct {
 	look       Point
 	asleep     bool
 	next       time.Duration
+	until      time.Duration // 距離下一次眨眼起點；進行中的眨眼為 0
 }
 
 func (a *anim) step(in RenderInput) state {
@@ -179,7 +188,10 @@ func (a *anim) step(in RenderInput) state {
 	// 呼吸：垂直縮放 1.0 至 1.015，週期 3.6 秒，sine ease-in-out。
 	if !in.ReduceMotion {
 		phase := 2 * math.Pi * float64(a.elapsed%breathPeriod) / float64(breathPeriod)
-		st.breath = 1 + breathAmp*float32((1-math.Cos(phase))/2)
+		// 量化成 breathSteps 級：所有部位同時換級，畫面在兩級之間完全不變，Controller 才能辨識「沒動」並退避；
+		// 每級的位移不到半個 DIP，肉眼看不出階梯。
+		lvl := (1 - math.Cos(phase)) / 2
+		st.breath = 1 + breathAmp*float32(math.Round(lvl*breathSteps)/breathSteps)
 	}
 
 	// 眨眼：隨機間隔 3 至 7 秒，閉 90ms、開 120ms。
@@ -246,6 +258,9 @@ func (a *anim) step(in RenderInput) state {
 	st.look = a.look
 
 	// 游標追隨只調瞳孔位置，隨待機幀率取樣即可，不另外拉高幀率；眨眼 210 毫秒用 30 FPS。
+	if !blinking {
+		st.until = max(a.nextBlink-a.elapsed, ActiveInterval)
+	}
 	switch {
 	case fading || bouncing || talking:
 		st.next = ActiveInterval
@@ -274,3 +289,5 @@ func clamp1(v float32) float32 {
 }
 
 func lerp(a, b, t float32) float32 { return a + (b-a)*t }
+
+func sqrt32(v float32) float32 { return float32(math.Sqrt(float64(v))) }

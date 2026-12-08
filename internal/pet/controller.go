@@ -122,7 +122,9 @@ type Controller struct {
 	cardOpen     bool
 	bubbleLive   bool // 最近一次 Paint 時有未退場的氣泡
 	regionSent   bool
-	regionBubble bool // 上次回傳的輸入區域是否含氣泡
+	regionBubble bool          // 上次回傳的輸入區域是否含氣泡
+	still        frameKey      // 上一幀量化後的畫面
+	stillFor     time.Duration // 畫面連續不變時目前的排程間隔；0 表示不在退避
 }
 
 // NewController 建立控制器。
@@ -250,6 +252,7 @@ func (c *Controller) Paint(now time.Time, px, py float32, hasPointer bool) View 
 	if animating && (next == 0 || next > ActiveInterval) {
 		next = ActiveInterval
 	}
+	next = c.backoff(fr, bv, animating, next)
 	if at, ok := c.m.NextChange(); ok { // side_eye、curious 的自動降級要有人喚醒
 		if wake := at.Sub(now); wake > 0 && (next == 0 || wake < next) {
 			next = wake
@@ -272,4 +275,25 @@ func (c *Controller) Region() (rects []IRect, changed bool) {
 		rects = append(rects, BubbleRect())
 	}
 	return rects, changed
+}
+
+// backoff 在畫面連續不變時拉長排程間隔：每次加倍，上限是 MaxDelta 與 renderer 回報的 Defer
+// （下一次眨眼起點，不能睡過頭）。任何變化（游標、眨眼、mood、氣泡動畫）都立即回到 renderer 的原間隔，
+// 所以待機呼吸以外的反應不會變慢，只有「畫面其實沒動」的喚醒被省掉。呼叫端已持有 c.mu。
+func (c *Controller) backoff(fr Frame, bv BubbleView, animating bool, next time.Duration) time.Duration {
+	key := keyOf(fr, bv)
+	same := !animating && next >= IdleInterval && key.equal(c.still) // 只退避待機級；眨眼、淡入、彈跳與說話本來就在動
+	c.still = key
+	if !same {
+		c.stillFor = 0
+		return next
+	}
+	if c.stillFor < next {
+		c.stillFor = next
+	}
+	c.stillFor = min(c.stillFor*2, MaxDelta)
+	if fr.Defer > 0 {
+		c.stillFor = min(c.stillFor, fr.Defer)
+	}
+	return max(c.stillFor, next)
 }
