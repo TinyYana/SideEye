@@ -244,7 +244,7 @@ func (a *App) petView(c *ui.Context) {
 
 		if b := v.Bubble; b.Visible {
 			box := ui.Row(c).Absolute().Left(float32(b.Rect.X)).Top(float32(b.Rect.Y)+b.DY).Size(float32(b.Rect.W), float32(b.Rect.H)).
-				Background(uiColor(pet.TokSlate2, dark, 1)).Radius(12).Border(0.5, uiColor(pet.TokSlate6, dark, 1)).
+				Background(uiColor(pet.TokBubbleBg, dark, 1)).Radius(12).Border(1, uiColor(pet.TokBubbleEdge, dark, 1)).
 				Padding(0, 16).Gap(10).AlignItems(ui.Center).Opacity(b.Alpha).Cursor(ui.CursorPointer)
 			box.ObserveInput(func(ev ui.InputEvent) {
 				if ev.Kind == ui.InputPointerDown {
@@ -254,8 +254,12 @@ func (a *App) petView(c *ui.Context) {
 			_, h := box.PressedButton()
 			held = held || h
 			box.Children(func() {
-				ui.Box(c).Size(8, 8).Background(uiColor(b.Accent, dark, 1)).Radius(4)
-				ui.Text(c, b.Text).FontSize(sizeBody).TextColor(uiColor(pet.TokSlate12, dark, 1)).Grow(1).MaxLines(1).Ellipsis("…")
+				// 語意標記點：高嚴重度改為方形，不只靠顏色區分（對齊 Detail Card 的標記）。
+				dot := ui.Box(c).Size(10, 10).Background(uiColor(b.Accent, dark, 1)).Radius(5)
+				if b.Accent == pet.TokTomato9 {
+					dot.Radius(2)
+				}
+				ui.Text(c, b.Text).FontSize(sizeBody).TextColor(uiColor(pet.TokBubbleText, dark, 1)).Grow(1).MaxLines(1).Ellipsis("…")
 			})
 			clicked = clicked || box.Clicked()
 		}

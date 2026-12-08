@@ -2,6 +2,8 @@ package gui
 
 import (
 	"image"
+	"runtime/debug"
+	"sync/atomic"
 
 	"github.com/egoist/mygo/ui"
 
@@ -21,20 +23,74 @@ func canvasRect(r pet.Rect, ox, oy float32) ui.Rect {
 	return ui.Rect{X: ox + pet.CharX + r.X*scale, Y: oy + pet.CharY + r.Y*scale, W: r.W * scale, H: r.H * scale}
 }
 
+// bitmapEntry 是一張差分的 GPU 位圖與它畫過幾次。
+type bitmapEntry struct {
+	bm    *ui.Bitmap
+	draws int
+}
+
 // bitmaps 快取差分圖的 GPU 位圖：Bitmap 轉換不便宜，只在 UI 執行緒使用。
 // 鍵用 frames 名稱，不用 image.Image 介面值：動態型別若不可比較，當 map 鍵會 panic。
-type bitmaps map[string]*ui.Bitmap
+// 常駐數量由 renderer 決定（Frame.Retain，最多 2 張）；prune 會把其餘位圖立刻丟掉。
+//
+// mygo 的 Bitmap 沒有 Destroy：NewBitmap 會把圖轉成自己的 RGBA 拷貝，GPU 貼圖隨 Bitmap 被 GC 回收。
+// 所以釋放就是「不再持有」；畫過後再呼叫 ReleasePixels 丟掉那份 CPU 拷貝，只留 GPU 貼圖。
+type bitmaps map[string]*bitmapEntry
 
 func (b bitmaps) get(name string, img image.Image) *ui.Bitmap {
 	if name == "" { // 沒有名稱就無法安全快取；SpriteRenderer 一律帶名稱
 		return ui.NewBitmap(img)
 	}
-	if bm, ok := b[name]; ok {
-		return bm
+	e, ok := b[name]
+	if !ok {
+		e = &bitmapEntry{bm: ui.NewBitmap(img)}
+		b[name] = e
 	}
-	bm := ui.NewBitmap(img)
-	b[name] = bm
-	return bm
+	return e.bm
+}
+
+// drawn 記錄 name 又畫了一次。第二次繪製時貼圖已確定上傳，可以丟掉 CPU 拷貝。
+func (b bitmaps) drawn(name string) {
+	if e := b[name]; e != nil {
+		if e.draws++; e.draws == 2 {
+			e.bm.ReleasePixels()
+		}
+	}
+}
+
+// reclaim 在位圖被丟掉後請 Go 把堆還給作業系統；單一在途，不會堆疊。測試可替換。
+var reclaim = func() {
+	if reclaiming.CompareAndSwap(false, true) {
+		go func() {
+			defer reclaiming.Store(false)
+			debug.FreeOSMemory()
+		}()
+	}
+}
+
+var reclaiming atomic.Bool
+
+// prune 丟掉本幀沒用到、renderer 也不再保留的位圖（crossfade 結束後的舊姿勢、退回向量後的全部）。
+func (b bitmaps) prune(f pet.Frame) {
+	keep := make(map[string]bool, 2)
+	for _, op := range f.Ops {
+		if op.Kind == pet.OpSprite {
+			keep[op.Name] = true
+		}
+	}
+	for _, n := range f.Retain {
+		keep[n] = true
+	}
+	dropped := false
+	for n := range b {
+		if !keep[n] {
+			delete(b, n)
+			dropped = true
+		}
+	}
+	if dropped {
+		reclaim()
+	}
 }
 
 // drawFrame 把 renderer 的繪製指令畫到 Painter。origin 是視窗內容區的左上角。
@@ -54,6 +110,15 @@ func drawFrame(p *ui.Painter, ox, oy float32, f pet.Frame, dark bool, cache bitm
 			y2 := oy + pet.CharY + op.Y2*scale
 			// Painter.Line 只畫水平與垂直線；alert 的斜眉要走 StrokePolyline。
 			p.StrokePolyline([][2]float32{{r.X, r.Y}, {x2, y2}}, op.StrokeW*scale, uiColor(op.Stroke, dark, op.Alpha))
+		case pet.OpPolyline:
+			if len(op.Pts) < 2 {
+				continue
+			}
+			pts := make([][2]float32, len(op.Pts))
+			for i, pt := range op.Pts {
+				pts[i] = [2]float32{ox + pet.CharX + pt.X*scale, oy + pet.CharY + pt.Y*scale}
+			}
+			p.StrokePolyline(pts, op.StrokeW*scale, uiColor(op.Stroke, dark, op.Alpha))
 		case pet.OpSprite:
 			if op.Image == nil {
 				continue
@@ -65,6 +130,8 @@ func drawFrame(p *ui.Painter, ox, oy float32, f pet.Frame, dark bool, cache bitm
 				o.Tint = ui.RGBA(255, 255, 255, op.Alpha)
 			}
 			p.ImageRegion(cache.get(op.Name, op.Image), ui.Rect{}, r, o)
+			cache.drawn(op.Name)
 		}
 	}
+	cache.prune(f)
 }
