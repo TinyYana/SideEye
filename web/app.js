@@ -1,919 +1,153 @@
-(() => {
-  "use strict";
+/* 進入點：頂部控制欄、輸入區、模式切換與啟動順序，流程在 flow.js，畫面在 stream.js，桌寵在 pet.js */
+(function () {
+  'use strict';
+  var SE = (window.SE = window.SE || {});
+  var $ = function (id) { return document.getElementById(id); };
+  var state;
 
-  // 21 cols × 12 rows Q 版二頭身二次元美少女字符點陣
-  // 每格獨立放進固定 CSS Grid 格子，跨系統字型零漂移、零破版
-  const GRID_COLS = 21;
-  const GRID_ROWS = 12;
-
-  const CHIBI_POSES = {
-    calm: [
-      "         ,/\\         ",
-      "      .-'   '-.      ",
-      "    .' /|v|v|\\ '.    ",
-      "   / /|       |\\ \\   ",
-      "  | | ( ●   ● ) | |  ",
-      "  | |  \"  w  \"  | |  ",
-      "   \\|  '-----'  |/   ",
-      "    '   /[*]\\   '    ",
-      "       /  |  \\       ",
-      "      |___|___|      ",
-      "         | |         ",
-      "        (_ _)        "
-    ],
-    blink: [
-      "         ,/\\         ",
-      "      .-'   '-.      ",
-      "    .' /|v|v|\\ '.    ",
-      "   / /|       |\\ \\   ",
-      "  | | ( -   - ) | |  ",
-      "  | |  \"  w  \"  | |  ",
-      "   \\|  '-----'  |/   ",
-      "    '   /[*]\\   '    ",
-      "       /  |  \\       ",
-      "      |___|___|      ",
-      "         | |         ",
-      "        (_ _)        "
-    ],
-    side_eye: [
-      "          /\\         ",
-      "      .-'   '-.      ",
-      "    .' /|v|v|\\ '.    ",
-      "   / /| ~   ~ |\\ \\   ",
-      "  | | (●   ●  ) | |  ",
-      "  | |     _     | |  ",
-      "   \\|  '-----'  |/   ",
-      "    '   /[*]\\   '    ",
-      "      </  |  \\       ",
-      "      |___|___|      ",
-      "         | |         ",
-      "        (_ _)        "
-    ],
-    curious: [
-      "         ,/\\  ?      ",
-      "      .-'   '-.      ",
-      "    .' /|v|v|\\ '.    ",
-      "   / /| ^   ^ |\\ \\   ",
-      "  | | ( ◉   ◉ ) | |  ",
-      "  | |  \"  o  \"  | |  ",
-      "   \\|  '-----'  |/   ",
-      "    '   /[*]\\   '    ",
-      "      \\   |   /      ",
-      "      |___|___|      ",
-      "         | |         ",
-      "        (_ _)        "
-    ],
-    alert: [
-      "         `|/  !      ",
-      "      .-'   '-.      ",
-      "    .' /|v|v|\\ '.    ",
-      "   / /| \\   / |\\ \\   ",
-      "  | | [ ◉   ◉ ] | |  ",
-      "  | |  \"  ^  \"  | |  ",
-      "   \\|  '-----'  |/   ",
-      "    '   /[*]\\   '    ",
-      "     \\ /  |  \\ /     ",
-      "      |___|___|      ",
-      "         | |         ",
-      "        (_ _)        "
-    ]
-  };
-
-  const MOOD_LABELS = {
-    calm: "Lv.0 待機",
-    side_eye: "Lv.1 側目",
-    curious: "Lv.2 好奇",
-    alert: "Lv.3 警覺"
-  };
-
-  const MOOD_HINTS = {
-    calm: "靜默觀察中",
-    side_eye: "側目留意中",
-    curious: "發現可留意訊號",
-    alert: "高風險待確認"
-  };
-
-  const ATTRIBUTION_LABELS = {
-    main_agent: "主 Agent 決定",
-    shared: "共同決定",
-    user: "使用者決定"
-  };
-
-  const FEEDBACK_LABELS = {
-    archive: "已記錄：歸檔（僅留存於本階段畫面與匿名計數）",
-    knew_this: "已記錄：我原本就知道",
-    false_positive: "已記錄：這是誤報",
-    dismiss: "已記錄：忽略"
-  };
-
-  const TAG_LABELS = {
-    heads_up: "留意",
-    you_should_know: "該知道",
-    silent: "靜默"
-  };
-
-  const ACTOR_LABELS = {
-    developer: "開發者",
-    main_agent: "主代理",
-    tool_call: "工具呼叫",
-    tool_result: "工具輸出"
-  };
-
-  const TELEMETRY_LABELS = {
-    passed: "通過",
-    skipped: "未觸發",
-    dropped: "已攔截",
-    downgraded: "降級微表情"
-  };
-
-  const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
-
-  const state = {
-    mode: "replay",
-    voice: "dry_wit",
-    mood: "calm",
-    scenarios: [],
-    selectedScenarioId: "",
-    replayResult: null,
-    replayTimerIds: [],
-    currentSignal: null,
-    detailOpen: false,
-    lastFocusTrigger: null,
-    feedbackByTopic: {},
-    status: {
-      live_chat_enabled: false,
-      max_input_runes: 800,
-      session_max_turns: 6,
-      quota: null
-    },
-    chatSessionId: "",
-    chatTurnsUsed: 0,
-    chatSending: false,
-    blinkTimer: null,
-    blinkRestoreTimer: null
-  };
-
-  const el = {
-    modeReplayBtn: document.getElementById("mode-replay-btn"),
-    modeChatBtn: document.getElementById("mode-chat-btn"),
-    voiceBtns: Array.from(document.querySelectorAll("[data-voice]")),
-    quotaPill: document.getElementById("server-quota-pill"),
-    replayPane: document.getElementById("replay-pane"),
-    chatPane: document.getElementById("chat-pane"),
-    scenarioList: document.getElementById("scenario-list"),
-    replayRunBtn: document.getElementById("replay-run-btn"),
-    replaySkipBtn: document.getElementById("replay-skip-btn"),
-    replayProgress: document.getElementById("replay-progress"),
-    replayTimeline: document.getElementById("replay-timeline"),
-    replayTelemetry: document.getElementById("replay-telemetry"),
-    telSteps: document.getElementById("tel-steps"),
-    telGate: document.getElementById("tel-gate"),
-    telCritic: document.getElementById("tel-critic"),
-    telMood: document.getElementById("tel-mood"),
-    chatTurnsLabel: document.getElementById("chat-turns-label"),
-    chatResetBtn: document.getElementById("chat-reset-btn"),
-    chatDegraded: document.getElementById("chat-degraded"),
-    chatDegradedMsg: document.getElementById("chat-degraded-msg"),
-    switchToReplayBtn: document.getElementById("switch-to-replay-btn"),
-    chatTimeline: document.getElementById("chat-timeline"),
-    chatForm: document.getElementById("chat-form"),
-    chatInput: document.getElementById("chat-input"),
-    chatCharCount: document.getElementById("chat-char-count"),
-    chatError: document.getElementById("chat-error"),
-    chatSendBtn: document.getElementById("chat-send-btn"),
-    observerStage: document.getElementById("observer-stage"),
-    moodLabel: document.getElementById("mood-label"),
-    observerStateHint: document.getElementById("observer-state-hint"),
-    chibiGrid: document.getElementById("chibi-grid"),
-    hookBubble: document.getElementById("hook-bubble"),
-    hookText: document.getElementById("hook-text"),
-    signalReopenBtn: document.getElementById("signal-reopen-btn"),
-    detailCard: document.getElementById("detail-card"),
-    detailTag: document.getElementById("detail-tag"),
-    detailTagText: document.getElementById("detail-tag-text"),
-    detailTitle: document.getElementById("detail-title"),
-    detailCloseBtn: document.getElementById("detail-close-btn"),
-    detailAttribution: document.getElementById("detail-attribution"),
-    detailWhat: document.getElementById("detail-what"),
-    detailWhyWrap: document.getElementById("detail-why-wrap"),
-    detailWhy: document.getElementById("detail-why"),
-    detailVerify: document.getElementById("detail-verify"),
-    copyVerifyBtn: document.getElementById("copy-verify-btn"),
-    detailEvidence: document.getElementById("detail-evidence"),
-    feedbackBtns: Array.from(document.querySelectorAll(".fb-btn")),
-    feedbackStatus: document.getElementById("feedback-status")
-  };
-
-  function cellClass(row, col, ch) {
-    if (row === 0 && (ch === "!" || ch === "?")) return "ch-cell ch-accent";
-    if (row === 4 && (ch === "●" || ch === "◉" || ch === "-")) return "ch-cell ch-eye";
-    if (row === 4 && (ch === "[" || ch === "]" || ch === "(" || ch === ")")) return "ch-cell ch-rim";
-    if (row === 5 && ch === "\"") return "ch-cell ch-blush";
-    if (row >= 3 && row <= 6 && col >= 5 && col <= 15) return "ch-cell ch-face";
-    if (row >= 7) return "ch-cell ch-body";
-    return "ch-cell ch-hair";
+  function radio(group, attr, value) {
+    group.querySelectorAll('button[role="radio"]').forEach(function (b) {
+      b.setAttribute('aria-checked', String(b.dataset[attr] === value));
+    });
+  }
+  function wireRadio(group, attr, onPick) {
+    group.addEventListener('click', function (e) {
+      var b = e.target.closest('button[role="radio"]');
+      if (b) onPick(b.dataset[attr]);
+    });
+    group.addEventListener('keydown', function (e) {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      var items = Array.prototype.slice.call(group.querySelectorAll('button[role="radio"]'));
+      var i = items.findIndex(function (b) { return b.getAttribute('aria-checked') === 'true'; });
+      var next = items[(i + (e.key === 'ArrowRight' ? 1 : items.length - 1)) % items.length];
+      next.focus(); onPick(next.dataset[attr]);
+    });
   }
 
-  function renderChibiPose(poseName) {
-    const rows = CHIBI_POSES[poseName] || CHIBI_POSES.calm;
-    const frag = document.createDocumentFragment();
-    for (let r = 0; r < GRID_ROWS; r++) {
-      const chars = Array.from(rows[r] || "");
-      for (let c = 0; c < GRID_COLS; c++) {
-        const ch = chars[c] || " ";
-        const span = document.createElement("span");
-        span.className = cellClass(r, c, ch);
-        span.setAttribute("aria-hidden", "true");
-        span.textContent = ch === " " ? "" : ch;
-        frag.appendChild(span);
-      }
-    }
-    el.chibiGrid.replaceChildren(frag);
-  }
-
-  function scheduleBlink() {
-    clearTimeout(state.blinkTimer);
-    clearTimeout(state.blinkRestoreTimer);
-    if (state.mood !== "calm") return;
-    const delay = 3000 + Math.floor(Math.random() * 4000);
-    state.blinkTimer = window.setTimeout(() => {
-      if (state.mood !== "calm") return;
-      renderChibiPose("blink");
-      state.blinkRestoreTimer = window.setTimeout(() => {
-        if (state.mood === "calm") {
-          renderChibiPose("calm");
-          scheduleBlink();
-        }
-      }, 90);
-    }, delay);
-  }
-
-  function setMood(nextMood, signal) {
-    const valid = MOOD_LABELS[nextMood] ? nextMood : "calm";
-    state.mood = valid;
-    el.observerStage.dataset.mood = valid;
-    el.observerStage.dataset.tag = signal ? signal.tag || "" : "";
-    el.observerStage.dataset.severity = signal ? signal.severity || "low" : "low";
-    el.moodLabel.textContent = MOOD_LABELS[valid];
-    el.observerStateHint.textContent = MOOD_HINTS[valid];
-    el.chibiGrid.setAttribute("aria-label", "SideEye 字符旁觀者角色，目前為 " + MOOD_LABELS[valid]);
-
-    renderChibiPose(valid);
-    el.chibiGrid.classList.remove("is-popping");
-    if (valid === "curious" && !reducedMotionQuery.matches) {
-      void el.chibiGrid.offsetWidth;
-      el.chibiGrid.classList.add("is-popping");
-    }
-
-    if (valid === "calm") {
-      scheduleBlink();
+  function renderEmpty() {
+    var has = $('thread').children.length > 0;
+    $('empty').hidden = has;
+    $('tasks').hidden = state.mode !== 'task';
+    var hint = $('chat-hint');
+    if (state.mode === 'chat' && !state.live) {
+      hint.hidden = false;
+      hint.textContent = '自由對話目前沒有開放，請改用體驗任務';
     } else {
-      clearTimeout(state.blinkTimer);
-      clearTimeout(state.blinkRestoreTimer);
+      hint.hidden = true;
     }
-
-    updateBubbleVisibility();
+    $('composer-input').disabled = state.mode === 'chat' && !state.live;
+    $('composer-send').disabled = $('composer-input').disabled;
   }
 
-  function resolveHookLine(signal) {
-    if (!signal) return "";
-    if (signal.hook_lines && signal.hook_lines[state.voice]) {
-      return signal.hook_lines[state.voice];
-    }
-    return signal.hook_line || "";
-  }
-
-  function updateBubbleVisibility() {
-    const sig = state.currentSignal;
-    const showBubble = Boolean(sig && (state.mood === "curious" || state.mood === "alert"));
-    if (showBubble) {
-      el.hookText.textContent = resolveHookLine(sig);
-      el.hookBubble.hidden = false;
-      el.hookBubble.setAttribute("aria-expanded", String(state.detailOpen));
-      el.signalReopenBtn.hidden = true;
-    } else {
-      el.hookBubble.hidden = true;
-      el.hookBubble.setAttribute("aria-expanded", "false");
-      el.signalReopenBtn.hidden = !sig || state.detailOpen;
-    }
-  }
-
-  function ensureDetailCardVisible() {
-    const vh = window.innerHeight || document.documentElement.clientHeight;
-    const cardRect = el.detailCard.getBoundingClientRect();
-    const margin = 16;
-    const safeTop = 16;
-    let delta = 0;
-
-    if (cardRect.top < safeTop) {
-      delta = cardRect.top - safeTop;
-    } else if (cardRect.bottom > vh - margin) {
-      delta = cardRect.bottom - (vh - margin);
-      if (window.innerWidth > 860) {
-        // 桌機雙欄展開詳情時保住右上角 21x12 字符角色完整可見
-        const stageRect = el.observerStage.getBoundingClientRect();
-        const maxSafeDelta = Math.max(0, stageRect.top - safeTop);
-        delta = Math.min(delta, maxSafeDelta);
-      } else {
-        const maxCardDelta = Math.max(0, cardRect.top - safeTop);
-        delta = Math.min(delta, maxCardDelta);
-      }
-    }
-
-    if (Math.abs(delta) > 1) {
-      window.scrollBy({
-        top: delta > 0 ? Math.ceil(delta) : Math.floor(delta),
-        behavior: reducedMotionQuery.matches ? "auto" : "smooth"
+  function renderTasks() {
+    var ul = $('tasks');
+    ul.textContent = '';
+    state.scenarios.forEach(function (sc) {
+      var li = document.createElement('li');
+      var b = document.createElement('button');
+      b.type = 'button'; b.className = 'task'; b.textContent = sc.prompt;
+      b.addEventListener('click', function () {
+        if (state.mode !== 'task') SE.setMode('task');
+        SE.flow.runTask(sc);
       });
-    }
-  }
-
-  function openDetailCard(triggerEl) {
-    if (!state.currentSignal) return;
-    state.lastFocusTrigger = triggerEl || el.hookBubble;
-    state.detailOpen = true;
-    renderDetailCard(state.currentSignal);
-    el.detailCard.hidden = false;
-    updateBubbleVisibility();
-    el.detailCard.focus({ preventScroll: true });
-    ensureDetailCardVisible();
-  }
-
-  function closeDetailCard(restoreFocus) {
-    state.detailOpen = false;
-    el.detailCard.hidden = true;
-    updateBubbleVisibility();
-    if (restoreFocus && state.lastFocusTrigger && !state.lastFocusTrigger.hidden) {
-      state.lastFocusTrigger.focus({ preventScroll: true });
-    }
-  }
-
-  function renderDetailCard(sig) {
-    const tag = sig.tag || "heads_up";
-    el.detailTag.dataset.tag = tag;
-    el.detailTag.dataset.severity = sig.severity || "medium";
-    el.detailTagText.textContent = TAG_LABELS[tag] || tag;
-    el.detailTitle.textContent = sig.title || "";
-    el.detailAttribution.textContent = ATTRIBUTION_LABELS[sig.attribution] || sig.attribution || "";
-    el.detailWhat.textContent = sig.what_happened || sig.explain_md || "";
-    if (sig.why_it_matters) {
-      el.detailWhy.textContent = sig.why_it_matters;
-      el.detailWhyWrap.hidden = false;
-    } else {
-      el.detailWhy.textContent = "";
-      el.detailWhyWrap.hidden = true;
-    }
-    el.detailVerify.textContent = sig.verify_action || "檢視相關步驟與測試輸出";
-    el.copyVerifyBtn.textContent = "複製指令";
-
-    const evFrag = document.createDocumentFragment();
-    (sig.evidence || []).forEach((item) => {
-      const li = document.createElement("li");
-      li.className = "evidence-item";
-      const ref = document.createElement("span");
-      ref.className = "evidence-ref";
-      ref.textContent = item.ref || item.kind;
-      const quote = document.createElement("pre");
-      quote.className = "evidence-quote";
-      quote.textContent = item.quote || "";
-      li.append(ref, quote);
-      evFrag.appendChild(li);
+      li.appendChild(b); ul.appendChild(li);
     });
-    el.detailEvidence.replaceChildren(evFrag);
+    if (!state.scenarios.length) {
+      var li2 = document.createElement('li');
+      li2.className = 'empty-note'; li2.textContent = '任務清單沒有載入，重新整理後再試';
+      ul.appendChild(li2);
+    }
+  }
 
-    const chosen = state.feedbackByTopic[sig.topic_key] || "";
-    el.feedbackBtns.forEach((btn) => {
-      const isChosen = btn.dataset.action === chosen;
-      btn.classList.toggle("is-chosen", isChosen);
-      btn.setAttribute("aria-pressed", String(isChosen));
+  SE.setMode = function (mode) {
+    if (state.busy) return;
+    state.mode = mode;
+    radio($('mode'), 'mode', mode);
+    SE.thread.clear(); SE.flow.resetPet();
+    renderEmpty();
+  };
+
+  SE.setObserver = function (on) {
+    state.observer = !!on;
+    var sw = $('observer-switch');
+    sw.setAttribute('aria-checked', String(state.observer));
+    $('observer-state').textContent = state.observer ? '開' : '關';
+    if (!state.observer && SE.flow && SE.flow.cancelObserver) SE.flow.cancelObserver();
+    if (SE.pet && SE.pet.setSleeping) SE.pet.setSleeping(!state.observer);
+    if (!state.observer) SE.thread.unhighlight();
+  };
+
+  function submit() {
+    var input = $('composer-input');
+    var msg = input.value.trim();
+    if (!msg || state.busy) return;
+    if (state.mode === 'task') {
+      if (!state.live) { $('chat-hint').hidden = false; $('chat-hint').textContent = '自由對話目前沒有開放，請從上方選一個體驗任務'; return; }
+      SE.setMode('chat');
+    }
+    input.value = ''; autosize();
+    $('empty').hidden = true;
+    SE.flow.sendChat(msg);
+  }
+
+  function autosize() {
+    var t = $('composer-input');
+    t.style.setProperty('height', 'auto');
+    t.style.setProperty('height', Math.min(t.scrollHeight, 160) + 'px');
+  }
+
+  function trackComposerHeight() {
+    var c = $('composer');
+    var set = function () { document.documentElement.style.setProperty('--composer-h', Math.ceil(c.getBoundingClientRect().height) + 'px'); };
+    set();
+    if (window.ResizeObserver) new ResizeObserver(set).observe(c);
+  }
+
+  function wireControls() {
+    wireRadio($('mode'), 'mode', function (m) { if (m !== state.mode) SE.setMode(m); });
+    wireRadio($('skin'), 'skin', function (k) {
+      radio($('skin'), 'skin', k);
+      SE.drawer.setSkinKind(SE.pet.setSkin(k));
     });
-    if (chosen && FEEDBACK_LABELS[chosen]) {
-      el.feedbackStatus.textContent = FEEDBACK_LABELS[chosen];
-    } else {
-      el.feedbackStatus.textContent = "";
-    }
-  }
-
-  function clearReplayTimers() {
-    state.replayTimerIds.forEach((id) => clearTimeout(id));
-    state.replayTimerIds = [];
-  }
-
-  function formatStepRef(opts) {
-    if (opts.stepLabel) return opts.stepLabel;
-    const end = Number(opts.stepSeq) || 0;
-    const start = Number(opts.stepSeqStart) || 0;
-    if (end <= 0) return "";
-    if (start > 0 && start < end) {
-      return "STEP " + start + "–" + end;
-    }
-    return "STEP " + end;
-  }
-
-  function createTimelineEntry(opts) {
-    const li = document.createElement("li");
-    li.className = "entry";
-
-    const head = document.createElement("div");
-    head.className = "entry-head";
-
-    const actor = document.createElement("span");
-    actor.className = "entry-actor";
-    actor.textContent = opts.tool
-      ? (ACTOR_LABELS[opts.actor] || opts.actor) + " " + opts.tool
-      : (ACTOR_LABELS[opts.actor] || opts.actor);
-    head.appendChild(actor);
-
-    const rightWrap = document.createElement("div");
-    rightWrap.className = "pane-actions";
-
-    const stepText = formatStepRef(opts);
-    if (stepText) {
-      const stepSpan = document.createElement("span");
-      stepSpan.className = "entry-step-ref";
-      stepSpan.textContent = stepText;
-      rightWrap.appendChild(stepSpan);
-    }
-
-    if (opts.signalForJump) {
-      const jumpBtn = document.createElement("button");
-      jumpBtn.type = "button";
-      jumpBtn.className = "evidence-jump-btn";
-      jumpBtn.dataset.tag = opts.signalForJump.tag || "heads_up";
-      jumpBtn.dataset.severity = opts.signalForJump.severity || "medium";
-      const dot = document.createElement("span");
-      dot.className = "tag-dot";
-      dot.setAttribute("aria-hidden", "true");
-      const label = document.createElement("span");
-      label.textContent = TAG_LABELS[opts.signalForJump.tag] || "查看證據";
-      jumpBtn.append(dot, label);
-      jumpBtn.addEventListener("click", () => {
-        state.currentSignal = opts.signalForJump;
-        openDetailCard(jumpBtn);
-      });
-      rightWrap.appendChild(jumpBtn);
-    }
-
-    head.appendChild(rightWrap);
-    li.appendChild(head);
-
-    const body = document.createElement("p");
-    body.className = opts.isCode ? "entry-body is-code" : "entry-body";
-    body.textContent = opts.text || "";
-    li.appendChild(body);
-
-    if (opts.note) {
-      const note = document.createElement("p");
-      note.className = "entry-note";
-      note.textContent = opts.note;
-      li.appendChild(note);
-    }
-    return li;
-  }
-
-  function renderTelemetry(res) {
-    const t = res.telemetry || {};
-    el.telSteps.textContent = String(t.steps_locked || 0) + " 步";
-    el.telGate.textContent = TELEMETRY_LABELS[t.gate_status] || t.gate_status || "未觸發";
-    el.telCritic.textContent = TELEMETRY_LABELS[t.critic_status] || t.critic_status || "未觸發";
-    el.telMood.textContent = MOOD_LABELS[res.final_mood] || res.final_mood || "Lv.0 待機";
-    el.replayTelemetry.hidden = false;
-  }
-
-  function finishReplayImmediate(res) {
-    clearReplayTimers();
-    el.replayTimeline.replaceChildren();
-    const total = res.entries.length;
-    res.entries.forEach((entry) => {
-      const node = createTimelineEntry({
-        actor: entry.actor,
-        tool: entry.tool,
-        stepSeq: entry.step_seq,
-        stepSeqStart: entry.step_seq_start,
-        stepLabel: entry.step_label,
-        text: entry.text,
-        isCode: entry.actor === "tool_call" || entry.actor === "tool_result",
-        note: entry.stage_note,
-        signalForJump: entry.is_evidenced ? res.signal : null
-      });
-      el.replayTimeline.appendChild(node);
+    $('observer-switch').addEventListener('click', function () { SE.setObserver(!state.observer); });
+    $('voice').addEventListener('change', function (e) {
+      state.voice = e.target.value;
+      if (state.signal && !$('pet-bubble').hidden) SE.pet.say(SE.flow.hook(state.signal), { sticky: state.signal.mood === 'alert' });
     });
-    state.currentSignal = res.signal || null;
-    setMood(res.final_mood || "calm", state.currentSignal);
-    renderTelemetry(res);
-    el.replayProgress.textContent = "已完成 " + total + " 個事件節點";
-    el.replaySkipBtn.hidden = true;
-  }
-
-  function playReplayResult(res) {
-    state.replayResult = res;
-    clearReplayTimers();
-    closeDetailCard(false);
-    state.currentSignal = null;
-    setMood("calm", null);
-    el.replayTimeline.replaceChildren();
-    el.replayTelemetry.hidden = true;
-
-    if (reducedMotionQuery.matches) {
-      finishReplayImmediate(res);
-      return;
-    }
-
-    const total = res.entries.length;
-    el.replaySkipBtn.hidden = false;
-    el.replayProgress.textContent = "回放中 0 / " + total;
-
-    res.entries.forEach((entry, idx) => {
-      const timerId = window.setTimeout(() => {
-        const isLast = idx === total - 1;
-        const node = createTimelineEntry({
-          actor: entry.actor,
-          tool: entry.tool,
-          stepSeq: entry.step_seq,
-          stepSeqStart: entry.step_seq_start,
-          stepLabel: entry.step_label,
-          text: entry.text,
-          isCode: entry.actor === "tool_call" || entry.actor === "tool_result",
-          note: entry.stage_note,
-          signalForJump: isLast && entry.is_evidenced ? res.signal : null
-        });
-        el.replayTimeline.appendChild(node);
-        el.replayProgress.textContent = "回放中 " + (idx + 1) + " / " + total;
-
-        if (isLast) {
-          // 回補先前已出現且為證據的節點標記
-          finishReplayImmediate(res);
-        } else {
-          setMood(entry.mood_after || "calm", null);
-        }
-      }, idx * 650);
-      state.replayTimerIds.push(timerId);
+    $('composer').addEventListener('submit', function (e) { e.preventDefault(); submit(); });
+    $('composer-input').addEventListener('input', autosize);
+    $('composer-input').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
     });
   }
 
-  async function runSelectedScenario() {
-    if (!state.selectedScenarioId) return;
-    el.replayRunBtn.disabled = true;
-    el.replayProgress.textContent = "執行真實審查管線中";
-    try {
-      const res = await fetch("/api/replay", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          scenario_id: state.selectedScenarioId,
-          voice: state.voice
-        })
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        el.replayProgress.textContent = data.message || "回放載入失敗";
-        return;
-      }
-      playReplayResult(data);
-    } catch (_err) {
-      el.replayProgress.textContent = "連線失敗，請重試";
-    } finally {
-      el.replayRunBtn.disabled = false;
-    }
+  function boot() {
+    state = SE.state;
+    SE.thread.init();
+    SE.flowInit();
+    SE.pet.init({ onOpen: function () { SE.flow.onPetOpen(); } });
+    SE.drawer.init({
+      getSession: function () { return state.session; },
+      getToken: function () { return state.token; },
+      getSessionGen: function () { return SE.flow.sessionGen(); }
+    });
+    wireControls();
+    trackComposerHeight();
+    state.onChange = renderEmpty;
+    renderEmpty();
+
+    var voice = $('voice'); state.voice = voice.value;
+    Promise.all([SE.api('/api/status'), SE.api('/api/scenarios'), SE.api('/api/character')]).then(function (r) {
+      state.live = !!(r[0].ok && r[0].data.live_chat_enabled);
+      state.scenarios = r[1].ok ? r[1].data.scenarios || [] : [];
+      var manifest = r[2].ok ? r[2].data : null;
+      renderTasks(); renderEmpty();
+      return SE.pet.loadManifest(manifest);
+    }).then(function () {
+      SE.drawer.setSkinKind(SE.pet.skinKind());
+      if (!state.observer) SE.pet.setSleeping(true);
+    });
   }
 
-  function renderScenarioButtons() {
-    const frag = document.createDocumentFragment();
-    state.scenarios.forEach((sc) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "scenario-btn" + (sc.id === state.selectedScenarioId ? " is-selected" : "");
-      btn.setAttribute("role", "tab");
-      btn.setAttribute("aria-selected", String(sc.id === state.selectedScenarioId));
-
-      const head = document.createElement("div");
-      head.className = "scenario-btn-head";
-      const tag = document.createElement("span");
-      tag.className = "tag-inline";
-      tag.dataset.tag = sc.expected_tag || "silent";
-      const dot = document.createElement("span");
-      dot.className = "tag-dot";
-      dot.setAttribute("aria-hidden", "true");
-      const tagText = document.createElement("span");
-      tagText.textContent = TAG_LABELS[sc.expected_tag] || sc.expected_tag;
-      tag.append(dot, tagText);
-      head.appendChild(tag);
-
-      if (sc.attribution && ATTRIBUTION_LABELS[sc.attribution]) {
-        const attr = document.createElement("span");
-        attr.className = "meta-text";
-        attr.textContent = ATTRIBUTION_LABELS[sc.attribution];
-        head.appendChild(attr);
-      }
-
-      const title = document.createElement("span");
-      title.className = "scenario-btn-title";
-      title.textContent = sc.title;
-
-      const summary = document.createElement("span");
-      summary.className = "scenario-btn-summary";
-      summary.textContent = sc.summary;
-
-      btn.append(head, title, summary);
-      btn.addEventListener("click", () => {
-        state.selectedScenarioId = sc.id;
-        renderScenarioButtons();
-        runSelectedScenario();
-      });
-      frag.appendChild(btn);
-    });
-    el.scenarioList.replaceChildren(frag);
-  }
-
-  function setMode(nextMode) {
-    state.mode = nextMode;
-    const isReplay = nextMode === "replay";
-    el.replayPane.hidden = !isReplay;
-    el.chatPane.hidden = isReplay;
-    el.modeReplayBtn.classList.toggle("is-active", isReplay);
-    el.modeReplayBtn.setAttribute("aria-pressed", String(isReplay));
-    el.modeChatBtn.classList.toggle("is-active", !isReplay);
-    el.modeChatBtn.setAttribute("aria-pressed", String(!isReplay));
-    if (!isReplay) {
-      clearReplayTimers();
-      syncChatDegradedBanner();
-    } else if (state.replayResult) {
-      state.currentSignal = state.replayResult.signal || null;
-      setMood(state.replayResult.final_mood || "calm", state.currentSignal);
-    }
-  }
-
-  function setVoice(nextVoice) {
-    state.voice = nextVoice;
-    el.voiceBtns.forEach((btn) => {
-      const active = btn.dataset.voice === nextVoice;
-      btn.classList.toggle("is-active", active);
-      btn.setAttribute("aria-pressed", String(active));
-    });
-    updateBubbleVisibility();
-  }
-
-  function updateQuotaPill() {
-    const st = state.status;
-    if (!st.live_chat_enabled) {
-      el.quotaPill.textContent = "免金鑰模式";
-      return;
-    }
-    if (st.quota) {
-      el.quotaPill.textContent = "今日額度 " + st.quota.ip_remaining + " / " + st.quota.ip_daily_limit;
-    } else {
-      el.quotaPill.textContent = "沙盒連線可用";
-    }
-  }
-
-  function syncChatDegradedBanner(customMsg) {
-    if (customMsg) {
-      el.chatDegradedMsg.textContent = customMsg;
-      el.chatDegraded.hidden = false;
-      return;
-    }
-    if (!state.status.live_chat_enabled) {
-      el.chatDegradedMsg.textContent = "目前未設定模型金鑰，自由沙盒暫不開放，可直接切回免金鑰示範劇本回放";
-      el.chatDegraded.hidden = false;
-      return;
-    }
-    if (state.status.quota && (state.status.quota.ip_remaining <= 0 || state.status.quota.global_remaining <= 0)) {
-      el.chatDegradedMsg.textContent = "今日自由對話額度已用完，請改試免金鑰示範劇本回放";
-      el.chatDegraded.hidden = false;
-      return;
-    }
-    el.chatDegraded.hidden = true;
-  }
-
-  function updateChatMeta() {
-    const runes = Array.from(el.chatInput.value).length;
-    el.chatCharCount.textContent = runes + " / " + state.status.max_input_runes + " 字";
-    el.chatTurnsLabel.textContent = state.chatTurnsUsed + " / " + state.status.session_max_turns + " 輪";
-  }
-
-  async function submitChatTurn(evt) {
-    evt.preventDefault();
-    if (state.chatSending) return;
-    el.chatError.hidden = true;
-
-    const text = el.chatInput.value.trim();
-    if (!text) {
-      el.chatError.textContent = "請先輸入開發指令";
-      el.chatError.hidden = false;
-      el.chatInput.focus();
-      return;
-    }
-    if (Array.from(text).length > state.status.max_input_runes) {
-      el.chatError.textContent = "輸入超過 " + state.status.max_input_runes + " 字上限";
-      el.chatError.hidden = false;
-      return;
-    }
-
-    state.chatSending = true;
-    el.chatSendBtn.disabled = true;
-    el.chatSendBtn.textContent = "審查中";
-
-    try {
-      const res = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          session_id: state.chatSessionId,
-          message: text,
-          voice: state.voice
-        })
-      });
-      const data = await res.json();
-
-      if (data.quota) {
-        state.status.quota = data.quota;
-        updateQuotaPill();
-      }
-      if (data.session_id) {
-        state.chatSessionId = data.session_id;
-      }
-      if (typeof data.turns_used === "number") {
-        state.chatTurnsUsed = data.turns_used;
-      }
-      if (typeof data.turns_max === "number" && data.turns_max > 0) {
-        state.status.session_max_turns = data.turns_max;
-      }
-      updateChatMeta();
-
-      if (data.degraded) {
-        syncChatDegradedBanner(data.message || "模型服務暫時不可用，請改試免金鑰示範劇本回放");
-        return;
-      }
-      if (!res.ok) {
-        el.chatError.textContent = data.message || "送出失敗，請檢查輸入內容";
-        el.chatError.hidden = false;
-        return;
-      }
-
-      el.chatDegraded.hidden = true;
-      el.chatInput.value = "";
-      updateChatMeta();
-
-      el.chatTimeline.appendChild(createTimelineEntry({
-        actor: "developer",
-        text: text
-      }));
-      (data.simulated_steps || []).forEach((st) => {
-        const combined = st.output ? st.input + "\n輸出：" + st.output : st.input;
-        el.chatTimeline.appendChild(createTimelineEntry({
-          actor: "tool_call",
-          tool: st.tool,
-          text: combined,
-          isCode: true
-        }));
-      });
-      el.chatTimeline.appendChild(createTimelineEntry({
-        actor: "main_agent",
-        text: data.reply || "",
-        note: data.signal ? "SideEye 已檢出訊號，可點擊氣泡查看證據" : "SideEye 保持靜默",
-        signalForJump: data.signal || null
-      }));
-
-      if (data.signal) {
-        state.currentSignal = data.signal;
-        setMood(data.mood || data.signal.mood || "curious", data.signal);
-      } else {
-        setMood(data.mood || "calm", null);
-      }
-    } catch (_err) {
-      syncChatDegradedBanner("連線異常，請改試免金鑰示範劇本回放或稍後再試");
-    } finally {
-      state.chatSending = false;
-      el.chatSendBtn.disabled = false;
-      el.chatSendBtn.textContent = "送出";
-    }
-  }
-
-  async function sendFeedback(action) {
-    const sig = state.currentSignal;
-    if (!sig) return;
-    state.feedbackByTopic[sig.topic_key] = action;
-    renderDetailCard(sig);
-
-    // 確認或忽略後解除 Lv.3 alert 回到待機
-    if (state.mood === "alert" || action === "dismiss") {
-      setMood("calm", sig);
-    }
-
-    try {
-      await fetch("/api/feedback", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: action,
-          scenario_id: state.mode === "replay" ? state.selectedScenarioId : "sandbox",
-          tag: sig.tag || ""
-        })
-      });
-    } catch (_err) {
-      // 匿名統計寫入失敗不影響本機階段回饋狀態
-    }
-  }
-
-  async function init() {
-    renderChibiPose("calm");
-    scheduleBlink();
-
-    el.modeReplayBtn.addEventListener("click", () => setMode("replay"));
-    el.modeChatBtn.addEventListener("click", () => setMode("chat"));
-    el.switchToReplayBtn.addEventListener("click", () => setMode("replay"));
-
-    el.voiceBtns.forEach((btn) => {
-      btn.addEventListener("click", () => setVoice(btn.dataset.voice));
-    });
-
-    el.replayRunBtn.addEventListener("click", () => runSelectedScenario());
-    el.replaySkipBtn.addEventListener("click", () => {
-      if (state.replayResult) finishReplayImmediate(state.replayResult);
-    });
-
-    el.hookBubble.addEventListener("click", () => {
-      if (state.detailOpen) {
-        closeDetailCard(true);
-      } else {
-        openDetailCard(el.hookBubble);
-      }
-    });
-    el.signalReopenBtn.addEventListener("click", () => openDetailCard(el.signalReopenBtn));
-    el.detailCloseBtn.addEventListener("click", () => closeDetailCard(true));
-
-    el.copyVerifyBtn.addEventListener("click", async () => {
-      const cmd = el.detailVerify.textContent || "";
-      if (!cmd || !navigator.clipboard) return;
-      try {
-        await navigator.clipboard.writeText(cmd);
-        el.copyVerifyBtn.textContent = "已複製";
-        window.setTimeout(() => {
-          el.copyVerifyBtn.textContent = "複製指令";
-        }, 1600);
-      } catch (_err) {
-        el.copyVerifyBtn.textContent = "請手動複製";
-      }
-    });
-
-    el.feedbackBtns.forEach((btn) => {
-      btn.addEventListener("click", () => sendFeedback(btn.dataset.action));
-    });
-
-    document.addEventListener("keydown", (evt) => {
-      if (evt.key === "Escape" && state.detailOpen) {
-        evt.preventDefault();
-        closeDetailCard(true);
-      }
-    });
-
-    el.chatForm.addEventListener("submit", submitChatTurn);
-    el.chatInput.addEventListener("input", () => {
-      el.chatError.hidden = true;
-      updateChatMeta();
-    });
-    el.chatInput.addEventListener("keydown", (evt) => {
-      if ((evt.metaKey || evt.ctrlKey) && evt.key === "Enter") {
-        evt.preventDefault();
-        el.chatForm.requestSubmit();
-      }
-    });
-    el.chatResetBtn.addEventListener("click", () => {
-      state.chatSessionId = "";
-      state.chatTurnsUsed = 0;
-      el.chatTimeline.replaceChildren();
-      el.chatError.hidden = true;
-      closeDetailCard(false);
-      state.currentSignal = null;
-      setMood("calm", null);
-      updateChatMeta();
-      syncChatDegradedBanner();
-    });
-
-    try {
-      const [statusRes, scenariosRes] = await Promise.all([
-        fetch("/api/status"),
-        fetch("/api/scenarios")
-      ]);
-      if (statusRes.ok) {
-        state.status = await statusRes.json();
-        el.chatInput.maxLength = state.status.max_input_runes || 800;
-        updateQuotaPill();
-        updateChatMeta();
-      }
-      if (scenariosRes.ok) {
-        const body = await scenariosRes.json();
-        state.scenarios = body.scenarios || [];
-        if (state.scenarios.length > 0) {
-          state.selectedScenarioId = state.scenarios[0].id;
-          renderScenarioButtons();
-          await runSelectedScenario();
-        }
-      }
-    } catch (_err) {
-      el.replayProgress.textContent = "無法載入初始劇本，請重新整理";
-    }
-  }
-
-  init();
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 })();

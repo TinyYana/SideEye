@@ -1,0 +1,200 @@
+/* 觀察者紀錄抽屜：預設收合，分頁一顯示本次判定軌跡（真實稽核日誌、逐字證據、退避狀態），
+   分頁二說明本機原生 Go 桌寵 */
+(function () {
+  'use strict';
+  var SE = (window.SE = window.SE || {});
+  var $ = function (id) { return document.getElementById(id); };
+  var drawer, opener, scrim, getSession, getToken, getSessionGen, reqSeq = 0, renderedSid = '', renderedGen = -1, lastKind = 'vector';
+  var EMPTY_MSG = '還沒有判定軌跡，完成一個任務後會出現在這裡';
+
+  var GATE = { passed: '通過', dropped: '丟棄', skipped: '未觸發' };
+  var REVIEW = { passed: '通過', dropped: '丟棄', downgraded: '降為側目', skipped: '未觸發' };
+  var REASON = {
+    evidence: '引文不在日誌裡', stale: '問題之後已被補上', cooldown: '同主題冷卻中', suppressed: '已標記知情',
+    backoff: '退避間隔內，暫緩審查', silent: '審查後沒有要提醒的事', critic: '複核判定不值得打擾',
+    provider: '模型沒有回應', parse: '模型輸出格式不合', gate: '未通過閘門'
+  };
+  var SKIN_TEXT = {
+    block: '方塊精靈，由程式內建繪製',
+    vector: '2D 動態，內建向量繪製',
+    frames: '2D 動態，角色包差分圖',
+    parts: '2D 動態，角色包分件'
+  };
+
+  function row(dl, k, v) {
+    var d = document.createElement('div');
+    var dt = document.createElement('dt'); dt.textContent = k;
+    var dd = document.createElement('dd'); dd.textContent = v;
+    d.appendChild(dt); d.appendChild(dd); dl.appendChild(d);
+  }
+  function node(tag, text, cls) {
+    var n = document.createElement(tag);
+    if (text !== undefined) n.textContent = text;
+    if (cls) n.className = cls;
+    return n;
+  }
+
+  function clearTrace(msg) {
+    $('trace-verdict').textContent = '';
+    $('trace-evidence').textContent = '';
+    $('trace-backoff').textContent = '';
+    $('trace-suppressed').textContent = '';
+    $('trace-audit').textContent = '';
+    $('trace-content').hidden = true;
+    $('trace-empty').textContent = msg || EMPTY_MSG;
+    $('trace-empty').hidden = false;
+  }
+
+  function render(snap) {
+    var tr = snap && snap.trace;
+    if (!tr) { clearTrace(EMPTY_MSG); return; }
+    $('trace-empty').hidden = true;
+    $('trace-content').hidden = false;
+    var tele = tr.telemetry || {};
+
+    var verdict = $('trace-verdict'); verdict.textContent = '';
+    row(verdict, '來源', tr.source === 'task' ? '預錄任務' : '自由對話');
+    row(verdict, '鎖定步驟', String(tele.steps_locked || 0));
+    row(verdict, '逐字閘門', GATE[tele.gate_status] || '未觸發');
+    row(verdict, '複核', REVIEW[tele.critic_status] || '未觸發');
+    if (tele.drop_reason) row(verdict, '未提醒原因', REASON[tele.drop_reason] || tele.drop_reason);
+    if (tr.source === 'task') row(verdict, '模型呼叫', '觀察 ' + (tele.stage1_calls || 0) + '，審查 ' + (tele.stage2_calls || 0) + '，複核 ' + (tele.critic_calls || 0));
+
+    var list = $('trace-evidence'); list.textContent = '';
+    var refs = {};
+    (tr.evidence || []).forEach(function (ev) {
+      refs[String(ev.ref).replace(/\D+/g, '')] = true;
+      var li = document.createElement('li');
+      li.appendChild(node('strong', ev.ref + (ev.verbatim ? '，已逐字核對' : '')));
+      li.appendChild(node('code', ev.quote));
+      if (ev.excerpt) li.appendChild(node('code', ev.excerpt));
+      list.appendChild(li);
+    });
+    if (!tr.evidence || !tr.evidence.length) list.appendChild(node('li', '沒有證據項目，這次沒有提醒', 'muted'));
+
+    var bo = $('trace-backoff'); bo.textContent = '';
+    (snap.backoff_steps || [6, 10, 16]).forEach(function (n) {
+      var s = node('span', String(n));
+      s.dataset.on = String(n === snap.review_every);
+      bo.appendChild(s);
+    });
+    $('trace-suppressed').textContent = (snap.suppressed_topics && snap.suppressed_topics.length)
+      ? '已標記知情的主題：' + snap.suppressed_topics.join('、')
+      : '目前沒有標記知情的主題';
+
+    var audit = $('trace-audit'); audit.textContent = '';
+    (tr.audit_steps || []).forEach(function (line) {
+      var m = /^\[STEP (\d+)\]/.exec(line);
+      audit.appendChild(node('li', line, m && refs[m[1]] ? 'hit' : ''));
+    });
+  }
+
+  function currentGen() { return getSessionGen ? getSessionGen() : 0; }
+  function isCurrent(seq, sid, gen) {
+    return seq === reqSeq && drawer.dataset.open === 'true' && currentGen() === gen && (getSession ? getSession() : '') === sid;
+  }
+
+  function reset() {
+    reqSeq++;
+    renderedSid = '';
+    renderedGen = -1;
+    if (!drawer) return;
+    clearTrace(EMPTY_MSG);
+  }
+
+  function refresh() {
+    if (drawer.dataset.open !== 'true') return Promise.resolve();
+    var seq = ++reqSeq;
+    var sid = getSession ? getSession() : '';
+    var gen = currentGen();
+    var tok = getToken ? getToken() : '';
+    var switched = sid !== renderedSid || gen !== renderedGen;
+    if (!tok) {
+      renderedSid = sid;
+      renderedGen = gen;
+      clearTrace(EMPTY_MSG);
+      return Promise.resolve();
+    }
+    if (switched) {
+      renderedSid = '';
+      renderedGen = -1;
+      clearTrace('載入中');
+    }
+    return fetch('/api/observer-log', {
+      method: 'POST',
+      cache: 'no-store',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-SideEye-Token': tok },
+      body: JSON.stringify({ session_id: sid })
+    })
+      .then(function (r) {
+        if (!r.ok) return { err: true };
+        return r.json().then(function (snap) { return { snap: snap }; }).catch(function () { return { err: true }; });
+      })
+      .catch(function () { return { err: true }; })
+      .then(function (out) {
+        if (!isCurrent(seq, sid, gen)) return;
+        if (out.err || !out.snap) {
+          renderedSid = '';
+          renderedGen = -1;
+          clearTrace('觀察者紀錄載入失敗，請稍後再試');
+          return;
+        }
+        if (out.snap.session_id && out.snap.session_id !== sid) return;
+        renderedSid = sid;
+        renderedGen = gen;
+        render(out.snap);
+      });
+  }
+
+  function open() {
+    drawer.dataset.open = 'true';
+    drawer.inert = false;
+    scrim.hidden = false;
+    opener.setAttribute('aria-expanded', 'true');
+    $('tab-trace').focus();
+    refresh();
+  }
+  function close() {
+    reqSeq++;
+    drawer.dataset.open = 'false';
+    drawer.inert = true;
+    scrim.hidden = true;
+    opener.setAttribute('aria-expanded', 'false');
+    opener.focus();
+  }
+
+  function selectTab(which) {
+    ['trace', 'native'].forEach(function (k) {
+      var on = k === which;
+      $('tab-' + k).setAttribute('aria-selected', String(on));
+      $('tab-' + k).tabIndex = on ? 0 : -1;
+      $('panel-' + k).hidden = !on;
+    });
+  }
+
+  function setSkinKind(kind) {
+    lastKind = kind || lastKind;
+    $('native-skin').textContent = '網頁版目前使用' + (SKIN_TEXT[lastKind] || SKIN_TEXT.vector);
+  }
+
+  function init(opts) {
+    drawer = $('drawer'); opener = $('log-open'); scrim = $('scrim');
+    getSession = opts.getSession; getToken = opts.getToken; getSessionGen = opts.getSessionGen;
+    drawer.dataset.open = 'false';
+    opener.addEventListener('click', function () { if (drawer.dataset.open === 'true') close(); else open(); });
+    $('log-close').addEventListener('click', close);
+    scrim.addEventListener('click', close);
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && drawer.dataset.open === 'true') close(); });
+    $('tab-trace').addEventListener('click', function () { selectTab('trace'); });
+    $('tab-native').addEventListener('click', function () { selectTab('native'); });
+    $('tab-trace').parentNode.addEventListener('keydown', function (e) {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      var next = $('tab-trace').getAttribute('aria-selected') === 'true' ? 'native' : 'trace';
+      selectTab(next); $('tab-' + next).focus();
+    });
+    setSkinKind(lastKind);
+  }
+
+  SE.drawer = { init: init, open: open, close: close, refresh: refresh, reset: reset, setSkinKind: setSkinKind };
+})();

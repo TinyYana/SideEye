@@ -13,10 +13,27 @@ import (
 	"time"
 	"unicode/utf8"
 
+	charassets "github.com/TinyYana/SideEye/assets"
 	"github.com/TinyYana/SideEye/internal/jsonx"
-	"github.com/TinyYana/SideEye/internal/observer"
 	webassets "github.com/TinyYana/SideEye/web"
 )
+
+type staticAsset struct{ contentType, cache string }
+
+// staticAssets 是公開提供的前端檔案白名單，其他路徑一律 404。
+var staticAssets = map[string]staticAsset{
+	"index.html":  {"text/html; charset=utf-8", "no-cache"},
+	"styles.css":  {"text/css; charset=utf-8", "public, max-age=300"},
+	"app.js":      {"application/javascript; charset=utf-8", "public, max-age=300"},
+	"pet.js":      {"application/javascript; charset=utf-8", "public, max-age=300"},
+	"flow.js":     {"application/javascript; charset=utf-8", "public, max-age=300"},
+	"stream.js":   {"application/javascript; charset=utf-8", "public, max-age=300"},
+	"drawer.js":   {"application/javascript; charset=utf-8", "public, max-age=300"},
+	"skins.js":    {"application/javascript; charset=utf-8", "public, max-age=300"},
+	"sprite.js":   {"application/javascript; charset=utf-8", "public, max-age=300"},
+	"favicon.svg": {"image/svg+xml", "public, max-age=86400"},
+	"favicon.ico": {"image/svg+xml", "public, max-age=86400"},
+}
 
 const cspHeader = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'"
 
@@ -40,6 +57,10 @@ type Server struct {
 	assets        fs.FS
 	limiter       *DailyLimiter
 	replayLimiter *MinuteLimiter
+	lightLimiter  *MinuteLimiter // 回饋、觀察者紀錄與角色資訊這類輕量端點
+	visitors      *visitorStore
+	character     CharacterManifest
+	characterFS   fs.FS
 	replaySem     chan struct{}
 	sandbox       *sandboxManager
 	origins       map[string]bool
@@ -62,13 +83,26 @@ func NewServer(cfg Config) (*Server, error) {
 	for _, o := range cfg.AllowedOrigins {
 		origins[o] = true
 	}
+	charFS := cfg.CharacterFS
+	if charFS == nil {
+		if sub, err := fs.Sub(charassets.Characters, "characters/default"); err == nil {
+			charFS = sub
+		}
+	}
+	visitors := newVisitorStore(cfg.MaxVisitors, cfg.SessionTTL)
+	sandbox := newSandboxManager(cfg, visitors)
+	visitors.onEvict = sandbox.evictByToken
 	s := &Server{
 		cfg:           cfg,
+		lightLimiter:  NewMinuteLimiter(cfg.ReplayPerMinLimit * 2),
+		visitors:      visitors,
+		characterFS:   charFS,
+		character:     loadCharacterManifest(charFS),
 		assets:        assets,
 		limiter:       NewDailyLimiter(cfg.IPDailyLimit, cfg.GlobalDailyLimit),
 		replayLimiter: NewMinuteLimiter(cfg.ReplayPerMinLimit),
 		replaySem:     make(chan struct{}, cfg.ReplayMaxConcurrency),
-		sandbox:       newSandboxManager(cfg),
+		sandbox:       sandbox,
 		origins:       origins,
 		feedbackCount: map[string]int64{
 			"archive":        0,
@@ -95,11 +129,11 @@ func (s *Server) Handler() http.Handler {
 }
 
 // HTTPServer 回傳已設定完整讀寫與連線逾時的 *http.Server。
-// WriteTimeout 預留單輪最多 4 次序列模型呼叫（主代理 + Stage 1 + Stage 2 + Critic）與緩衝時間（預設 75s）。
+// WriteTimeout 預留單輪最多 4 次序列模型呼叫（主代理 + Stage 1 + Stage 2 + Critic）與緩衝時間，下限強制為 75s。
 func (s *Server) HTTPServer() *http.Server {
 	writeTimeout := s.cfg.LLMTimeout*4 + 15*time.Second
-	if writeTimeout < 45*time.Second {
-		writeTimeout = 45 * time.Second
+	if writeTimeout < MinWriteTimeout {
+		writeTimeout = MinWriteTimeout
 	}
 	return &http.Server{
 		Addr:              s.cfg.Addr,
@@ -119,6 +153,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/replay", s.handleReplay)
 	s.mux.HandleFunc("/api/chat", s.handleChat)
 	s.mux.HandleFunc("/api/feedback", s.handleFeedback)
+	s.mux.HandleFunc("/api/remediate", s.handleRemediate)
+	s.mux.HandleFunc("/api/observer-log", s.handleObserverLog)
+	s.mux.HandleFunc("/api/character", s.handleCharacter)
+	s.mux.HandleFunc("/assets/characters/default/", s.handleCharacterAsset)
 	s.mux.HandleFunc("/", s.handleStatic)
 }
 
@@ -152,7 +190,7 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 			h.Set("Access-Control-Allow-Origin", origin)
 			h.Set("Vary", "Origin")
 			h.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-			h.Set("Access-Control-Allow-Headers", "Content-Type")
+			h.Set("Access-Control-Allow-Headers", "Content-Type, X-SideEye-Token")
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
 				return
@@ -300,8 +338,21 @@ func (s *Server) handleScenarios(w http.ResponseWriter, r *http.Request) {
 }
 
 type replayRequest struct {
-	ScenarioID string `json:"scenario_id"`
-	Voice      string `json:"voice,omitempty"`
+	ScenarioID     string `json:"scenario_id"`
+	Voice          string `json:"voice,omitempty"`
+	SessionID      string `json:"session_id,omitempty"`
+	Observe        *bool  `json:"observe,omitempty"`
+	SideEyeEnabled *bool  `json:"sideeye_enabled,omitempty"`
+}
+
+func resolveObserve(sideEyeEnabled, observe *bool) bool {
+	if sideEyeEnabled != nil {
+		return *sideEyeEnabled
+	}
+	if observe != nil {
+		return *observe
+	}
+	return true
 }
 
 func (s *Server) handleReplay(w http.ResponseWriter, r *http.Request) {
@@ -323,35 +374,16 @@ func (s *Server) handleReplay(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_request", "請指定 scenario_id")
 		return
 	}
-
-	ip := s.clientIP(r)
-	if !s.replayLimiter.Allow(ip, s.cfg.Now().UTC()) {
-		writeJSONError(w, http.StatusTooManyRequests, "replay_rate_limited", "劇本回放請求過於頻繁，請稍候再試")
-		return
-	}
-	select {
-	case s.replaySem <- struct{}{}:
-		defer func() { <-s.replaySem }()
-	default:
-		writeJSONError(w, http.StatusTooManyRequests, "replay_busy", "目前同時回放人數較多，請稍候再試")
-		return
-	}
-
-	res, err := RunScenario(r.Context(), req.ScenarioID, req.Voice, s.cfg.Now)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid_scenario", err.Error())
-		return
-	}
-	s.statsMu.Lock()
-	s.replayCount++
-	s.statsMu.Unlock()
-	writeJSON(w, http.StatusOK, res)
+	observe := resolveObserve(req.SideEyeEnabled, req.Observe)
+	s.serveReplay(w, r, req.ScenarioID, req.Voice, strings.TrimSpace(req.SessionID), observe, false)
 }
 
 type chatRequest struct {
-	SessionID string `json:"session_id,omitempty"`
-	Message   string `json:"message"`
-	Voice     string `json:"voice,omitempty"`
+	SessionID      string `json:"session_id,omitempty"`
+	Message        string `json:"message"`
+	Voice          string `json:"voice,omitempty"`
+	Observe        *bool  `json:"observe,omitempty"`         // false 時 SideEye 關閉，不啟動審查管線
+	SideEyeEnabled *bool  `json:"sideeye_enabled,omitempty"` // 與 observe 同義，優先採用
 }
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
@@ -390,8 +422,38 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.runLiveTurn(w, r, liveTurn{sessionID: sessionID, msg: msg, voice: voice, observe: resolveObserve(req.SideEyeEnabled, req.Observe)})
+}
+
+type liveTurn struct {
+	sessionID   string
+	msg         string
+	voice       string
+	observe     bool
+	remediation bool
+}
+
+// runLiveTurn 是自由對話與補修共用的回合流程：先唯讀確認輪數，再扣配額，最後才建立或取得會話並執行。
+func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn) {
+	sessionID, msg, voice := lt.sessionID, lt.msg, lt.voice
 	ip := s.clientIP(r)
 	now := s.cfg.Now().UTC()
+	presented := strings.TrimSpace(r.Header.Get("X-SideEye-Token"))
+
+	var existingTok string
+	if sessionID != "" {
+		if exists, tok, st := s.visitors.verifyIfExists(sessionID, presented, now); exists {
+			if st != authOK {
+				writeSessionAuthError(w, st)
+				return
+			}
+			existingTok = tok
+		}
+		if exists, st := s.sandbox.verifyIfExists(sessionID, presented, now); exists && st != authOK {
+			writeSessionAuthError(w, st)
+			return
+		}
+	}
 
 	if s.cfg.LLM == nil {
 		writeJSON(w, http.StatusOK, ChatTurnResponse{
@@ -401,6 +463,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			Message:        "目前未設定模型金鑰，自由沙盒暫不開放，請改試免金鑰示範劇本回放",
 			SuggestReplay:  true,
 			SessionID:      sessionID,
+			SessionToken:   existingTok,
 			TurnsMax:       s.cfg.SessionMaxTurns,
 			Quota:          s.limiter.Snapshot(ip, now),
 		})
@@ -416,6 +479,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			Message:        "本次沙盒對話已達輪數上限，可改試免金鑰示範劇本回放或開啟新對話",
 			SuggestReplay:  true,
 			SessionID:      sessionID,
+			SessionToken:   existingTok,
 			TurnsUsed:      turnsUsed,
 			TurnsMax:       s.cfg.SessionMaxTurns,
 			Quota:          s.limiter.Snapshot(ip, now),
@@ -437,28 +501,47 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			Message:        reasonMsg,
 			SuggestReplay:  true,
 			SessionID:      sessionID,
+			SessionToken:   existingTok,
 			TurnsMax:       s.cfg.SessionMaxTurns,
 			Quota:          quota,
 		})
 		return
 	}
 
-	sess, err := s.sandbox.getOrCreate(sessionID, now)
+	targetID := sessionID
+	if targetID == "" {
+		targetID = generateSessionID()
+	}
+	if exists, st := s.sandbox.verifyIfExists(targetID, presented, now); exists && st != authOK {
+		writeSessionAuthError(w, st)
+		return
+	}
+	tok, authSt := s.visitors.authorizeOrCreate(targetID, presented, now)
+	if authSt != authCreated && authSt != authOK {
+		writeSessionAuthError(w, authSt)
+		return
+	}
+	sess, err := s.sandbox.getOrCreate(targetID, tok, now)
 	if err != nil {
+		if errors.Is(err, errSessionTokenMismatch) {
+			writeSessionAuthError(w, authInvalidToken)
+			return
+		}
 		writeJSON(w, http.StatusOK, ChatTurnResponse{
 			Mode:           "degraded",
 			Degraded:       true,
 			DegradedReason: "upstream_unavailable",
 			Message:        "沙盒會話暫時無法建立，請改試免金鑰示範劇本回放",
 			SuggestReplay:  true,
+			SessionID:      targetID,
+			SessionToken:   tok,
 			TurnsMax:       s.cfg.SessionMaxTurns,
 			Quota:          quota,
 		})
 		return
 	}
 	defer sess.release()
-
-	resp, err := s.sandbox.runTurn(r.Context(), sess, msg, voice)
+	resp, err := s.sandbox.runTurn(r.Context(), sess, msg, voice, lt.observe, lt.remediation)
 	s.sandbox.touch(sess.id, s.cfg.Now().UTC())
 	if err != nil {
 		writeJSON(w, http.StatusOK, ChatTurnResponse{
@@ -468,13 +551,24 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			Message:        "模型服務暫時不可用，請改試免金鑰示範劇本回放或稍後再試",
 			SuggestReplay:  true,
 			SessionID:      sess.id,
+			SessionToken:   tok,
 			TurnsUsed:      sess.turnCount(),
 			TurnsMax:       s.cfg.SessionMaxTurns,
 			Quota:          quota,
 		})
 		return
 	}
+	// 不論正常回應或暫時性上游降級，只要已綁定會話都回傳同一把 token，避免首次失敗後前端拿不到憑證。
+	resp.SessionToken = tok
 	resp.Quota = quota
+	if lt.remediation && !resp.Degraded {
+		resp.Remediation = true
+		// 只有審查明確判定沉默才算收斂；模型逾時、解析失敗或冷卻中被丟棄都不能當成已修好。
+		resp.Converged = resp.Signal == nil && resp.Dropped == "silent"
+		if resp.Converged {
+			sess.lastSignal.Store(nil)
+		}
+	}
 	if resp.Degraded {
 		status := http.StatusOK
 		if resp.DegradedReason == "session_limit_exceeded" {
@@ -490,44 +584,6 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-type feedbackRequest struct {
-	Action     string `json:"action"`
-	ScenarioID string `json:"scenario_id,omitempty"`
-	Tag        string `json:"tag,omitempty"`
-}
-
-func (s *Server) handleFeedback(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "只允許 POST 請求")
-		return
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	if !s.verifyJSONPost(w, r) {
-		return
-	}
-	var req feedbackRequest
-	if !s.decodeRequest(w, r, &req) {
-		return
-	}
-	if !validFeedbackActions[req.Action] {
-		writeJSONError(w, http.StatusBadRequest, "invalid_action", "不支援的回饋動作")
-		return
-	}
-	if req.Tag != "" && req.Tag != observer.TagHeadsUp && req.Tag != observer.TagYouShouldKnow {
-		writeJSONError(w, http.StatusBadRequest, "invalid_tag", "不支援的訊號標籤")
-		return
-	}
-
-	s.statsMu.Lock()
-	s.feedbackCount[req.Action]++
-	s.statsMu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"recorded": true,
-		"action":   req.Action,
-		"stats":    s.statsSnapshot(),
-	})
-}
-
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		writeJSONError(w, http.StatusNotFound, "not_found", "找不到端點")
@@ -541,27 +597,15 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	if path == "" {
 		path = "index.html"
 	}
-	var contentType string
-	switch path {
-	case "index.html":
-		contentType = "text/html; charset=utf-8"
-		w.Header().Set("Cache-Control", "no-cache")
-	case "styles.css":
-		contentType = "text/css; charset=utf-8"
-		w.Header().Set("Cache-Control", "public, max-age=300")
-	case "app.js":
-		contentType = "application/javascript; charset=utf-8"
-		w.Header().Set("Cache-Control", "public, max-age=300")
-	case "favicon.svg":
-		contentType = "image/svg+xml"
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-	case "favicon.ico":
-		path = "favicon.svg"
-		contentType = "image/svg+xml"
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-	default:
+	asset, ok := staticAssets[path]
+	if !ok {
 		http.NotFound(w, r)
 		return
+	}
+	contentType := asset.contentType
+	w.Header().Set("Cache-Control", asset.cache)
+	if path == "favicon.ico" {
+		path = "favicon.svg"
 	}
 	data, err := fs.ReadFile(s.assets, path)
 	if err != nil {

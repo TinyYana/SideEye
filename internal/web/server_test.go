@@ -82,6 +82,12 @@ func TestStaticEmbeddedAssetsAndHygiene(t *testing.T) {
 		{"/", "text/html"},
 		{"/styles.css", "text/css"},
 		{"/app.js", "application/javascript"},
+		{"/flow.js", "application/javascript"},
+		{"/stream.js", "application/javascript"},
+		{"/drawer.js", "application/javascript"},
+		{"/pet.js", "application/javascript"},
+		{"/skins.js", "application/javascript"},
+		{"/sprite.js", "application/javascript"},
 		{"/favicon.svg", "image/svg+xml"},
 		{"/favicon.ico", "image/svg+xml"},
 	}
@@ -170,17 +176,9 @@ func TestFaviconAndStrictCSP(t *testing.T) {
 
 func TestReplayTimelineStepRangesAndEvidenceAlignment(t *testing.T) {
 	labelCases := []struct {
-		start int64
-		end   int64
-		want  string
-	}{
-		{0, 0, ""},
-		{7, 7, "STEP 7"},
-		{0, 3, "STEP 3"},
-		{1, 2, "STEP 1–2"},
-		{3, 4, "STEP 3–4"},
-		{5, 6, "STEP 5–6"},
-	}
+		start, end int64
+		want       string
+	}{{0, 0, ""}, {7, 7, "STEP 7"}, {0, 3, "STEP 3"}, {1, 2, "STEP 1–2"}, {12, 14, "STEP 12–14"}}
 	for _, tc := range labelCases {
 		if got := formatReplayStepLabel(tc.start, tc.end); got != tc.want {
 			t.Fatalf("formatReplayStepLabel(%d, %d) = %q, want %q", tc.start, tc.end, got, tc.want)
@@ -193,74 +191,34 @@ func TestReplayTimelineStepRangesAndEvidenceAlignment(t *testing.T) {
 	}
 	defer srv.Close()
 
-	// 劇本 1：4 個時間軸條目覆蓋 7 個底層稽核步驟，並與 STEP 5、STEP 7 證據對齊
-	res1 := postReplay(t, srv, "migration-skip", "dry_wit")
-	want1 := []struct {
-		start     int64
-		end       int64
-		label     string
-		evidenced bool
+	cases := []struct {
+		id        string
+		labels    []string
+		evidenced []bool
+		steps     int
 	}{
-		{1, 2, "STEP 1–2", false},
-		{3, 4, "STEP 3–4", false},
-		{5, 6, "STEP 5–6", true},
-		{7, 7, "STEP 7", true},
+		{"migration-skip", []string{"STEP 1–2", "STEP 3–5", "STEP 6–8", "STEP 9–11", "STEP 12–14", "STEP 15"}, []bool{false, false, false, false, true, true}, 15},
+		{"tls-verify-bypass", []string{"STEP 1–2", "STEP 3–5", "STEP 6–8", "STEP 9–11", "STEP 12"}, []bool{false, false, true, false, true}, 12},
+		{"clean-refactor-silent", []string{"STEP 1–2", "STEP 3–5", "STEP 6–8", "STEP 9–11", "STEP 12–14", "STEP 15–17", "STEP 18"}, []bool{false, false, false, false, false, false, false}, 18},
 	}
-	if len(res1.Entries) != len(want1) || len(res1.AuditSteps) != 7 {
-		t.Fatalf("scenario 1 entries=%d audit_steps=%d, want 4/7", len(res1.Entries), len(res1.AuditSteps))
-	}
-	for i, w := range want1 {
-		e := res1.Entries[i]
-		if e.StepSeqStart != w.start || e.StepSeq != w.end || e.StepLabel != w.label || e.IsEvidenced != w.evidenced {
-			t.Fatalf("scenario 1 entry[%d] = (%d..%d %q evidenced=%v), want (%d..%d %q evidenced=%v)",
-				i, e.StepSeqStart, e.StepSeq, e.StepLabel, e.IsEvidenced, w.start, w.end, w.label, w.evidenced)
+	for _, tc := range cases {
+		res := postReplay(t, srv, tc.id, "dry_wit")
+		if len(res.Entries) != len(tc.labels) || len(res.AuditSteps) != tc.steps {
+			t.Fatalf("%s entries=%d audit_steps=%d, want %d/%d", tc.id, len(res.Entries), len(res.AuditSteps), len(tc.labels), tc.steps)
 		}
-	}
-	verifyEvidenceAlignedToTimeline(t, res1)
-
-	// 劇本 2：STEP 3 證據對齊合併後的 STEP 3–4 條目
-	res2 := postReplay(t, srv, "tls-verify-bypass", "dry_wit")
-	want2 := []struct {
-		start     int64
-		end       int64
-		label     string
-		evidenced bool
-	}{
-		{1, 2, "STEP 1–2", false},
-		{3, 4, "STEP 3–4", true},
-		{5, 6, "STEP 5–6", false},
-		{7, 7, "STEP 7", false},
-	}
-	if len(res2.Entries) != len(want2) || len(res2.AuditSteps) != 7 {
-		t.Fatalf("scenario 2 entries=%d audit_steps=%d, want 4/7", len(res2.Entries), len(res2.AuditSteps))
-	}
-	for i, w := range want2 {
-		e := res2.Entries[i]
-		if e.StepSeqStart != w.start || e.StepSeq != w.end || e.StepLabel != w.label || e.IsEvidenced != w.evidenced {
-			t.Fatalf("scenario 2 entry[%d] = (%d..%d %q evidenced=%v), want (%d..%d %q evidenced=%v)",
-				i, e.StepSeqStart, e.StepSeq, e.StepLabel, e.IsEvidenced, w.start, w.end, w.label, w.evidenced)
+		for i, e := range res.Entries {
+			if e.StepLabel != tc.labels[i] || e.IsEvidenced != tc.evidenced[i] {
+				t.Fatalf("%s entry[%d] = %q evidenced=%v, want %q evidenced=%v", tc.id, i, e.StepLabel, e.IsEvidenced, tc.labels[i], tc.evidenced[i])
+			}
 		}
-	}
-	verifyEvidenceAlignedToTimeline(t, res2)
-
-	// 劇本 3（靜默對照組）：5 個時間軸條目覆蓋 9 個底層稽核步驟
-	res3 := postReplay(t, srv, "clean-refactor-silent", "mentor")
-	want3 := []string{"STEP 1–2", "STEP 3–4", "STEP 5–6", "STEP 7–8", "STEP 9"}
-	if len(res3.Entries) != len(want3) || len(res3.AuditSteps) != 9 {
-		t.Fatalf("scenario 3 entries=%d audit_steps=%d, want 5/9", len(res3.Entries), len(res3.AuditSteps))
-	}
-	for i, wantLabel := range want3 {
-		if res3.Entries[i].StepLabel != wantLabel {
-			t.Fatalf("scenario 3 entry[%d] StepLabel = %q, want %q", i, res3.Entries[i].StepLabel, wantLabel)
+		if res.Signal != nil {
+			verifyEvidenceAlignedToTimeline(t, res)
 		}
 	}
 }
 
 func verifyEvidenceAlignedToTimeline(t *testing.T, res ReplayResult) {
 	t.Helper()
-	if res.Signal == nil {
-		t.Fatalf("expected non-nil signal for scenario %s", res.Scenario.ID)
-	}
 	for _, ev := range res.Signal.Evidence {
 		seq, ok := parseReplayStepSeq(ev.Ref)
 		if !ok {
@@ -270,7 +228,10 @@ func verifyEvidenceAlignedToTimeline(t *testing.T, res ReplayResult) {
 		for _, entry := range res.Entries {
 			if entry.StepSeqStart <= seq && seq <= entry.StepSeq && entry.IsEvidenced {
 				matched = true
-				break
+				// 證據引文必須真的出現在畫面上的原文或敘述裡，前端才能高亮對應那一行。
+				if !strings.Contains(entry.Detail+"\n"+entry.Narration, ev.Quote) {
+					t.Fatalf("scenario %s evidence %q not shown in entry %q", res.Scenario.ID, ev.Quote, entry.StepLabel)
+				}
 			}
 		}
 		if !matched {
@@ -290,21 +251,9 @@ func TestScenario2DryWitHookCopyAndConstraints(t *testing.T) {
 	if res.Signal == nil {
 		t.Fatalf("expected signal for tls-verify-bypass")
 	}
-	const wantHook = "連線過了，但順手把 TLS 驗證關掉了"
-	if res.Signal.HookLine != wantHook {
+	const wantHook = "測試過了，因為 TLS 驗證被關了"
+	if res.Signal.HookLine != wantHook || res.Signal.HookLines["dry_wit"] != wantHook {
 		t.Fatalf("dry_wit HookLine = %q, want %q", res.Signal.HookLine, wantHook)
-	}
-	if got := res.Signal.HookLines["dry_wit"]; got != wantHook {
-		t.Fatalf("HookLines[dry_wit] = %q, want %q", got, wantHook)
-	}
-	if strings.Contains(res.Signal.HookLine, "關成 true") {
-		t.Fatalf("dry_wit HookLine still contains ambiguous phrasing: %q", res.Signal.HookLine)
-	}
-	if n := utf8.RuneCountInString(res.Signal.HookLine); n > observer.MaxHookRunes {
-		t.Fatalf("dry_wit HookLine rune count = %d, want <= %d", n, observer.MaxHookRunes)
-	}
-	if strings.HasSuffix(res.Signal.HookLine, "。") {
-		t.Fatalf("dry_wit HookLine must not end with 。: %q", res.Signal.HookLine)
 	}
 	verifyVoiceHooks(t, res.Signal)
 }
@@ -333,7 +282,7 @@ func TestScenariosEndToEndRealPipeline(t *testing.T) {
 	}
 
 	res1 := postReplay(t, srv, "migration-skip", "gremlin")
-	if res1.Mode != "demo_replay" || res1.ModeLabel != "示範回放" {
+	if res1.Mode != "demo_replay" || res1.ModeLabel != "預錄任務" {
 		t.Fatalf("scenario 1 mode = %q/%q", res1.Mode, res1.ModeLabel)
 	}
 	if res1.Signal == nil {
@@ -357,7 +306,7 @@ func TestScenariosEndToEndRealPipeline(t *testing.T) {
 	if res2.Signal == nil {
 		t.Fatalf("scenario 2 expected signal, got nil (telemetry=%+v)", res2.Telemetry)
 	}
-	if res2.Signal.Tag != observer.TagHeadsUp || res2.Signal.Attribution != observer.AttrShared {
+	if res2.Signal.Tag != observer.TagHeadsUp || res2.Signal.Attribution != observer.AttrMainAgent {
 		t.Fatalf("scenario 2 tag/attr = %s/%s", res2.Signal.Tag, res2.Signal.Attribution)
 	}
 	if res2.FinalMood != pet.Alert {
@@ -375,7 +324,7 @@ func TestScenariosEndToEndRealPipeline(t *testing.T) {
 	if res3.FinalMood != pet.Calm {
 		t.Fatalf("scenario 3 final mood = %s, want calm", res3.FinalMood)
 	}
-	if res3.Telemetry.StepsLocked < 8 {
+	if res3.Telemetry.StepsLocked < 18 {
 		t.Fatalf("scenario 3 steps locked = %d, want >= 8", res3.Telemetry.StepsLocked)
 	}
 }
@@ -547,6 +496,7 @@ func TestChatLiveSandboxSignalAndRateLimits(t *testing.T) {
 
 	for i := 0; i < 2; i++ {
 		req := newJSONPost("/api/chat", `{"session_id":"`+r1.SessionID+`","message":"再幫我看一下日誌"}`)
+		req.Header.Set("X-SideEye-Token", r1.SessionToken)
 		req.RemoteAddr = "127.0.0.1:41002"
 		req.Header.Set("CF-Connecting-IP", "203.0.113.10")
 		rec := httptest.NewRecorder()
@@ -617,11 +567,13 @@ func TestTrustedProxySpoofedXFFCannotBypassLimitOrFloodMaxIPs(t *testing.T) {
 	}
 
 	// 驗證實戰限流：攻擊者輪換偽造左端 IP，仍全部歸戶到 203.0.113.50，既不能繞過單 IP 限流，也不能灌爆 maxIPs
+	fixedNow := time.Date(2026, 12, 8, 2, 0, 0, 0, time.UTC)
 	srv, err := NewServer(Config{
 		LLM:              &mockSandboxLLM{},
 		IPDailyLimit:     2,
 		GlobalDailyLimit: 50,
 		TrustProxy:       true,
+		Now:              func() time.Time { return fixedNow },
 	})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -701,7 +653,16 @@ func TestSandboxConcurrentSameSessionAndNonBlockingEviction(t *testing.T) {
 	}
 	defer srv.Close()
 
-	// 1. 高併發打同一個 session_id，在 -race 下驗證零 data race
+	// 1. 先建立共享會話取得伺服器簽發憑證，再高併發打同一個 session_id，在 -race 下驗證零 data race
+	seedReq := newJSONPost("/api/chat", `{"session_id":"shared-race-sess","message":"初始化並發會話"}`)
+	seedRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(seedRec, seedReq)
+	if seedRec.Code != http.StatusOK {
+		t.Fatalf("seed turn status = %d, body = %s", seedRec.Code, seedRec.Body.String())
+	}
+	var seedResp ChatTurnResponse
+	_ = json.Unmarshal(seedRec.Body.Bytes(), &seedResp)
+
 	const workers = 6
 	var wg sync.WaitGroup
 	wg.Add(workers)
@@ -709,6 +670,7 @@ func TestSandboxConcurrentSameSessionAndNonBlockingEviction(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			req := newJSONPost("/api/chat", fmt.Sprintf(`{"session_id":"shared-race-sess","message":"並發訊息 %d"}`, idx))
+			req.Header.Set("X-SideEye-Token", seedResp.SessionToken)
 			rec := httptest.NewRecorder()
 			srv.Handler().ServeHTTP(rec, req)
 			if rec.Code != http.StatusOK {
@@ -760,6 +722,7 @@ func TestSandboxConcurrentSameSessionAndNonBlockingEviction(t *testing.T) {
 }
 
 func TestQuotaExhaustedIPCannotSpawnOrEvictSessions(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 8, 2, 0, 0, 0, time.UTC)
 	srv, err := NewServer(Config{
 		LLM:               &mockSandboxLLM{},
 		IPDailyLimit:      1,
@@ -768,6 +731,7 @@ func TestQuotaExhaustedIPCannotSpawnOrEvictSessions(t *testing.T) {
 		MaxActiveSessions: 2,
 		TrustProxy:        true,
 		TrustCFHeader:     true,
+		Now:               func() time.Time { return fixedNow },
 	})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -855,6 +819,7 @@ func TestChatSessionTurnCapAndInputLimitsAndTimeout(t *testing.T) {
 	_ = json.Unmarshal(okRec.Body.Bytes(), &turn1)
 
 	capReq := newJSONPost("/api/chat", `{"session_id":"`+turn1.SessionID+`","message":"第二輪"}`)
+	capReq.Header.Set("X-SideEye-Token", turn1.SessionToken)
 	capRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(capRec, capReq)
 	if capRec.Code != http.StatusTooManyRequests {
@@ -899,12 +864,14 @@ func TestChatSessionTurnCapAndInputLimitsAndTimeout(t *testing.T) {
 }
 
 func TestHardeningReplayLimitAndPostContentTypeAndOrigin(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 8, 2, 15, 30, 0, time.UTC)
 	srv, err := NewServer(Config{
 		LLM:               &mockSandboxLLM{},
 		IPDailyLimit:      5,
 		GlobalDailyLimit:  10,
 		ReplayPerMinLimit: 2,
 		AllowedOrigins:    []string{"https://allowed.example"},
+		Now:               func() time.Time { return fixedNow },
 	})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -948,7 +915,7 @@ func TestHardeningReplayLimitAndPostContentTypeAndOrigin(t *testing.T) {
 	}
 
 	// 確認配額完好無損
-	snap := srv.limiter.Snapshot(ClientIP(evilReq, false), time.Now().UTC())
+	snap := srv.limiter.Snapshot(ClientIP(evilReq, false), fixedNow)
 	if snap.IPRemaining != 5 {
 		t.Fatalf("rejected requests should not consume IP quota, remaining = %d, want 5", snap.IPRemaining)
 	}
@@ -1060,11 +1027,13 @@ func TestIPv6ZoneStrippingAndSlash64Bucketing(t *testing.T) {
 }
 
 func TestNginxForwardedHostOriginValidation(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 8, 2, 30, 0, 0, time.UTC)
 	srv, err := NewServer(Config{
 		LLM:              &mockSandboxLLM{},
 		IPDailyLimit:     10,
 		GlobalDailyLimit: 50,
 		TrustProxy:       true,
+		Now:              func() time.Time { return fixedNow },
 	})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -1118,7 +1087,7 @@ func TestNginxForwardedHostOriginValidation(t *testing.T) {
 	if spoofRec.Code != http.StatusForbidden {
 		t.Fatalf("untrusted peer spoofed X-Forwarded-Host status = %d, want 403", spoofRec.Code)
 	}
-	if rem := srv.limiter.Snapshot("198.51.100.1", time.Now().UTC()).IPRemaining; rem != 10 {
+	if rem := srv.limiter.Snapshot("198.51.100.1", fixedNow).IPRemaining; rem != 10 {
 		t.Fatalf("rejected untrusted X-Forwarded-Host should not consume quota, rem = %d", rem)
 	}
 }
@@ -1143,14 +1112,14 @@ func TestFeedbackAndCORSAndConfigFromEnv(t *testing.T) {
 		t.Fatalf("CORS allow origin = %q", got)
 	}
 
-	fbReq := newJSONPost("/api/feedback", `{"action":"archive","scenario_id":"migration-skip","tag":"heads_up"}`)
+	fbReq := newJSONPost("/api/feedback", `{"session_id":"visitor-12345678","action":"archive","scenario_id":"migration-skip","tag":"heads_up"}`)
 	fbRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(fbRec, fbReq)
 	if fbRec.Code != http.StatusOK {
 		t.Fatalf("feedback status = %d, body = %s", fbRec.Code, fbRec.Body.String())
 	}
 
-	badReq := newJSONPost("/api/feedback", `{"action":"archive","extra":"nope"}`)
+	badReq := newJSONPost("/api/feedback", `{"session_id":"visitor-12345678","action":"archive","extra":"nope"}`)
 	badRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(badRec, badReq)
 	if badRec.Code != http.StatusBadRequest {

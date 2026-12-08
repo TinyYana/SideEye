@@ -183,6 +183,11 @@ func (p *Pipeline) Handle(ctx context.Context, ev protocol.Event) (Result, error
 		}
 		return p.result(s), nil
 	case protocol.EventTurnStop:
+		if !p.shouldReviewOnStop(s) {
+			res := p.result(s)
+			res.Dropped = "backoff"
+			return res, nil
+		}
 		return p.stage2(ctx, s, "turn_stop")
 	}
 	return p.result(s), nil
@@ -400,6 +405,15 @@ func (p *Pipeline) interval(s *session) int64 {
 		return s.every
 	}
 	return p.cfg.ReviewEvery
+}
+
+// shouldReviewOnStop 在 session 處於「忽略」動態退避（s.every 大於預設步距）時，
+// 回合結束也必須等累積步數達到退避間隔才呼叫 Stage 2，避免短回合每輪重複打擾。
+func (p *Pipeline) shouldReviewOnStop(s *session) bool {
+	if s.every > p.cfg.ReviewEvery {
+		return int64(len(s.steps))-s.lastReview >= s.every
+	}
+	return true
 }
 
 func (p *Pipeline) result(s *session) Result {

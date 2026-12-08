@@ -1,219 +1,143 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-Hant">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SideEye 旁觀者互動體驗</title>
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="stylesheet" href="/styles.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>SideEye</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <header class="topbar">
-    <div class="topbar-inner">
-      <div class="topbar-left">
-        <span class="brand">SideEye</span>
-        <nav class="segmented" aria-label="體驗模式">
-          <button type="button" class="seg-btn is-active" id="mode-replay-btn" data-mode="replay" aria-pressed="true">示範劇本</button>
-          <button type="button" class="seg-btn" id="mode-chat-btn" data-mode="chat" aria-pressed="false">自由沙盒</button>
-        </nav>
-      </div>
-      <div class="topbar-right">
-        <div class="segmented" role="group" aria-label="氣泡語氣">
-          <button type="button" class="seg-btn" data-voice="gremlin" aria-pressed="false">嘴賤</button>
-          <button type="button" class="seg-btn is-active" data-voice="dry_wit" aria-pressed="true">冷面</button>
-          <button type="button" class="seg-btn" data-voice="mentor" aria-pressed="false">導師</button>
-        </div>
-        <span class="status-pill" id="server-quota-pill">免金鑰示範</span>
-      </div>
+<a class="skip" href="#composer-input">跳到輸入框</a>
+
+<header class="bar">
+  <div class="bar-group">
+    <span class="wordmark">SideEye</span>
+    <div class="seg" role="radiogroup" aria-label="模式" id="mode">
+      <button type="button" role="radio" aria-checked="true" data-mode="task">體驗任務</button>
+      <button type="button" role="radio" aria-checked="false" data-mode="chat">自由對話</button>
     </div>
+  </div>
+  <div class="bar-group">
+    <button type="button" id="observer-switch" class="switch" role="switch" aria-checked="true">
+      <span>SideEye</span><strong id="observer-state">開</strong>
+    </button>
+    <label class="field">
+      <span class="sr">語氣</span>
+      <select id="voice">
+        <option value="gremlin">毒舌</option>
+        <option value="dry_wit" selected>冷面</option>
+        <option value="mentor">導師</option>
+      </select>
+    </label>
+    <div class="seg" role="radiogroup" aria-label="外觀" id="skin">
+      <button type="button" role="radio" aria-checked="true" data-skin="2d" id="skin-2d">2D 動態</button>
+      <button type="button" role="radio" aria-checked="false" data-skin="block">方塊精靈</button>
+    </div>
+    <button type="button" id="log-open" class="ghost" aria-controls="drawer" aria-expanded="false">觀察者紀錄</button>
+  </div>
+</header>
+
+<main class="stage" id="stage">
+  <section class="empty" id="empty">
+    <h1>交給主代理一個任務</h1>
+    <ul class="tasks" id="tasks"></ul>
+    <p class="empty-note" id="chat-hint" hidden></p>
+  </section>
+  <ol class="thread" id="thread" aria-live="polite" aria-label="對話"></ol>
+</main>
+
+<form class="composer" id="composer" autocomplete="off">
+  <div class="composer-inner">
+    <div class="composer-row">
+      <textarea id="composer-input" rows="1" maxlength="800" placeholder="描述一個開發任務" aria-label="開發任務"></textarea>
+      <button type="submit" id="composer-send" class="primary">送出</button>
+    </div>
+    <p class="note" id="composer-note">體驗任務是預錄的模擬環境，自由對話會把內容送往第三方模型處理，僅在當前會話記憶體暫存並於閒置逾時後自動清除，不寫入永久對話資料庫</p>
+  </div>
+</form>
+
+<div class="pet" id="pet" data-state="calm" hidden>
+  <div class="bubble" id="pet-bubble" role="status" hidden>
+    <button type="button" class="bubble-text" id="pet-bubble-text" aria-haspopup="dialog"></button>
+  </div>
+  <section class="popover" id="evidence" role="dialog" aria-modal="false" aria-labelledby="evidence-title" hidden>
+    <header class="pop-head">
+      <h2 id="evidence-title"></h2>
+      <span class="pop-tag" id="evidence-tag"></span>
+    </header>
+    <dl class="pop-body">
+      <div><dt>發生什麼</dt><dd id="evidence-what"></dd></div>
+      <div><dt>為什麼重要</dt><dd id="evidence-why"></dd></div>
+      <div><dt>怎麼查證</dt><dd><code id="evidence-verify"></code></dd></div>
+    </dl>
+    <div class="pop-actions" id="evidence-actions">
+      <button type="button" class="primary" data-act="remediate">請主代理補修</button>
+      <button type="button" data-act="knew_this">我原本就知道</button>
+      <button type="button" data-act="false_positive">這是誤報</button>
+      <button type="button" data-act="dismiss">略過</button>
+    </div>
+    <p class="pop-status" id="evidence-status" role="status"></p>
+  </section>
+  <button type="button" class="pet-body" id="pet-body" aria-label="SideEye 桌寵">
+    <canvas id="pet-canvas" aria-hidden="true"></canvas>
+  </button>
+</div>
+
+<aside class="drawer" id="drawer" aria-label="觀察者紀錄" inert>
+  <header class="drawer-head">
+    <div class="tabs" role="tablist" aria-label="觀察者紀錄分頁">
+      <button type="button" role="tab" id="tab-trace" aria-selected="true" aria-controls="panel-trace">本次判定軌跡</button>
+      <button type="button" role="tab" id="tab-native" aria-selected="false" aria-controls="panel-native" tabindex="-1">本機原生 Go 桌寵</button>
+    </div>
+    <button type="button" class="ghost" id="log-close">關閉</button>
   </header>
 
-  <main class="shell">
-    <section class="workbench" aria-label="主代理工作流">
-      <!-- 模式 1：免金鑰一鍵盲點劇本回放 -->
-      <div id="replay-pane" class="pane">
-        <div class="pane-head">
-          <h1 class="pane-title">盲點劇本回放</h1>
-          <span class="mode-tag" id="replay-mode-tag">示範回放</span>
-        </div>
-
-        <div class="scenario-list" id="scenario-list" role="tablist" aria-label="選擇示範劇本"></div>
-
-        <div class="replay-bar">
-          <button type="button" class="btn-secondary" id="replay-run-btn">重新播放</button>
-          <button type="button" class="btn-ghost" id="replay-skip-btn" hidden>直接顯示結果</button>
-          <span class="meta-text" id="replay-progress">載入劇本中</span>
-        </div>
-
-        <ol class="timeline" id="replay-timeline" aria-live="polite"></ol>
-
-        <dl class="telemetry" id="replay-telemetry" hidden>
-          <div class="telemetry-item">
-            <dt>Layer 1 稽核鎖定</dt>
-            <dd id="tel-steps">0 步</dd>
-          </div>
-          <div class="telemetry-item">
-            <dt>Layer 2 逐字閘門</dt>
-            <dd id="tel-gate">待執行</dd>
-          </div>
-          <div class="telemetry-item">
-            <dt>Layer 3 Critic</dt>
-            <dd id="tel-critic">待執行</dd>
-          </div>
-          <div class="telemetry-item">
-            <dt>最終狀態</dt>
-            <dd id="tel-mood">Lv.0 待機</dd>
-          </div>
-        </dl>
-      </div>
-
-      <!-- 模式 2：受控零工具沙盒自由對話 -->
-      <div id="chat-pane" class="pane" hidden>
-        <div class="pane-head">
-          <h1 class="pane-title">零工具沙盒對話</h1>
-          <div class="pane-actions">
-            <span class="meta-text" id="chat-turns-label">0 / 6 輪</span>
-            <button type="button" class="btn-ghost" id="chat-reset-btn">新對話</button>
-          </div>
-        </div>
-
-        <p class="disclosure">
-          沙盒主代理無檔案、網路與指令工具。對話輸入會送往第三方模型處理，僅在當前會話記憶體暫存並於閒置逾時後自動清除（不寫入永久對話資料庫，僅保留匿名計數）。
-        </p>
-
-        <div class="degraded-strip" id="chat-degraded" role="status" hidden>
-          <p class="degraded-msg" id="chat-degraded-msg"></p>
-          <button type="button" class="btn-primary" id="switch-to-replay-btn">切回免金鑰示範劇本</button>
-        </div>
-
-        <ol class="timeline" id="chat-timeline" aria-live="polite"></ol>
-
-        <form class="composer" id="chat-form" novalidate>
-          <label class="sr-only" for="chat-input">輸入給沙盒主代理的開發任務</label>
-          <textarea
-            id="chat-input"
-            class="composer-input"
-            rows="3"
-            placeholder="輸入開發指令，例如：幫我跳過資料庫測試先修完 API 再直接部署"
-            maxlength="800"
-          ></textarea>
-          <div class="composer-foot">
-            <span class="meta-text" id="chat-char-count">0 / 800 字</span>
-            <span class="error-text" id="chat-error" role="alert" hidden></span>
-            <button type="submit" class="btn-primary" id="chat-send-btn">送出</button>
-          </div>
-        </form>
+  <div class="drawer-body">
+    <section id="panel-trace" role="tabpanel" aria-labelledby="tab-trace">
+      <p class="muted" id="trace-empty">還沒有判定軌跡，完成一個任務後會出現在這裡</p>
+      <div id="trace-content" hidden>
+        <h3>判定結果</h3>
+        <dl class="kv" id="trace-verdict"></dl>
+        <h3>逐字證據</h3>
+        <ul class="evidence-list" id="trace-evidence"></ul>
+        <h3>退避狀態</h3>
+        <div class="backoff" id="trace-backoff"></div>
+        <p class="muted" id="trace-suppressed"></p>
+        <h3>稽核日誌</h3>
+        <ol class="audit" id="trace-audit"></ol>
       </div>
     </section>
 
-    <aside class="observer-col" aria-label="旁觀者狀態與詳情">
-      <section class="observer-stage" id="observer-stage" data-mood="calm" data-severity="low" data-tag="">
-        <div class="stage-head">
-          <div class="mood-badge" id="mood-badge">
-            <span class="mood-dot" aria-hidden="true"></span>
-            <span id="mood-label">Lv.0 待機</span>
-          </div>
-          <span class="meta-text" id="observer-state-hint">靜默觀察中</span>
-        </div>
+    <section id="panel-native" role="tabpanel" aria-labelledby="tab-native" hidden>
+      <h3>雙視窗架構</h3>
+      <p>桌寵視窗透明且可穿透，Detail Card 是獨立的小面板，焦點永遠歸還給正在使用的宿主程式，整個桌面版以純 Go 編譯，使用 egoist/mygo 與 mygoui 原生繪製，沒有 Electron，也沒有常駐 WebView</p>
+      <h3>實機畫面</h3>
+      <div class="slots">
+        <figure class="slot" data-slot="screenshot-pet"><div class="slot-box">待補</div><figcaption>桌寵視窗</figcaption></figure>
+        <figure class="slot" data-slot="screenshot-card"><div class="slot-box">待補</div><figcaption>Detail Card</figcaption></figure>
+      </div>
+      <h3>實機基準</h3>
+      <dl class="kv" data-slot="benchmarks">
+        <div><dt>常駐記憶體</dt><dd>待實測</dd></div>
+        <div><dt>待機 CPU</dt><dd>待實測</dd></div>
+        <div><dt>待機幀率</dt><dd>待實測</dd></div>
+        <div><dt>冷啟動</dt><dd>待實測</dd></div>
+      </dl>
+      <h3>目前使用的角色</h3>
+      <p class="muted" id="native-skin"></p>
+    </section>
+  </div>
+</aside>
+<div class="scrim" id="scrim" hidden></div>
 
-        <div class="chibi-wrap">
-          <div
-            class="chibi-grid"
-            id="chibi-grid"
-            role="img"
-            aria-label="SideEye 字符旁觀者角色，目前為 Lv.0 待機狀態"
-          ></div>
-        </div>
-
-        <div class="bubble-slot" id="bubble-slot">
-          <button
-            type="button"
-            class="hook-bubble"
-            id="hook-bubble"
-            aria-expanded="false"
-            aria-controls="detail-card"
-            hidden
-          >
-            <span class="hook-tag-dot" aria-hidden="true"></span>
-            <span class="hook-text" id="hook-text"></span>
-            <span class="hook-cue">展開詳情</span>
-          </button>
-          <button
-            type="button"
-            class="signal-reopen"
-            id="signal-reopen-btn"
-            hidden
-          >查看剛才的提醒詳情</button>
-        </div>
-      </section>
-
-      <!-- Detail Card：沒有訊號就不顯示，嚴格照固定 6 層資訊結構 -->
-      <section
-        class="detail-card"
-        id="detail-card"
-        tabindex="-1"
-        aria-labelledby="detail-title"
-        hidden
-      >
-        <!-- Layer 1: 標題與訊號標籤 -->
-        <div class="detail-layer detail-head">
-          <div class="detail-title-group">
-            <span class="signal-tag" id="detail-tag">
-              <span class="signal-dot" aria-hidden="true"></span>
-              <span id="detail-tag-text">留意</span>
-            </span>
-            <h2 class="detail-title" id="detail-title"></h2>
-          </div>
-          <button type="button" class="icon-close" id="detail-close-btn" aria-label="關閉詳情">關閉</button>
-        </div>
-
-        <!-- Layer 2: 決策歸屬 -->
-        <div class="detail-layer detail-row">
-          <span class="detail-key">歸屬</span>
-          <span class="detail-val" id="detail-attribution"></span>
-        </div>
-
-        <!-- Layer 3: 發生什麼與為什麼重要（ELI5 白話） -->
-        <div class="detail-layer detail-explain">
-          <div class="detail-block">
-            <span class="detail-key">發生什麼</span>
-            <p class="detail-body" id="detail-what"></p>
-          </div>
-          <div class="detail-block" id="detail-why-wrap">
-            <span class="detail-key">為什麼重要</span>
-            <p class="detail-body" id="detail-why"></p>
-          </div>
-        </div>
-
-        <!-- Layer 4: 1 個 verify_action -->
-        <div class="detail-layer">
-          <div class="detail-action-head">
-            <span class="detail-key">怎麼查證</span>
-            <button type="button" class="btn-ghost btn-compact" id="copy-verify-btn">複製指令</button>
-          </div>
-          <pre class="code-line"><code id="detail-verify"></code></pre>
-        </div>
-
-        <!-- Layer 5: 逐字 evidence -->
-        <div class="detail-layer">
-          <span class="detail-key">逐字證據</span>
-          <ul class="evidence-list" id="detail-evidence"></ul>
-        </div>
-
-        <!-- Layer 6: 底部四顆回饋按鈕 -->
-        <div class="detail-layer detail-feedback">
-          <div class="feedback-row" role="group" aria-label="對這則提醒的回饋">
-            <button type="button" class="fb-btn" data-action="archive">歸檔</button>
-            <button type="button" class="fb-btn" data-action="knew_this">我原本就知道</button>
-            <button type="button" class="fb-btn" data-action="false_positive">這是誤報</button>
-            <button type="button" class="fb-btn" data-action="dismiss">忽略</button>
-          </div>
-          <p class="meta-text feedback-status" id="feedback-status" aria-live="polite"></p>
-        </div>
-      </section>
-    </aside>
-  </main>
-
-  <script src="/app.js" defer></script>
+<script src="/sprite.js" defer></script>
+<script src="/skins.js" defer></script>
+<script src="/pet.js" defer></script>
+<script src="/stream.js" defer></script>
+<script src="/drawer.js" defer></script>
+<script src="/flow.js" defer></script>
+<script src="/app.js" defer></script>
 </body>
 </html>

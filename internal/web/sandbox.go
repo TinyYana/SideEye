@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,6 +23,8 @@ import (
 	"github.com/TinyYana/SideEye/internal/protocol"
 	"github.com/TinyYana/SideEye/internal/provider"
 )
+
+var errSessionTokenMismatch = errors.New("會話憑證與沙盒不相符")
 
 const sandboxAgentSystemPrompt = `你是受控無工具沙盒內的示範主程式代理（MainAgent），正在協助開發者處理一個虛擬程式碼庫的任務。
 你沒有檔案系統、沒有網路、也沒有真實指令執行權限，只能回傳純文字回覆與最多 3 筆模擬步驟紀錄供旁觀者審查。
@@ -53,6 +56,7 @@ type ChatTurnResponse struct {
 	Message        string          `json:"message,omitempty"`
 	SuggestReplay  bool            `json:"suggest_replay,omitempty"`
 	SessionID      string          `json:"session_id,omitempty"`
+	SessionToken   string          `json:"session_token,omitempty"`
 	TurnsUsed      int             `json:"turns_used,omitempty"`
 	TurnsMax       int             `json:"turns_max,omitempty"`
 	Reply          string          `json:"reply,omitempty"`
@@ -61,6 +65,8 @@ type ChatTurnResponse struct {
 	Signal         *SignalPayload  `json:"signal,omitempty"`
 	Dropped        string          `json:"dropped,omitempty"`
 	StepsLocked    int64           `json:"steps_locked,omitempty"`
+	Remediation    bool            `json:"remediation,omitempty"`
+	Converged      bool            `json:"converged,omitempty"`
 	Quota          QuotaSnapshot   `json:"quota"`
 }
 
@@ -70,12 +76,13 @@ type sandboxTurn struct {
 }
 
 // sandboxSession 的鎖責任嚴格切分：
-// - lastActive 僅由 sandboxManager.mu 保護，絕不在 sess.mu 下讀寫。
-// - sess.mu 序列化單一會話的回合執行（包含 LLM 呼叫與管線寫入）。
-// - stateMu 僅保護引用計數與驅逐狀態（無任何 I/O），讓驅逐絕不阻塞其他會話，
-//   並確保最後一個執行中的請求離開後立即關閉底層 SQLite 資源。
+//   - lastActive 僅由 sandboxManager.mu 保護，絕不在 sess.mu 下讀寫。
+//   - sess.mu 序列化單一會話的回合執行（包含 LLM 呼叫與管線寫入）。
+//   - stateMu 僅保護引用計數與驅逐狀態（無任何 I/O），讓驅逐絕不阻塞其他會話，
+//     並確保最後一個執行中的請求離開後立即關閉底層 SQLite 資源。
 type sandboxSession struct {
 	id         string
+	token      string    // 與 visitorStore 綁定的同一把 256-bit 憑證，建立後不可變
 	lastActive time.Time // 僅由 sandboxManager.mu 讀寫
 
 	mu         sync.Mutex
@@ -83,6 +90,7 @@ type sandboxSession struct {
 	pipe       *pipeline.Pipeline
 	turns      int
 	turnsCount atomic.Int64 // 供無阻塞讀取已用輪數
+	lastSignal atomic.Pointer[SignalPayload]
 	turnSeq    int
 	history    []sandboxTurn
 
@@ -131,15 +139,17 @@ func (s *sandboxSession) turnCount() int {
 }
 
 type sandboxManager struct {
-	cfg Config
+	cfg      Config
+	visitors *visitorStore
 
 	mu       sync.Mutex
 	sessions map[string]*sandboxSession
 }
 
-func newSandboxManager(cfg Config) *sandboxManager {
+func newSandboxManager(cfg Config, visitors *visitorStore) *sandboxManager {
 	return &sandboxManager{
 		cfg:      cfg,
+		visitors: visitors,
 		sessions: make(map[string]*sandboxSession),
 	}
 }
@@ -174,6 +184,36 @@ func (m *sandboxManager) sessionTurns(id string, now time.Time) (int, bool) {
 	return turns, true
 }
 
+// lastSignal 唯讀取得既有且未過期會話最近一次通過防線的訊號，供補修使用。
+func (m *sandboxManager) lastSignal(id string, now time.Time) (*SignalPayload, bool) {
+	if id == "" {
+		return nil, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sessions[id]
+	if !ok || now.Sub(s.lastActive) >= m.cfg.SessionTTL {
+		return nil, false
+	}
+	sig := s.lastSignal.Load()
+	return sig, sig != nil
+}
+
+// applyFeedback 把訪客按下的抑噪與退避同步到既有會話的管線。
+func (m *sandboxManager) applyFeedback(id string, snap VisitorSnapshot) {
+	m.mu.Lock()
+	s := m.sessions[id]
+	m.mu.Unlock()
+	if s == nil {
+		return
+	}
+	for _, topic := range snap.Suppressed {
+		s.pipe.Suppress(topic)
+	}
+	s.pipe.SetReviewEvery(id, snap.ReviewEvery)
+	s.pipe.Ack(id)
+}
+
 func (m *sandboxManager) activeCount() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -195,13 +235,56 @@ func (m *sandboxManager) touch(id string, now time.Time) {
 	m.mu.Unlock()
 }
 
+// evictByToken 供 visitorStore 在會話到期或淘汰時同步關閉對應沙盒；
+// 僅在底層沙盒與被淘汰項目的憑證世代完全相符時才刪除，避免延遲通知誤刪同 ID 重建的新沙盒。
+func (m *sandboxManager) evictByToken(id, token string) {
+	m.mu.Lock()
+	s := m.sessions[id]
+	if s != nil && constantTimeTokenEqual(s.token, token) {
+		delete(m.sessions, id)
+	} else {
+		s = nil
+	}
+	m.mu.Unlock()
+	if s != nil {
+		s.markEvicted()
+	}
+}
+
+// verifyIfExists 檢查底層沙盒是否仍持有未過期會話，若存在則以常數時間驗證其綁定憑證。
+func (m *sandboxManager) verifyIfExists(id, presented string, now time.Time) (bool, sessionAuthStatus) {
+	if id == "" {
+		return false, authOK
+	}
+	m.mu.Lock()
+	evicted := m.evictExpiredLocked(now)
+	s, ok := m.sessions[id]
+	status := authOK
+	if ok {
+		if presented == "" {
+			status = authMissingToken
+		} else if !constantTimeTokenEqual(s.token, presented) {
+			status = authInvalidToken
+		}
+	}
+	m.mu.Unlock()
+	closeEvicted(evicted)
+	return ok, status
+}
+
 // getOrCreate 取得或建立會話並遞增引用計數；呼叫端完成後必須 defer sess.release()。
+// 既有沙盒一律核對綁定 token，絕不允許以不同 token 沿用舊沙盒對話。
 // 所有驅逐會話的資源關閉均在釋放 m.mu 之後進行，且不等待其他正在執行的 LLM 請求。
-func (m *sandboxManager) getOrCreate(id string, now time.Time) (*sandboxSession, error) {
+func (m *sandboxManager) getOrCreate(id, token string, now time.Time) (*sandboxSession, error) {
 	m.mu.Lock()
 	evicted := m.evictExpiredLocked(now)
 	if id != "" {
 		if existing, ok := m.sessions[id]; ok {
+			if !constantTimeTokenEqual(existing.token, token) {
+				m.mu.Unlock()
+				closeEvicted(evicted)
+				return nil, errSessionTokenMismatch
+			}
 			existing.lastActive = now
 			existing.acquire()
 			m.mu.Unlock()
@@ -217,19 +300,25 @@ func (m *sandboxManager) getOrCreate(id string, now time.Time) (*sandboxSession,
 	if newID == "" {
 		newID = generateSessionID()
 	}
-	created, err := m.newSession(newID, now)
+	created, err := m.newSession(newID, token, now)
 	if err != nil {
 		return nil, err
 	}
 
 	var duplicate *sandboxSession
+	var mismatch bool
 	m.mu.Lock()
 	evicted = m.evictExpiredLocked(now)
 	if existing, ok := m.sessions[newID]; ok {
-		existing.lastActive = now
-		existing.acquire()
-		duplicate = created
-		created = existing
+		if !constantTimeTokenEqual(existing.token, token) {
+			duplicate = created
+			mismatch = true
+		} else {
+			existing.lastActive = now
+			existing.acquire()
+			duplicate = created
+			created = existing
+		}
 	} else {
 		if len(m.sessions) >= m.cfg.MaxActiveSessions {
 			if oldest := m.evictOldestLocked(); oldest != nil {
@@ -246,10 +335,13 @@ func (m *sandboxManager) getOrCreate(id string, now time.Time) (*sandboxSession,
 		duplicate.markEvicted()
 	}
 	closeEvicted(evicted)
+	if mismatch {
+		return nil, errSessionTokenMismatch
+	}
 	return created, nil
 }
 
-func (m *sandboxManager) newSession(id string, now time.Time) (*sandboxSession, error) {
+func (m *sandboxManager) newSession(id, token string, now time.Time) (*sandboxSession, error) {
 	store, err := audit.Open(":memory:")
 	if err != nil {
 		return nil, err
@@ -273,8 +365,17 @@ func (m *sandboxManager) newSession(id string, now time.Time) (*sandboxSession, 
 		_ = store.Close()
 		return nil, err
 	}
+	if m.visitors != nil {
+		if snap, ok := m.visitors.snapshot(id, now); ok {
+			for _, topic := range snap.Suppressed {
+				p.Suppress(topic)
+			}
+			p.SetReviewEvery(id, snap.ReviewEvery)
+		}
+	}
 	return &sandboxSession{
 		id:         id,
+		token:      token,
 		store:      store,
 		pipe:       p,
 		lastActive: now,
@@ -323,7 +424,7 @@ func generateSessionID() string {
 	return "sess-" + hex.EncodeToString(b[:])
 }
 
-func (m *sandboxManager) runTurn(ctx context.Context, sess *sandboxSession, userMsg, voice string) (ChatTurnResponse, error) {
+func (m *sandboxManager) runTurn(ctx context.Context, sess *sandboxSession, userMsg, voice string, observe, remediation bool) (ChatTurnResponse, error) {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 
@@ -373,6 +474,28 @@ func (m *sandboxManager) runTurn(ctx context.Context, sess *sandboxSession, user
 		sess.history = sess.history[len(sess.history)-maxHistoryTurns:]
 	}
 
+	if !observe {
+		if m.visitors != nil {
+			m.visitors.clearTraceIfToken(sess.id, sess.token, now)
+		}
+		return ChatTurnResponse{
+			Mode:           "live_sandbox",
+			SessionID:      sess.id,
+			TurnsUsed:      sess.turns,
+			TurnsMax:       m.cfg.SessionMaxTurns,
+			Reply:          reply,
+			SimulatedSteps: simSteps,
+			Mood:           pet.Calm,
+		}, nil
+	}
+
+	if remediation {
+		// 使用者主動點選「請主代理補修」時不受先前略過退避延遲，立刻驗證是否收斂。
+		prevEvery := sess.pipe.ReviewEvery(sess.id)
+		sess.pipe.SetReviewEvery(sess.id, 0)
+		defer sess.pipe.SetReviewEvery(sess.id, prevEvery)
+	}
+
 	// 建立僅存在於本次請求期間的短命 JSONL 切片，走真實 adapter + audit + pipeline 後立即刪除，不寫入永久對話資料庫。
 	tmpDir, err := os.MkdirTemp("", "sideeye-web-turn-")
 	if err != nil {
@@ -416,7 +539,9 @@ func (m *sandboxManager) runTurn(ctx context.Context, sess *sandboxSession, user
 	var sigPayload *SignalPayload
 	if pipeRes.Signal != nil {
 		sigPayload = buildSignalPayload(pipeRes.Signal, voice, nil, "", "")
+		sess.lastSignal.Store(sigPayload)
 	}
+	m.recordTrace(ctx, sess, sigPayload, pipeRes)
 
 	return ChatTurnResponse{
 		Mode:           "live_sandbox",
@@ -491,7 +616,7 @@ func writeTurnTranscript(path string, includeMeta bool, ts time.Time, userMsg st
 	if includeMeta {
 		lines = append(lines, map[string]any{
 			"type":      "session_meta",
-			"timestamp": ts.Format(time.RFC3339),
+			"timestamp": ts.Format(time.RFC3339Nano),
 			"payload": map[string]any{
 				"source": "cli",
 				"cwd":    "/sandbox",
@@ -500,7 +625,7 @@ func writeTurnTranscript(path string, includeMeta bool, ts time.Time, userMsg st
 	}
 	lines = append(lines, map[string]any{
 		"type":      "response_item",
-		"timestamp": ts.Add(100 * time.Millisecond).Format(time.RFC3339),
+		"timestamp": ts.Add(100 * time.Millisecond).Format(time.RFC3339Nano),
 		"payload": map[string]any{
 			"type":    "message",
 			"role":    "user",
@@ -508,7 +633,7 @@ func writeTurnTranscript(path string, includeMeta bool, ts time.Time, userMsg st
 		},
 	})
 	for i, st := range steps {
-		t := ts.Add(time.Duration(200+i*100) * time.Millisecond).Format(time.RFC3339)
+		t := ts.Add(time.Duration(200+i*100) * time.Millisecond).Format(time.RFC3339Nano)
 		lines = append(lines, map[string]any{
 			"type":      "response_item",
 			"timestamp": t,
@@ -531,7 +656,7 @@ func writeTurnTranscript(path string, includeMeta bool, ts time.Time, userMsg st
 	}
 	lines = append(lines, map[string]any{
 		"type":      "response_item",
-		"timestamp": ts.Add(900 * time.Millisecond).Format(time.RFC3339),
+		"timestamp": ts.Add(900 * time.Millisecond).Format(time.RFC3339Nano),
 		"payload": map[string]any{
 			"type":    "message",
 			"role":    "assistant",
@@ -567,4 +692,22 @@ func clipRunes(s string, maxRunes int) string {
 		count++
 	}
 	return b.String()
+}
+
+// recordTrace 把這個會話目前的稽核日誌與管線結果存成觀察者紀錄使用的軌跡。
+func (m *sandboxManager) recordTrace(ctx context.Context, sess *sandboxSession, sig *SignalPayload, res pipeline.Result) {
+	if m.visitors == nil {
+		return
+	}
+	locked, err := sess.store.Steps(ctx, sess.id)
+	if err != nil {
+		return
+	}
+	rendered := make([]string, 0, len(locked))
+	for _, st := range locked {
+		rendered = append(rendered, strings.TrimRight(st.Rendered, "\n"))
+	}
+	tele := PipelineTelemetry{StepsLocked: int64(len(locked))}
+	applyTelemetryVerdict(&tele, sig != nil, res.Downgraded, res.Dropped)
+	m.visitors.setTraceIfToken(sess.id, sess.token, m.cfg.Now().UTC(), buildTrace("chat", "", rendered, sig, tele))
 }

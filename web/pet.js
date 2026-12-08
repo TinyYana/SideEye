@@ -1,0 +1,248 @@
+/* 右下角浮動桌寵：無框、可拖曳、視線跟隨，呼吸、眨眼與狀態微彈
+   皮膚由 skins.js 與 sprite.js 提供，兩種外觀共用同一套狀態與氣泡 */
+(function () {
+  'use strict';
+  var SE = (window.SE = window.SE || {});
+
+  var RANK = { calm: 0, side_eye: 1, curious: 2, alert: 3 };
+  var root, body, canvas, ctx, bubble, bubbleText, popover;
+  var narrowMq = window.matchMedia('(max-width: 640px)');
+  var motionMq = window.matchMedia('(prefers-reduced-motion: reduce)');
+  var onOpen = function () {};
+  var skins = {};
+  var skinKey = '2d';
+  var skin = null;
+  var dpr = 1, size = 128, drawW = 0, drawH = 0;
+
+  var st = { mood: 'calm', reaction: null, sleeping: false, blink: false, breath: 0, bounce: 0, mouth: 0, lookX: 0, lookY: 0, dt: 0.016 };
+  var target = { x: 0, y: 0 };
+  var timers = { blinkAt: 0, blinkUntil: 0, bounceStart: -1, talkUntil: 0, hide: 0, react: 0 };
+  var last = 0, raf = 0, dirty = true;
+  var dragging = false, suppressClick = false;
+
+  function reduce() { return motionMq.matches; }
+  function now() { return performance.now(); }
+
+  function layout() {
+    var narrow = narrowMq.matches;
+    dpr = Math.min(window.devicePixelRatio || 1, 3);
+    var m;
+    if (skinKey === 'block') { size = narrow ? 2 : 5; } else { size = narrow ? 76 : 128; }
+    m = skin.metrics(size);
+    drawW = m.w; drawH = m.h;
+    canvas.width = Math.round(m.w * dpr);
+    canvas.height = Math.round(m.h * dpr);
+    canvas.style.setProperty('width', m.w + 'px');
+    canvas.style.setProperty('height', m.h + 'px');
+    ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = skinKey !== 'block';
+    dirty = true;
+  }
+
+  function pickSkin() {
+    if (skinKey === 'block') return skins.block;
+    return skins.parts || skins.frames || skins.vector;
+  }
+
+  function schedule() {
+    if (raf || document.hidden) return;
+    raf = requestAnimationFrame(tick);
+  }
+
+  function animating(t) {
+    return dragging || timers.bounceStart >= 0 || t < timers.talkUntil || t < timers.blinkUntil || Math.abs(st.lookX) > 0.01 || Math.abs(st.lookY) > 0.01 || dirty;
+  }
+
+  function tick(t) {
+    raf = 0;
+    var dtMs = last ? t - last : 16;
+    var busy = animating(t);
+    if (!busy && dtMs < 66) { schedule(); return; } // 待機約 15 FPS
+    last = t;
+    st.dt = Math.min(dtMs, 100) / 1000;
+    var calmMotion = !reduce();
+
+    st.breath = calmMotion && !st.sleeping ? (Math.sin((t / 3600) * Math.PI * 2) + 1) / 2 : 0;
+    if (!timers.blinkAt) timers.blinkAt = t + 3000 + Math.random() * 4000;
+    if (!st.sleeping && t >= timers.blinkAt) { timers.blinkUntil = t + 120; timers.blinkAt = t + 3000 + Math.random() * 4000; }
+    st.blink = t < timers.blinkUntil;
+
+    if (timers.bounceStart >= 0) {
+      var p = (t - timers.bounceStart) / 350;
+      if (p >= 1) { timers.bounceStart = -1; st.bounce = 0; } else { st.bounce = Math.sin(p * Math.PI); }
+    }
+    st.mouth = t < timers.talkUntil ? (Math.floor(t / 160) % 2 ? 1 : 0.2) : 0;
+
+    // 視線追隨：指數平滑，時間常數 120 毫秒；減少動態時不追隨
+    var tx = calmMotion && !st.sleeping ? target.x : 0, ty = calmMotion && !st.sleeping ? target.y : 0;
+    var k = 1 - Math.exp(-st.dt / 0.12);
+    st.lookX += (tx - st.lookX) * k;
+    st.lookY += (ty - st.lookY) * k;
+
+    skin.draw(ctx, st, size, dpr);
+    dirty = false;
+    schedule();
+  }
+
+  function onPointerMove(e) {
+    if (st.sleeping || reduce()) return;
+    var r = body.getBoundingClientRect();
+    var dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2);
+    var d = Math.max(1, Math.hypot(dx, dy));
+    var strength = Math.min(1, d / 240);
+    target.x = (dx / d) * strength;
+    target.y = (dy / d) * strength;
+    schedule();
+  }
+
+  function setMood(mood) {
+    if (!(mood in RANK)) mood = 'calm';
+    if (st.sleeping) return;
+    var up = RANK[mood] > RANK[st.mood] && RANK[mood] >= RANK.curious;
+    st.mood = mood;
+    if (root) root.dataset.state = mood;
+    if (up && !reduce()) timers.bounceStart = now();
+    dirty = true; schedule();
+  }
+
+  function react(name, ms) {
+    if (st.sleeping || !root) return;
+    st.reaction = name;
+    clearTimeout(timers.react);
+    timers.react = setTimeout(function () { st.reaction = null; dirty = true; schedule(); }, ms || 1600);
+    if (!reduce()) timers.bounceStart = now();
+    dirty = true; schedule();
+  }
+
+  function hideBubble() {
+    clearTimeout(timers.hide);
+    timers.talkUntil = 0;
+    if (!bubble) return;
+    bubble.hidden = true;
+    bubbleText.textContent = '';
+  }
+
+  function say(text, opts) {
+    if (st.sleeping || !bubble) return;
+    opts = opts || {};
+    clearTimeout(timers.hide);
+    bubbleText.textContent = text;
+    bubble.hidden = !text || !popover.hidden;
+    var talk = Math.max(800, Math.min(2400, text.length * 80));
+    timers.talkUntil = now() + talk;
+    if (!opts.sticky) timers.hide = setTimeout(hideBubble, opts.ms || 4000);
+    dirty = true; schedule();
+  }
+
+  function setSleeping(on) {
+    st.sleeping = !!on;
+    if (on) {
+      clearTimeout(timers.hide);
+      clearTimeout(timers.react);
+      timers.bounceStart = -1;
+      timers.talkUntil = 0;
+      st.reaction = null;
+      st.bounce = 0;
+      st.mouth = 0;
+      st.mood = 'calm';
+    }
+    if (!root) return;
+    root.dataset.sleeping = on ? 'true' : 'false';
+    if (on) { hideBubble(); closePopover(); root.dataset.state = 'calm'; }
+    if (on) body.setAttribute('tabindex', '-1'); else body.removeAttribute('tabindex');
+    dirty = true; schedule();
+  }
+
+  function openPopover() {
+    if (!root || !popover) return;
+    var rect = root.getBoundingClientRect();
+    root.dataset.flip = rect.top < 400 && !narrowMq.matches ? 'down' : 'up';
+    popover.hidden = false;
+    bubble.hidden = true;
+  }
+  function closePopover() { if (popover) popover.hidden = true; }
+
+  function setSkin(key) {
+    skinKey = key === 'block' ? 'block' : '2d';
+    if (!root) return skinKey === 'block' ? 'block' : 'vector';
+    skin = pickSkin();
+    layout();
+    return skin.kind;
+  }
+
+  function wireDrag() {
+    var sx = 0, sy = 0, ox = 0, oy = 0, moved = false;
+    body.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0) return;
+      var r = root.getBoundingClientRect();
+      sx = e.clientX; sy = e.clientY; ox = r.left; oy = r.top; moved = false; dragging = true;
+      body.setPointerCapture(e.pointerId);
+    });
+    body.addEventListener('pointermove', function (e) {
+      if (!dragging) return;
+      if (!moved && Math.hypot(e.clientX - sx, e.clientY - sy) < 4) return;
+      if (!moved) { moved = true; root.style.setProperty('right', 'auto'); root.style.setProperty('bottom', 'auto'); }
+      var w = root.offsetWidth, h = root.offsetHeight;
+      var x = Math.max(8, Math.min(window.innerWidth - w - 8, ox + e.clientX - sx));
+      var y = Math.max(8, Math.min(window.innerHeight - h - 8, oy + e.clientY - sy));
+      root.style.setProperty('left', x + 'px');
+      root.style.setProperty('top', y + 'px');
+      schedule();
+    });
+    function end() { if (dragging && moved) suppressClick = true; dragging = false; setTimeout(function () { suppressClick = false; }, 0); }
+    body.addEventListener('pointerup', end);
+    body.addEventListener('pointercancel', end);
+    window.addEventListener('resize', function () {
+      // 視窗縮小後把拖曳過的位置拉回可見範圍
+      if (!root.style.left) return;
+      var r = root.getBoundingClientRect();
+      root.style.setProperty('left', Math.max(8, Math.min(window.innerWidth - r.width - 8, r.left)) + 'px');
+      root.style.setProperty('top', Math.max(8, Math.min(window.innerHeight - r.height - 8, r.top)) + 'px');
+    });
+  }
+
+  function loadManifest(manifest) {
+    // 優先載入分件模型，缺分件時才下載整張差分圖，載入失敗就維持內建向量皮膚，不丟錯
+    if (!manifest) return Promise.resolve();
+    return SE.skins.loadParts(manifest).then(function (parts) {
+      skins.parts = parts || null;
+      return parts ? null : SE.skins.loadFrames(manifest);
+    }).then(function (frames) {
+      skins.frames = frames || null;
+      if (root && skinKey === '2d') { skin = pickSkin(); layout(); }
+    });
+  }
+
+  function init(opts) {
+    opts = opts || {};
+    root = document.getElementById('pet');
+    body = document.getElementById('pet-body');
+    canvas = document.getElementById('pet-canvas');
+    bubble = document.getElementById('pet-bubble');
+    bubbleText = document.getElementById('pet-bubble-text');
+    popover = document.getElementById('evidence');
+    onOpen = opts.onOpen || onOpen;
+    skins.vector = SE.skins.createVector();
+    skins.block = SE.skins.createBlock();
+    skin = pickSkin();
+    layout();
+    root.hidden = false;
+    setSleeping(st.sleeping);
+    body.addEventListener('click', function () { if (!suppressClick) onOpen('pet'); });
+    bubbleText.addEventListener('click', function () { onOpen('bubble'); });
+    document.addEventListener('pointermove', onPointerMove, { passive: true });
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) { last = 0; schedule(); } });
+    narrowMq.addEventListener('change', layout);
+    motionMq.addEventListener('change', function () { dirty = true; schedule(); });
+    wireDrag();
+    schedule();
+    return loadManifest(opts.manifest);
+  }
+
+  SE.pet = {
+    init: init, loadManifest: loadManifest, setSkin: setSkin, setMood: setMood, react: react, say: say, hideBubble: hideBubble,
+    setSleeping: setSleeping, openPopover: openPopover, closePopover: closePopover,
+    mood: function () { return st.mood; },
+    skinKind: function () { return skin ? skin.kind : 'vector'; }
+  };
+})();
