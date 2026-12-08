@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"mime"
 	"net"
 	"net/http"
@@ -64,6 +65,7 @@ type Server struct {
 	replaySem     chan struct{}
 	sandbox       *sandboxManager
 	origins       map[string]bool
+	logger        *slog.Logger
 	mux           *http.ServeMux
 
 	statsMu       sync.Mutex
@@ -74,7 +76,25 @@ type Server struct {
 
 // NewServer 建立公開體驗殼伺服器。
 func NewServer(cfg Config) (*Server, error) {
-	cfg.normalize()
+	if err := cfg.normalize(); err != nil {
+		return nil, err
+	}
+	limiter, err := NewPersistentDailyLimiter(DailyLimiterOptions{
+		IPDailyLimit:          cfg.IPDailyLimit,
+		GlobalDailyLimit:      cfg.GlobalDailyLimit,
+		CampaignBudgetUSD:     cfg.CampaignBudgetUSD,
+		DisableCampaignBudget: cfg.DisableCampaignBudget,
+		CampaignMaxCalls:      cfg.CampaignMaxCalls,
+		StatePath:             cfg.UsageStatePath,
+		Now:                   cfg.Now,
+		LogWriter:             cfg.LogWriter,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if cfg.LLM != nil {
+		cfg.LLM = newMeteredProvider(cfg.LLM, limiter)
+	}
 	assets := cfg.Assets
 	if assets == nil {
 		assets = webassets.Assets
@@ -99,11 +119,12 @@ func NewServer(cfg Config) (*Server, error) {
 		characterFS:   charFS,
 		character:     loadCharacterManifest(charFS),
 		assets:        assets,
-		limiter:       NewDailyLimiter(cfg.IPDailyLimit, cfg.GlobalDailyLimit),
+		limiter:       limiter,
 		replayLimiter: NewMinuteLimiter(cfg.ReplayPerMinLimit),
 		replaySem:     make(chan struct{}, cfg.ReplayMaxConcurrency),
 		sandbox:       sandbox,
 		origins:       origins,
+		logger:        slog.New(slog.NewJSONHandler(cfg.LogWriter, nil)),
 		feedbackCount: map[string]int64{
 			"archive":        0,
 			"knew_this":      0,
@@ -123,9 +144,9 @@ func (s *Server) Close() {
 	}
 }
 
-// Handler 回傳套用安全標頭、CORS 與 panic 防護後的 HTTP handler。
+// Handler 回傳套用結構化請求日誌、panic 防護、安全標頭與 CORS 後的 HTTP handler。
 func (s *Server) Handler() http.Handler {
-	return s.recoverMiddleware(s.securityMiddleware(s.mux))
+	return s.logMiddleware(s.recoverMiddleware(s.securityMiddleware(s.mux)))
 }
 
 // HTTPServer 回傳已設定完整讀寫與連線逾時的 *http.Server。
@@ -160,10 +181,84 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/", s.handleStatic)
 }
 
+type logMetaSetter interface {
+	setLogMeta(mode, degradedReason string)
+}
+
+type logResponseWriter struct {
+	http.ResponseWriter
+	status         int
+	wrote          bool
+	mode           string
+	degradedReason string
+}
+
+func (l *logResponseWriter) WriteHeader(code int) {
+	if !l.wrote {
+		l.status = code
+		l.wrote = true
+	}
+	l.ResponseWriter.WriteHeader(code)
+}
+
+func (l *logResponseWriter) Write(p []byte) (int, error) {
+	if !l.wrote {
+		l.status = http.StatusOK
+		l.wrote = true
+	}
+	return l.ResponseWriter.Write(p)
+}
+
+func (l *logResponseWriter) Unwrap() http.ResponseWriter {
+	return l.ResponseWriter
+}
+
+func (l *logResponseWriter) setLogMeta(mode, degradedReason string) {
+	if mode != "" {
+		l.mode = mode
+	}
+	if degradedReason != "" {
+		l.degradedReason = degradedReason
+	}
+}
+
+func setLogMeta(w http.ResponseWriter, mode, degradedReason string) {
+	if s, ok := w.(logMetaSetter); ok {
+		s.setLogMeta(mode, degradedReason)
+	}
+}
+
+func (s *Server) logMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		lrw := &logResponseWriter{ResponseWriter: w, status: http.StatusOK}
+		defer func() {
+			if s.logger == nil {
+				return
+			}
+			attrs := []slog.Attr{
+				slog.String("method", r.Method),
+				slog.String("path", r.URL.Path),
+				slog.Int("status", lrw.status),
+				slog.Int64("latency_ms", time.Since(start).Milliseconds()),
+			}
+			if lrw.mode != "" {
+				attrs = append(attrs, slog.String("mode", lrw.mode))
+			}
+			if lrw.degradedReason != "" {
+				attrs = append(attrs, slog.String("degraded_reason", lrw.degradedReason))
+			}
+			s.logger.LogAttrs(r.Context(), slog.LevelInfo, "http_request", attrs...)
+		}()
+		next.ServeHTTP(lrw, r)
+	})
+}
+
 func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if recover() != nil {
+				setLogMeta(w, "degraded", "internal_unavailable")
 				writeJSON(w, http.StatusOK, map[string]any{
 					"mode":            "degraded",
 					"degraded":        true,
@@ -316,14 +411,29 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	ip := s.clientIP(r)
 	now := s.cfg.Now().UTC()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"live_chat_enabled":   s.cfg.LLM != nil,
+	snap := s.limiter.Snapshot(ip, now)
+	liveAvailable := s.cfg.LLM != nil && !snap.CampaignExhausted
+	degradedReason := ""
+	if s.cfg.LLM == nil {
+		degradedReason = "no_api_key"
+	} else if snap.CampaignBudgetExceeded {
+		degradedReason = string(QuotaCampaignBudgetExceeded)
+	} else if snap.CampaignCallsExceeded {
+		degradedReason = string(QuotaCampaignCallsExceeded)
+	}
+	payload := map[string]any{
+		"live_chat_enabled":   liveAvailable,
+		"live_chat_available": liveAvailable,
 		"max_input_runes":     s.cfg.MaxInputRunes,
 		"session_max_turns":   s.cfg.SessionMaxTurns,
 		"llm_timeout_seconds": int(s.cfg.LLMTimeout / time.Second),
-		"quota":               s.limiter.Snapshot(ip, now),
+		"quota":               snap,
 		"stats":               s.statsSnapshot(),
-	})
+	}
+	if degradedReason != "" {
+		payload["degraded_reason"] = degradedReason
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) handleScenarios(w http.ResponseWriter, r *http.Request) {
@@ -456,6 +566,7 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 	}
 
 	if s.cfg.LLM == nil {
+		setLogMeta(w, "degraded", "no_api_key")
 		writeJSON(w, http.StatusOK, ChatTurnResponse{
 			Mode:           "degraded",
 			Degraded:       true,
@@ -472,6 +583,7 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 
 	// 唯讀檢查既有會話是否已達輪數上限：不建立新會話、不開 SQLite、不驅逐他人，也不白扣每日配額。
 	if turnsUsed, exists := s.sandbox.sessionTurns(sessionID, now); exists && turnsUsed >= s.cfg.SessionMaxTurns {
+		setLogMeta(w, "degraded", "session_limit_exceeded")
 		writeJSON(w, http.StatusTooManyRequests, ChatTurnResponse{
 			Mode:           "degraded",
 			Degraded:       true,
@@ -488,23 +600,25 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 	}
 
 	// 配額核准必須早於 getOrCreate，避免超額 IP 用隨機 session_id 建立 SQLite 並擠掉他人會話。
-	quota, denial := s.limiter.AllowAndConsume(ip, now)
-	if denial != QuotaAllowed {
-		reasonMsg := "今日單一連線額度已用完，請改試免金鑰示範劇本回放"
-		if denial == QuotaGlobalExceeded {
-			reasonMsg = "全站今日自由對話額度已用完，請改試免金鑰示範劇本回放"
-		}
-		writeJSON(w, http.StatusTooManyRequests, ChatTurnResponse{
+	quota, denial, releaseTurn, err := s.limiter.AllowAndConsumeTurn(ip, now)
+	if err != nil {
+		setLogMeta(w, "degraded", "internal_unavailable")
+		writeJSON(w, http.StatusServiceUnavailable, ChatTurnResponse{
 			Mode:           "degraded",
 			Degraded:       true,
-			DegradedReason: string(denial),
-			Message:        reasonMsg,
+			DegradedReason: "internal_unavailable",
+			Message:        "配額狀態暫時無法寫入，請改試免金鑰示範劇本回放或稍後再試",
 			SuggestReplay:  true,
 			SessionID:      sessionID,
 			SessionToken:   existingTok,
 			TurnsMax:       s.cfg.SessionMaxTurns,
 			Quota:          quota,
 		})
+		return
+	}
+	defer releaseTurn()
+	if denial != QuotaAllowed {
+		s.writeQuotaDegraded(w, sessionID, existingTok, denial, quota)
 		return
 	}
 
@@ -527,6 +641,7 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 			writeSessionAuthError(w, authInvalidToken)
 			return
 		}
+		setLogMeta(w, "degraded", "upstream_unavailable")
 		writeJSON(w, http.StatusOK, ChatTurnResponse{
 			Mode:           "degraded",
 			Degraded:       true,
@@ -544,6 +659,7 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 	resp, err := s.sandbox.runTurn(r.Context(), sess, msg, voice, lt.observe, lt.remediation)
 	s.sandbox.touch(sess.id, s.cfg.Now().UTC())
 	if err != nil {
+		setLogMeta(w, "degraded", "upstream_unavailable")
 		writeJSON(w, http.StatusOK, ChatTurnResponse{
 			Mode:           "degraded",
 			Degraded:       true,
@@ -560,7 +676,7 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 	}
 	// 不論正常回應或暫時性上游降級，只要已綁定會話都回傳同一把 token，避免首次失敗後前端拿不到憑證。
 	resp.SessionToken = tok
-	resp.Quota = quota
+	resp.Quota = s.limiter.Snapshot(ip, s.cfg.Now().UTC())
 	if lt.remediation && !resp.Degraded {
 		resp.Remediation = true
 		// 只有審查明確判定沉默才算收斂；模型逾時、解析失敗或冷卻中被丟棄都不能當成已修好。
@@ -574,6 +690,7 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 		if resp.DegradedReason == "session_limit_exceeded" {
 			status = http.StatusTooManyRequests
 		}
+		setLogMeta(w, "degraded", resp.DegradedReason)
 		writeJSON(w, status, resp)
 		return
 	}
@@ -581,7 +698,34 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 	s.statsMu.Lock()
 	s.liveTurnCount++
 	s.statsMu.Unlock()
+	setLogMeta(w, resp.Mode, "")
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func quotaDenialMessage(denial QuotaDenial) string {
+	switch denial {
+	case QuotaCampaignBudgetExceeded, QuotaCampaignCallsExceeded:
+		return "活動期間自由對話總額度已用完，請改試免金鑰示範劇本回放"
+	case QuotaGlobalExceeded:
+		return "全站今日自由對話額度已用完，請改試免金鑰示範劇本回放"
+	default:
+		return "今日單一連線額度已用完，請改試免金鑰示範劇本回放"
+	}
+}
+
+func (s *Server) writeQuotaDegraded(w http.ResponseWriter, sessionID, sessionToken string, denial QuotaDenial, quota QuotaSnapshot) {
+	setLogMeta(w, "degraded", string(denial))
+	writeJSON(w, http.StatusTooManyRequests, ChatTurnResponse{
+		Mode:           "degraded",
+		Degraded:       true,
+		DegradedReason: string(denial),
+		Message:        quotaDenialMessage(denial),
+		SuggestReplay:  true,
+		SessionID:      sessionID,
+		SessionToken:   sessionToken,
+		TurnsMax:       s.cfg.SessionMaxTurns,
+		Quota:          quota,
+	})
 }
 
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
@@ -655,6 +799,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeJSONError(w http.ResponseWriter, status int, code, msg string) {
+	setLogMeta(w, "error", code)
 	writeJSON(w, status, map[string]string{
 		"error_code": code,
 		"message":    msg,

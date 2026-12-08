@@ -332,6 +332,7 @@ func (s *Server) serveReplay(w http.ResponseWriter, r *http.Request, scenarioID,
 		s.replayCount++
 		s.statsMu.Unlock()
 	}
+	setLogMeta(w, res.Mode, "")
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -446,9 +447,13 @@ func (s *Server) handleRemediate(w http.ResponseWriter, r *http.Request) {
 	}
 	now := s.cfg.Now().UTC()
 	presented := strings.TrimSpace(r.Header.Get("X-SideEye-Token"))
-	if exists, _, st := s.visitors.verifyIfExists(req.SessionID, presented, now); exists && st != authOK {
-		writeSessionAuthError(w, st)
-		return
+	var existingTok string
+	if exists, tok, st := s.visitors.verifyIfExists(req.SessionID, presented, now); exists {
+		if st != authOK {
+			writeSessionAuthError(w, st)
+			return
+		}
+		existingTok = tok
 	}
 	if exists, st := s.sandbox.verifyIfExists(req.SessionID, presented, now); exists && st != authOK {
 		writeSessionAuthError(w, st)
@@ -456,6 +461,10 @@ func (s *Server) handleRemediate(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.cfg.LLM == nil {
 		s.runLiveTurn(w, r, liveTurn{sessionID: req.SessionID, voice: voice, observe: true, remediation: true})
+		return
+	}
+	if denial := s.limiter.CampaignDenial(now); denial != QuotaAllowed {
+		s.writeQuotaDegraded(w, req.SessionID, existingTok, denial, s.limiter.Snapshot(s.clientIP(r), now))
 		return
 	}
 	sig, ok := s.sandbox.lastSignal(req.SessionID, now)

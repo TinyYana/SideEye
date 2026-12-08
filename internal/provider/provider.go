@@ -35,11 +35,19 @@ type Request struct {
 	MaxTokens int
 }
 
+// TokenUsage 記錄單次模型回應回報的 token 數量；上游未回報時各欄位皆為 0。
+type TokenUsage struct {
+	PromptTokens     int
+	CompletionTokens int
+	TotalTokens      int
+}
+
 // Response 是模型輸出的文字。解析與驗證由呼叫端負責。
 type Response struct {
 	Text         string
 	Model        string
 	FinishReason string
+	Usage        TokenUsage
 }
 
 // Provider 是審查管線依賴的最小介面，測試可替換成 httptest 背後的實作。

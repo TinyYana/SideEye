@@ -347,3 +347,22 @@ func TestOpenAICallErrorRedactsPathSecrets(t *testing.T) {
 		t.Fatalf("endpoint not readable: %v", err)
 	}
 }
+
+func TestOpenAIDecodesUsageTokens(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"model":"m","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":120,"completion_tokens":45,"total_tokens":165}}`))
+	}))
+	t.Cleanup(server.Close)
+
+	client, err := NewOpenAI(OpenAIConfig{BaseURL: server.URL, Model: "m", APIKey: "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Complete(testContext(t), Request{User: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Usage.PromptTokens != 120 || resp.Usage.CompletionTokens != 45 || resp.Usage.TotalTokens != 165 {
+		t.Fatalf("unexpected usage: %+v", resp.Usage)
+	}
+}

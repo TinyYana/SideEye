@@ -130,6 +130,11 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 			} `json:"message"`
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
+		Usage struct {
+			PromptTokens     int `json:"prompt_tokens"`
+			CompletionTokens int `json:"completion_tokens"`
+			TotalTokens      int `json:"total_tokens"`
+		} `json:"usage"`
 	}
 	if err := json.Unmarshal(data, &out); err != nil {
 		return Response{}, fmt.Errorf("模型回應不是合法 JSON：%w", err)
@@ -141,6 +146,11 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 		Text:         out.Choices[0].Message.Content,
 		Model:        out.Model,
 		FinishReason: out.Choices[0].FinishReason,
+		Usage: TokenUsage{
+			PromptTokens:     out.Usage.PromptTokens,
+			CompletionTokens: out.Usage.CompletionTokens,
+			TotalTokens:      out.Usage.TotalTokens,
+		},
 	}, nil
 }
 

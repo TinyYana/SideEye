@@ -1,0 +1,31 @@
+[Unit]
+Description=SideEye Public Web Experience Shell
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sideeye
+Group=sideeye
+StateDirectory=sideeye-web
+StateDirectoryMode=0750
+EnvironmentFile=/etc/sideeye-web/sideeye-web.env
+ExecStartPre=/usr/local/bin/sideeye-web --check-env
+ExecStart=/usr/local/bin/sideeye-web
+Restart=on-failure
+RestartSec=5s
+
+# Standard systemd hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lib/sideeye-web
+
+[Install]
+WantedBy=multi-user.target

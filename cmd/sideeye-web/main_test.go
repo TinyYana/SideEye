@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -125,5 +126,63 @@ func TestRunInvalidEnvReturnsExit2(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "SIDEEYE_WEB_IP_DAILY_LIMIT") {
 		t.Fatalf("stderr 應說明錯誤的環境變數，實際：%q", stderr.String())
+	}
+}
+
+func TestRunCheckEnvFlagsAndRedaction(t *testing.T) {
+	dir := t.TempDir()
+	secret := "sk-secret-value-must-never-appear"
+
+	for _, flag := range []string{"--check-env", "check-env"} {
+		var out bytes.Buffer
+		code := runArgs([]string{flag}, func(k string) string {
+			switch k {
+			case "SIDEEYE_API_KEY":
+				return secret
+			case "SIDEEYE_WEB_USAGE_STATE_PATH":
+				return filepath.Join(dir, "usage.json")
+			case "SIDEEYE_WEB_TRUST_PROXY":
+				return "true"
+			case "SIDEEYE_WEB_ALLOWED_ORIGINS":
+				return "https://sideeye.example.com"
+			default:
+				return ""
+			}
+		}, &out)
+		if code != 0 {
+			t.Fatalf("%s exit code = %d, want 0, output:\n%s", flag, code, out.String())
+		}
+		if strings.Contains(out.String(), secret) || strings.Contains(out.String(), "sk-secret") {
+			t.Fatalf("%s leaked API key: %s", flag, out.String())
+		}
+		if !strings.Contains(out.String(), "api_key=configured") {
+			t.Fatalf("%s output missing api_key=configured:\n%s", flag, out.String())
+		}
+	}
+
+	// Replay-only mode passes check-env with exit 0
+	var replayOut bytes.Buffer
+	if code := runArgs([]string{"--check-env"}, func(string) string { return "" }, &replayOut); code != 0 {
+		t.Fatalf("replay-only check-env exit = %d, want 0, output:\n%s", code, replayOut.String())
+	}
+	if !strings.Contains(replayOut.String(), "api_key=unset (replay-only mode)") {
+		t.Fatalf("unexpected replay-only output:\n%s", replayOut.String())
+	}
+
+	// Failure returns exit 1
+	var failOut bytes.Buffer
+	if code := runArgs([]string{"--check-env"}, func(k string) string {
+		if k == "SIDEEYE_WEB_CAMPAIGN_BUDGET_USD" {
+			return "-10"
+		}
+		return ""
+	}, &failOut); code != 1 {
+		t.Fatalf("invalid check-env exit = %d, want 1", code)
+	}
+
+	// Unknown flag returns exit 2
+	var badFlagOut bytes.Buffer
+	if code := runArgs([]string{"--unknown-flag"}, func(string) string { return "" }, &badFlagOut); code != 2 {
+		t.Fatalf("unknown flag exit = %d, want 2", code)
 	}
 }
