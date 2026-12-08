@@ -7,7 +7,7 @@
 
 SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognitive Observer）。對標 Claude Code 官方外掛 `cc-plugin-you-should-know`，並加上原生桌寵（Neuro-sama 式微表情與吐槽節奏）作為周邊視覺通道。同一份程式另規劃公開 Web Demo 體驗殼，架構見 `ARCHITECTURE.md`。
 
-目前進度：`sideeye version`、`emit`（含有上限的 stdin 與 HTTP 轉發）、`serve`（M1 過渡的無 GUI 事件伺服器）與 `setup`（Codex hooks 與 OMP 擴充的非破壞式冪等掛載）、本機事件協定與伺服器、JSONL 增量讀取、Codex 與 OMP 上游輸入的正規化、`internal/jsonx`、`internal/audit`、`internal/pipeline`、`internal/provider`、`internal/observer`（Stage 1/2、Layer 2 Gate、Layer 3 Critic）、`internal/eval` 與 `sideeye eval`（Layer 4 離線黃金集回測）、`internal/pet` 的契約型別、`CharacterRenderer` 表現層（向量與 Sprite 兩種 renderer）、無頭視窗控制器與焦點守衛、`internal/gui`（mygo 與 mygoui 綁定的桌寵視窗與 Detail Card）、`internal/ledger`（四個回饋出口的決策帳本）、依賴探針 `internal/spike/uiprobe` 與 macOS 視窗 Spike `internal/spike/windowprobe`（實測結果見 `MYGO_SPIKE_NOTES.md` 7.5）已實作。桌寵與 Detail Card 的邏輯都有無頭單元測試，有頭的實機驗證（雙視窗、焦點歸還、截圖、記憶體與 FPS）尚未執行，一律標為待實測。Harness 反哺草稿與 `KeshinRenderer` 接線是規劃，依第 8 節里程碑推進。
+目前進度：`sideeye version`、`emit`（含有上限的 stdin 與 HTTP 轉發）、`serve`（M1 過渡的無 GUI 事件伺服器）與 `setup`（Codex hooks 與 OMP 擴充的非破壞式冪等掛載）、本機事件協定與伺服器、JSONL 增量讀取、Codex 與 OMP 上游輸入的正規化、`internal/jsonx`、`internal/audit`、`internal/pipeline`、`internal/provider`、`internal/observer`（Stage 1/2、Layer 2 Gate、Layer 3 Critic）、`internal/eval` 與 `sideeye eval`（Layer 4 離線黃金集回測）、`internal/pet` 的契約型別、`CharacterRenderer` 表現層（`SpriteRenderer` 與極端無圖邊界 `OrbRenderer`）、無頭視窗控制器與焦點守衛、`internal/gui`（mygo 與 mygoui 綁定的桌寵視窗與 Detail Card）、`internal/ledger`（四個回饋出口的決策帳本）、依賴探針 `internal/spike/uiprobe` 與 macOS 視窗 Spike `internal/spike/windowprobe`（實測結果見 `MYGO_SPIKE_NOTES.md` 7.5）已實作。桌寵與 Detail Card 的邏輯都有無頭單元測試，有頭的實機驗證（雙視窗、焦點歸還、截圖、記憶體與 FPS）尚未執行，一律標為待實測。Harness 反哺草稿與 `KeshinRenderer` 接線是規劃，依第 8 節里程碑推進。
 
 ### 1.1 雙訊號
 
@@ -29,7 +29,7 @@ SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognit
 
 | 項目 | 目標 | 狀態 |
 |---|---|---|
-| 待機記憶體 | 小於 50 MB，口徑為 Activity Monitor 的 `phys_footprint`（`ps` 的 RSS 含 Metal、AppKit 的共享映射頁，只供參考） | macOS 已實測：待機 31 至 32 MB（peak 36 至 39 MB）、呼吸動畫 39 MB、開卡 34 至 39 MB，向量模式達標；Windows 11 待實測。M2 實機：向量待機 40 至 41 MB，Sprite 模式起始 49 MB、切過 `curious` 與 `alert` 後 55 MB，超標；Sprite 已改為按需解碼且常駐至多 2 張，修復後待實機複測 |
+| 待機記憶體 | 小於 50 MB，口徑為 Activity Monitor 的 `phys_footprint`（`ps` 的 RSS 含 Metal、AppKit 的共享映射頁，只供參考） | macOS 已實測：M1 Spike 待機 31 至 32 MB（peak 36 至 39 MB）、呼吸動畫 39 MB、開卡 34 至 39 MB，達標；Windows 11 待實測。M2 實機：Sprite 模式起始 49 MB、切過 `curious` 與 `alert` 後 55 MB，超標；Sprite 已改為按需解碼且常駐至多 2 張，並將原創 6 差分內嵌為預設與保底，修復後待實機複測 |
 | 待機畫面更新 | 事件驅動，或 15 至 20 FPS | macOS 待機已實測為事件驅動（CPU 0.0%、FPS 0）；呼吸動畫實測 60 FPS、平均 CPU 8.6%，M2 須把 `AnimationFrame()` 節流到 15 至 20 FPS；Windows 11 待實測 |
 | 動畫與互動 | 60 FPS，結束後降回待機 | macOS 呼吸動畫已實測 60 FPS；拖曳 FPS 與結束後降回待機待實測 |
 | `sideeye emit` 單次耗時 | 數毫秒，無 GUI 初始化 | 本機無常駐實例時 p50 6.4 毫秒、p95 8.8 毫秒（60 次，main 分支基線 4.7 與 6.1 毫秒；差異來自連結 mygo 後的套件初始化，GUI 未啟動）；Windows 與有常駐實例的情況待實測 |
@@ -53,7 +53,7 @@ SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognit
 |---|---|
 | `--pet` | 啟動桌寵 GUI。裸 `sideeye` 預設已開 |
 | `--no-gui` | 只跑事件伺服器與審查管線。`serve` 預設如此 |
-| `--character <dir>` | 角色包目錄。缺省用內建向量皮膚；PNG 皮膚載入失敗會退回向量皮膚並在 stderr 說明原因 |
+| `--character <dir>` | 角色包目錄。缺省直接使用內嵌原創預設角色包（6 張 512×512 PNG）；外部角色包載入失敗會退回內嵌預設角色包並在 stderr 說明原因 |
 | `--notes-dir <dir>` | 「歸檔」匯出 Markdown 的目錄，預設 `SIDEEYE_HOME/notes` |
 | `--regressions-dir <dir>` | 「這是誤報」匯出回歸候選的目錄，預設 `SIDEEYE_HOME/regressions` |
 | `--runtime`、`--socket`、`--db`、`--review-every` | 同 M1：runtime.json 路徑、UDS 路徑、資料庫路徑、Stage 2 預設步數 |
@@ -114,7 +114,7 @@ type CharacterRenderer interface {
 }
 ```
 
-輸入 `RenderInput`：`Mood`、`Talking`（氣泡顯示中，嘴型照節奏開合）、游標座標 `Pointer`／`HasPointer`（512 畫布座標）、`Delta`（距離上一次繪製的幀間隔）、`ReduceMotion`、`Sleeping`、`Accent`（向量 alert 警示徽記的語意色）。輸出 `Frame` 含純資料的繪製指令 `Ops`（圓角矩形、線段、折線、整張差分圖）、下一次排程間隔 `Next`、靜止幀的延後上限 `Defer` 與供 GUI 同步快取的差分名稱 `Retain`。`Next` 為 0 時視窗停止排程，繪製色票由 GUI 解析。
+輸入 `RenderInput`：`Mood`、`Talking`（氣泡顯示中，嘴型照節奏開合）、游標座標 `Pointer`／`HasPointer`（512 畫布座標）、`Delta`（距離上一次繪製的幀間隔）、`ReduceMotion`、`Sleeping`、`Accent`（`OrbRenderer` 在極端無圖邊界下 `alert` 狀態的語意色）。輸出 `Frame` 含純資料的繪製指令 `Ops`（整張差分圖，或極簡狀態圓標所需的圓形填色與外框 `OpRect`）、下一次排程間隔 `Next`、靜止幀的延後上限 `Defer` 與供 GUI 同步丟棄 CPU 位圖快取的差分名稱 `Retain`。`Next` 為 0 時視窗停止排程，繪製色票由 GUI 解析。
 
 規則：
 
@@ -125,7 +125,7 @@ type CharacterRenderer interface {
 
 兩段式渲染路線：
 
-1. 現行優先：`SpriteRenderer`。6 張 `512×512` 差分 PNG（見 `DESIGN_SYSTEM.md` 第 6 節），mood 之間 crossfade 120 毫秒，呼吸、彈跳與游標微追隨用整張圖的位移與縮放完成。使用 `--character assets/characters/default` 可載入原創半身角色的差分。未指定目錄時仍使用內建的 `VectorRenderer`：固定格線的 Q 版二頭身，四級神情、說話嘴型、游標微追隨與眨眼（見 `DESIGN_SYSTEM.md` 第 8 節）。`pet.LoadRenderer` 永遠回傳可用的 renderer：目錄缺失、`character.json` 不合法、任一張 PNG 缺失、損壞、截斷或尺寸不符，都整套退回向量皮膚並回傳原因，不 panic，也不在待機時重試。啟動驗證逐張解碼且不保留像素。繪製時按需解碼、最多同時常駐 2 張（CPU 解碼像素合計至多 2 MiB），GUI 依 `Frame.Retain` 同步釋放位圖拷貝。驗證後的檔案若在執行中損壞，首次讀取失敗即永久退回向量皮膚。修復後的整體記憶體與待機 CPU 待實機複測。
+1. 現行預設與保底：`SpriteRenderer`。開箱預設（不帶 `--character`）與外部角色包載入失敗保底，皆由 `assets.DefaultPack()` 載入內嵌的原創 6 張 `512×512` 差分 PNG（含 `character.json` 的 `talk` 與 `smug` 鍵，見 `DESIGN_SYSTEM.md` 第 6 節；不含 `keshin/` 分件），mood 之間 crossfade 120 毫秒，呼吸、彈跳與游標微追隨用整張圖的位移與縮放完成。使用 `--character <dir>` 可覆寫為外部角色包。`pet.LoadRenderer` 永遠回傳可用的 renderer：外部目錄缺失、`character.json` 不合法、任一張 PNG 缺失、損壞、截斷或尺寸不符，都整套退回內嵌預設角色包並回傳原因，不 panic，也不在待機時重試。啟動驗證逐張解碼且不保留像素。繪製時按需解碼、最多同時常駐 2 張（以原創 8-bit RGBA8 格式計，2 畫格 CPU 解碼像素合計估算上限約 2 MiB；若外部提供更高位元深度如 RGBA16 PNG 則相應放大），GUI 依 `Frame.Retain` 同步丟棄其餘 CPU 側 `Bitmap` 快取（畫過兩次後呼叫 `ReleasePixels` 釋放 CPU 像素拷貝），底層 GPU 紋理則由 renderer 透過 `sweep`（每 120 幀掃描、超過 240 幀未繪製）或視窗閒置 `trim` 延後回收（見 `MYGO_SPIKE_NOTES.md` 第 10 節）。僅在執行中 PNG 解碼失敗或內嵌預設角色包亦不可用的極端無圖邊界，才永久退回極簡深色 Radix 狀態圓標 `OrbRenderer`（以等比縮放呼吸維持正圓比例，只繪製圓形底＋mood 狀態外環與色點，不繪製任何五官或人形輪廓，見 `DESIGN_SYSTEM.md` 第 8 節）。修復後的整體記憶體與待機 CPU 待實機複測。
 2. 分件路線：預設角色包內的 `keshin/model.json` 與 `parts/*.png` 定義共同畫布、分件座標與狀態覆寫。Web `KeshinRenderer` 可依 [角色包說明](../assets/characters/default/README.md) 接線，載入失敗可用相同表情的整圖差分。角色包契約參考 Keshin2D 的公開格式，授權見 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。原生 GPU 分件路徑仍規劃中。常駐端不得引入 WebView、攝影機追蹤或本機 AI 切圖模型。
 
 ## 3. 雙階段審查管線
@@ -302,7 +302,7 @@ internal/setup/         Codex hooks 與 OMP 擴充的冪等掛載
 internal/jsonx/          自有 schema 的嚴格 JSON 解碼：大小上限、拒絕未知欄位與尾隨內容
 internal/observer/      Stage 1/2 輸出契約、prompt、Layer 2 確定性閘門與 Layer 3 Critic
 internal/eval/          Layer 4 離線黃金集回測與內嵌 25 份合成案例
-internal/pet/           角色包契約、mood 狀態機、CharacterRenderer（向量與 Sprite）、無頭視窗控制器與焦點守衛
+internal/pet/           角色包契約、mood 狀態機、CharacterRenderer（Sprite 與極簡狀態圓標 Orb）、無頭視窗控制器與焦點守衛
 internal/ledger/        決策帳本：歸檔、我原本就知道、這是誤報、忽略四個出口與去識別化匯出
 internal/gui/           mygo 與 mygoui 綁定：桌寵視窗與 Detail Card（只有 cmd/sideeye 可引用）
 internal/spike/uiprobe/ 依賴探針，M2 落地後清理
@@ -310,7 +310,7 @@ internal/spike/windowprobe/ 透明穿透與 Panel 焦點 Spike，M2 落地後清
 assets/characters/      角色包
 ```
 
-依賴方向：`gui` 引用 `ledger`、`observer`、`pet`，並且是唯一引用 mygo 與 mygoui 的內部套件（`scripts/harness-lint.sh` 強制 Web 殼、`pet`、`ledger`、`observer`、`pipeline`、`eval` 的依賴樹不含它們）；`ledger` 引用 `observer`、`lockfile`；`pipeline` 引用 `audit`、`observer`、`provider`、`pet`、`protocol`、`adapter`、`jsonl`；`eval` 引用 `audit`、`observer`、`pipeline`、`pet`、`protocol`、`provider`；`observer` 引用 `pet`（mood 列舉）；`protocol`、`observer`、`pet` 都只引用 `jsonx`；`server`、`adapter` 引用 `protocol`；`jsonx` 不引用其他內部套件。
+依賴方向：`gui` 引用 `ledger`、`observer`、`pet`，並且是唯一引用 mygo 與 mygoui 的內部套件（`scripts/harness-lint.sh` 強制 Web 殼、`pet`、`ledger`、`observer`、`pipeline`、`eval` 的依賴樹不含它們）；`ledger` 引用 `observer`、`lockfile`；`pipeline` 引用 `audit`、`observer`、`provider`、`pet`、`protocol`、`adapter`、`jsonl`；`eval` 引用 `audit`、`observer`、`pipeline`、`pet`、`protocol`、`provider`；`observer` 引用 `pet`（mood 列舉）；`protocol`、`observer` 只引用 `jsonx`，`pet` 引用 `jsonx` 與 `assets`；`server`、`adapter` 引用 `protocol`；`jsonx` 與 `assets` 不引用其他內部套件。
 
 ## 8. 里程碑
 
@@ -318,10 +318,10 @@ assets/characters/      角色包
 
 | 里程碑 | 內容 | 完成條件 |
 |---|---|---|
-| M1 | 事件伺服器與 `runtime.json`、`emit` 轉發、Codex adapter 與 `setup` 合併、Stage 1/2 與閘門第 1、2 層、vector 皮膚桌寵與氣泡；透明穿透 Spike（macOS 已完成，Windows 11 待補測） | Codex 對話能在桌寵上看到一則有據的氣泡；Windows 11 的 Spike 結論寫回 `MYGO_SPIKE_NOTES.md` |
+| M1 | 事件伺服器與 `runtime.json`、`emit` 轉發、Codex adapter 與 `setup` 合併、Stage 1/2 與閘門第 1、2 層、桌寵骨架與氣泡；透明穿透 Spike（macOS 已完成，Windows 11 待補測） | Codex 對話能在桌寵上看到一則有據的氣泡；Windows 11 的 Spike 結論寫回 `MYGO_SPIKE_NOTES.md` |
 | M1.5 | Detail Card 雙視窗、回饋列、SQLite 帳本、Critic 層、OMP adapter；焦點歸還 Spike（2.3，macOS 已完成，Windows 11 待補測） | 4 個回饋按鈕都落到資料庫；Detail Card 的鍵盤焦點歸還行為在 Windows 11 實測並寫回 `MYGO_SPIKE_NOTES.md` |
 | M1-C | Layer 4 `sideeye eval`、25 份離線黃金集與 CLI 回歸；Stage 1/2、Layer 2 Gate 與 Layer 3 Critic 的防線實測 | 三項硬門檻在 25 份黃金集上通過（已完成，數字見 `ARCHITECTURE.md` 4.3） |
-| M2 | 原生桌寵表現層與雙視窗整合（`CharacterRenderer`、`SpriteRenderer`、`VectorRenderer`、`internal/gui`）、三出口帳本匯出；Harness 反哺草稿；公開 Web Demo 體驗殼（見 `ARCHITECTURE.md`） | 無頭邏輯與接線已落地；實機有頭驗證通過，公開 Demo 網址可用 |
+| M2 | 原生桌寵表現層與雙視窗整合（`CharacterRenderer`、`SpriteRenderer`、內嵌原創 6 差分預設＋保底、極端無圖 `OrbRenderer`、`internal/gui`）、三出口帳本匯出；Harness 反哺草稿；公開 Web Demo 體驗殼（見 `ARCHITECTURE.md`） | 無頭邏輯與接線已落地；實機有頭驗證通過，公開 Demo 網址可用 |
 | M3 | PNG 差分皮膚、Claude Code 與 Antigravity adapter、Orca 插件邊界整理 | 依 `DESIGN_SYSTEM.md` 的 6 張差分載入通過 |
 
 ## 9. 未決事項

@@ -67,17 +67,17 @@ func main() {
 		grids[src.pose] = g
 	}
 
-	// curious 與 alert 統一採用同源 side_eye 俐落嚴肅一字嘴，避免圓嘴／L 形毛刺或微笑弧線。
+	// alert 姿態由同源 curious 警戒眼神搭配 side_eye 嚴肅一字嘴組成，再微調為瞳孔收小與右上角 tomato9 小警示徽記，
+	// 與 curious（無徽記、圓潤大眼）做出明確區隔，且兩者皆保持嚴肅一字嘴、絕不微笑。
 	sideGrid := grids["side_eye"]
-	for _, target := range []string{"curious"} {
-		g := grids[target]
-		for y := 18; y <= 20; y++ {
-			for x := 11; x <= 16; x++ {
-				g[y][x] = sideGrid[y][x]
-			}
+	curiousGrid := grids["curious"]
+	for y := 18; y <= 20; y++ {
+		for x := 11; x <= 16; x++ {
+			curiousGrid[y][x] = sideGrid[y][x]
 		}
 	}
-	alertGrid := cloneGrid(grids["curious"])
+	alertGrid := cloneGrid(curiousGrid)
+	sharpenAlertEyesAndBadge(alertGrid)
 	grids["alert"] = alertGrid
 
 	poses := make(map[string][][]string, len(grids))
@@ -375,6 +375,25 @@ func cloneGrid(src [][]cell) [][]cell {
 		out[i] = append([]cell(nil), src[i]...)
 	}
 	return out
+}
+
+// sharpenAlertEyesAndBadge 讓 alert（Lv.3）呈現警覺聚焦眼神（收小瞳孔對比＋清晰眼白）與頭頂右上角語意色小驚嘆號（#e54d2e）。
+func sharpenAlertEyesAndBadge(g [][]cell) {
+	// 從同源眼睛取出真實眼白（col 8）與深瞳色（col 9），凝聚成對稱聚焦瞳孔＋清晰眼白對比。
+	eyeWhite := g[17][8].rgb
+	pupil := g[16][9].rgb
+	// 左眼 (8..11) 與右眼 (16..19) 對稱收緊瞳孔並放大眼白留空：W W # A 與 W # A W。
+	g[16][8] = cell{set: true, rgb: eyeWhite, bk: "white"}
+	g[16][9] = cell{set: true, rgb: eyeWhite, bk: "white"}
+	g[16][10] = cell{set: true, rgb: pupil, bk: "dark"}
+	g[16][16] = cell{set: true, rgb: eyeWhite, bk: "white"}
+	g[16][17] = cell{set: true, rgb: pupil, bk: "dark"}
+	g[16][19] = cell{set: true, rgb: eyeWhite, bk: "white"}
+	// 頭頂右上方（與髮絲隔開 3 格透明邊）繪製極簡 3px tomato9（#e54d2e）驚嘆號徽記。
+	badge := rgb{0xe5, 0x4d, 0x2e}
+	for _, y := range []int{3, 4, 6} {
+		g[y][25] = cell{set: true, rgb: badge, bk: "alert_badge"}
+	}
 }
 
 func round(v float64) float64 {

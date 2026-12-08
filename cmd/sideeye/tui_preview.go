@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"io"
-	"io/fs"
 
 	"github.com/TinyYana/SideEye/assets"
 	"github.com/TinyYana/SideEye/internal/tui"
@@ -27,11 +26,7 @@ func tuiPreviewCmd(args []string, stdout, stderr io.Writer) int {
 	if *charDir != "" {
 		pack, err = tui.LoadDir(*charDir)
 	} else {
-		var sub fs.FS
-		sub, err = fs.Sub(assets.Characters, "characters/default")
-		if err == nil {
-			pack, err = tui.LoadFS(sub, "tui.json")
-		}
+		pack, err = tui.Parse(assets.DefaultTUI)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "sideeye tui-preview: %v\n", err)

@@ -407,6 +407,9 @@ function dispatchDoc(ev) { (docListeners[ev.type] || []).forEach(fn => fn(ev)); 
 
 let rafCb = null;
 let nowMs = 1000;
+let failAssets = true;
+const fetchedUrls = [];
+const failedImages = [];
 let pendingLogResolvers = [];
 const sandbox = {
   window: null,
@@ -415,8 +418,13 @@ const sandbox = {
   requestAnimationFrame: (cb) => { rafCb = cb; return 1; },
   setTimeout, clearTimeout,
   fetch: (url, opts) => {
+    fetchedUrls.push(url);
     if (url === '/assets/characters/default/tui.json') {
+      if (failAssets) return Promise.resolve({ ok: false, status: 500 });
       return Promise.resolve({ ok: true, json: async () => tuiJSON });
+    }
+    if (url === '/assets/characters/default/keshin/model.json') {
+      return Promise.resolve({ ok: false, status: 500 });
     }
     if (url === '/api/observer-log') {
       const reqBody = opts && opts.body ? JSON.parse(opts.body) : {};
@@ -424,9 +432,9 @@ const sandbox = {
         pendingLogResolvers.push({ sid: reqBody.session_id, resolve });
       });
     }
-    return Promise.resolve({ ok: false });
+    return Promise.resolve({ ok: false, status: 404 });
   },
-  Image: class { set src(_) { setTimeout(() => this.onerror && this.onerror(), 0); } },
+  Image: class { set src(u) { failedImages.push(u); setTimeout(() => this.onerror && this.onerror(), 0); } },
   Math, Array, Object, Promise, Error, Number, String, JSON
 };
 sandbox.window = sandbox;
@@ -443,9 +451,28 @@ vm.runInContext(drawerJS, sandbox);
 
 (async () => {
   const SE = sandbox.window.SE;
-  // 1. 載入前／極端斷圖邊界：真實驗證只繪製深色同心狀態圓點（3 個同心圓 arc，無任何五官或人形向量）
-  await SE.pet.init({ manifest: {} });
+  const fullManifest = {
+    skin: 'png',
+    model: '/assets/characters/default/keshin/model.json',
+    tui: '/assets/characters/default/tui.json',
+    frames: {
+      calm: '/assets/characters/default/idle_open.png',
+      curious: '/assets/characters/default/curious.png',
+      side_eye: '/assets/characters/default/side_eye.png',
+      alert: '/assets/characters/default/talk_open.png',
+      blink: '/assets/characters/default/idle_blink.png',
+      sleep: '/assets/characters/default/idle_blink.png'
+    }
+  };
+
+  // 1. 帶真實 URL 觸發資產請求失敗（keshin/frames/tui.json 全敗）：真實驗證只繪製深色同心狀態圓點
+  await SE.pet.init({ manifest: fullManifest });
+  assert.ok(fetchedUrls.includes('/assets/characters/default/keshin/model.json'), 'must attempt model.json fetch');
+  assert.ok(fetchedUrls.includes('/assets/characters/default/tui.json'), 'must attempt tui.json fetch');
+  assert.ok(failedImages.length >= 6, 'must attempt frame PNG loads before falling back');
   assert.strictEqual(SE.pet.skinKind(), 'orb');
+  assert.strictEqual(SE.pet.setSkin('tui'), 'orb', 'tui mode with failed tui.json must also fall back to orb');
+  assert.strictEqual(petRoot.dataset.skin, 'tui');
   const orbCtx = petCanvas.getContext('2d');
   orbCtx.ops.length = 0;
   if (rafCb) rafCb((nowMs = 1016));
@@ -464,8 +491,9 @@ vm.runInContext(drawerJS, sandbox);
   assert.strictEqual(orbCtx.ops.filter(o => o.op === 'fill')[1].style, '#e54d2e');
   SE.pet.setMood('calm');
 
-  // 2. 載入真實 tui.json 並切換為 TUI 字符：逐格驗證 ▀ / ▄ / █ 與有效 fg/bg 色票
-  await SE.pet.loadManifest({ tui: '/assets/characters/default/tui.json' });
+  // 2. 恢復 tui.json 並切換為 TUI 字符：逐格嚴格對照 tuiJSON 驗證 ▀ / ▄ / █ 與非空 fg/bg 色票
+  failAssets = false;
+  await SE.pet.loadManifest(fullManifest);
   const kind = SE.pet.setSkin('tui');
   assert.strictEqual(kind, 'tui');
   assert.strictEqual(petCanvas.hidden, true);
@@ -476,21 +504,43 @@ vm.runInContext(drawerJS, sandbox);
   const cells = [];
   (function walk(n) { if (n.className === 'tui-cell') cells.push(n); n.children.forEach(walk); })(petTui);
   assert.strictEqual(cells.length, 28 * 16);
-  const hexRe = /^#[0-9a-fA-F]{6}$/;
   const snapCells = () => cells.map(c => c.textContent + '|' + c.style.getPropertyValue('color') + '|' + c.style.getPropertyValue('background-color')).join(';');
-  cells.forEach((c) => {
-    const fg = c.style.getPropertyValue('color');
-    const bg = c.style.getPropertyValue('background-color');
-    if (c.textContent === ' ') {
-      assert.strictEqual(fg, '');
-      assert.strictEqual(bg, '');
-    } else {
-      assert.match(fg, hexRe, 'non-space half-block cell must have valid hex fg');
-      if (bg) assert.match(bg, hexRe, 'cell bg must be valid hex');
+  const idleGrid = tuiJSON.poses.idle_open;
+  let dualColorCount = 0;
+  for (let r = 0; r < 16; r++) {
+    for (let x = 0; x < 28; x++) {
+      const cell = cells[r * 28 + x];
+      const top = idleGrid[2 * r][x];
+      const bot = idleGrid[2 * r + 1][x];
+      const fg = cell.style.getPropertyValue('color');
+      const bg = cell.style.getPropertyValue('background-color');
+      if (!top && !bot) {
+        assert.strictEqual(cell.textContent, ' ');
+        assert.strictEqual(fg, '');
+        assert.strictEqual(bg, '');
+      } else if (top && top === bot) {
+        assert.strictEqual(cell.textContent, '█');
+        assert.strictEqual(fg, top);
+        assert.strictEqual(bg, '');
+      } else if (top && !bot) {
+        assert.strictEqual(cell.textContent, '▀');
+        assert.strictEqual(fg, top);
+        assert.strictEqual(bg, '');
+      } else if (!top && bot) {
+        assert.strictEqual(cell.textContent, '▄');
+        assert.strictEqual(fg, bot);
+        assert.strictEqual(bg, '');
+      } else {
+        dualColorCount++;
+        assert.strictEqual(cell.textContent, '▀');
+        assert.strictEqual(fg, top);
+        assert.strictEqual(bg, bot, 'dual-pixel cell must write exact non-empty bg color');
+      }
     }
-  });
+  }
+  assert.ok(dualColorCount > 100, 'expected >100 dual-pixel cells with both fg and bg, got ' + dualColorCount);
 
-  // 驗證 calm 說話會切到 talk_open，而 curious / alert 提醒期間說話不會被 talk_open 閃幀覆蓋
+  // 驗證 calm 說話會切到 talk_open，而 curious / alert 提醒期間說話與眨眼皆不切回笑嘴
   const calmSnap = snapCells();
   SE.pet.say('這是測試句子');
   if (rafCb) rafCb((nowMs = 1200)); // floor(1200/160)=7 -> st.mouth = 1
@@ -498,17 +548,41 @@ vm.runInContext(drawerJS, sandbox);
   assert.notStrictEqual(calmSnap, calmTalkSnap, 'calm talk should animate mouth to talk_open');
   SE.pet.hideBubble();
 
+  const regionSnap = (r0, r1, c0, c1) => {
+    const out = [];
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const el = cells[r * 28 + c];
+        out.push(el.textContent + '|' + el.style.getPropertyValue('color') + '|' + el.style.getPropertyValue('background-color'));
+      }
+    }
+    return out.join(';');
+  };
+
   for (const seriousMood of ['curious', 'alert']) {
     SE.pet.setMood(seriousMood);
     if (rafCb) rafCb((nowMs += 100));
     const quietSnap = snapCells();
+    const openEyeSnap = regionSnap(8, 8, 8, 11);
+    const seriousMouthSnap = regionSnap(9, 10, 12, 15);
     assert.notStrictEqual(calmSnap, quietSnap, seriousMood + ' pose must differ from calm');
     SE.pet.say('這個測試被跳過了');
-    for (const dt of [160, 160, 160]) {
-      nowMs += dt;
+    let sawBlink = false;
+    // 推進超過 8 秒（大於 blink 最大間隔 7 秒）確保一定觸發 active 眨眼
+    for (let step = 0; step < 170; step++) {
+      nowMs += 50;
       if (rafCb) rafCb(nowMs);
-      assert.strictEqual(snapCells(), quietSnap, seriousMood + ' must not flash talk_open during speech');
+      assert.strictEqual(regionSnap(9, 10, 12, 15), seriousMouthSnap, seriousMood + ' mouth must stay serious across speech and blink');
+      if (regionSnap(8, 8, 8, 11) !== openEyeSnap) {
+        sawBlink = true;
+        if (seriousMood === 'alert') {
+          const badgeCell = cells[1 * 28 + 25];
+          assert.strictEqual(badgeCell.textContent, '▄');
+          assert.strictEqual(badgeCell.style.getPropertyValue('color'), '#e54d2e', 'alert blink must keep ! badge');
+        }
+      }
     }
+    assert.ok(sawBlink, seriousMood + ' should blink naturally while keeping serious mouth');
     SE.pet.hideBubble();
   }
 
@@ -619,6 +693,12 @@ func TestStylesFollowDesignRules(t *testing.T) {
 	tuiPetRule := regexp.MustCompile(`\.tui-pet\s*\{([^}]*)\}`).FindStringSubmatch(css)
 	if tuiPetRule == nil || !strings.Contains(tuiPetRule[1], "overflow: visible") {
 		t.Errorf(".tui-pet must set overflow: visible with top padding so ahoge is never clipped on bounce")
+	}
+	if !strings.Contains(css, `.pet[data-sleeping="true"]:not([data-skin="tui"])`) {
+		t.Errorf("sleep scale(0.75) must exclude TUI skin so integer pixels stay seam-free")
+	}
+	if !strings.Contains(css, `.tui-pet { padding: 16px 3px 0; }`) {
+		t.Errorf("narrow mobile .tui-pet top padding must be >= 16px to clear -16px bounce")
 	}
 	if regexp.MustCompile(`border-left:\s*[0-9]`).MatchString(css) {
 		t.Errorf("no colored left edge lines on panels")

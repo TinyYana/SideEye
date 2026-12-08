@@ -65,13 +65,27 @@
   function resolvePose(pack, st) {
     var poses = pack.poses;
     var moods = pack.moods || DEFAULT_MOODS;
-    if (st.sleeping || st.blink) return poses.idle_blink ? 'idle_blink' : 'idle_open';
+    if (st.sleeping) return poses.idle_blink ? 'idle_blink' : 'idle_open';
+    var serious = st.mood === 'curious' || st.mood === 'alert';
+    if (st.blink) {
+      if (st.mood === 'alert' && poses.alert && poses.idle_blink) return 'alert_blink';
+      if ((serious || st.mood === 'side_eye') && poses.idle_blink) return 'serious_blink';
+      return poses.idle_blink ? 'idle_blink' : 'idle_open';
+    }
     if (st.reaction === 'smug' && poses.smug) return 'smug';
     var base = moods[st.mood] && poses[moods[st.mood]] ? moods[st.mood] : (poses[st.mood] ? st.mood : 'idle_open');
     // curious 與 alert 提醒狀態維持嚴肅神情與一字嘴，不被 talk_open 閃幀覆蓋
-    if (st.mood === 'curious' || st.mood === 'alert') return base;
+    if (serious) return base;
     if (st.mouth > 0.5 && poses.talk_open) return 'talk_open';
     return base;
+  }
+
+  function mergeBlinkRows(topPose, blinkPose, mouthPose) {
+    return topPose.map(function (row, y) {
+      if (y <= 6) return topPose[y];
+      if (y <= 17) return blinkPose[y];
+      return mouthPose[y];
+    });
   }
 
   function create(data) {
@@ -81,6 +95,13 @@
     Object.keys(data.poses).forEach(function (name) {
       compiled[name] = parseHalfBlocks(data.poses[name], w, h);
     });
+    var mouthSrc = data.poses.curious || data.poses.side_eye || data.poses.idle_open;
+    if (data.poses.idle_blink && mouthSrc) {
+      compiled.serious_blink = parseHalfBlocks(mergeBlinkRows(data.poses.idle_blink, data.poses.idle_blink, mouthSrc), w, h);
+    }
+    if (data.poses.alert && data.poses.idle_blink) {
+      compiled.alert_blink = parseHalfBlocks(mergeBlinkRows(data.poses.alert, data.poses.idle_blink, data.poses.alert), w, h);
+    }
 
     var mountedHost = null, preEl = null;
     var cells = null, prevState = null, lastPose = '', lastTransform = '';

@@ -78,7 +78,7 @@ type harness struct {
 func newHarness() *harness {
 	h := &harness{pet: &fakeWindow{name: "pet", visible: true}, card: &fakeWindow{name: "card"}, env: &fakeEnv{}, t0: time.Unix(1000, 0), cardH: 300}
 	h.c = NewController(ControllerConfig{
-		Renderer: NewVectorRenderer(1), Pet: h.pet, Card: h.card, Env: h.env,
+		Renderer: NewOrbRenderer(1), Pet: h.pet, Card: h.card, Env: h.env,
 		Work: IRect{0, 0, 1440, 900},
 		Hooks: Hooks{
 			OpenCard: func(b Bubble) int { h.opened = append(h.opened, b); return h.cardH },
@@ -162,11 +162,11 @@ func TestObserveMirrorsPipelineMood(t *testing.T) {
 	h.c.Observe("s1", SideEye, h.at(0))
 	h.c.Observe("s1", SideEye, h.at(1000*time.Millisecond)) // 重複回報不重設停留計時
 	v := h.c.Paint(h.at(1600*time.Millisecond), 0, 0, false)
-	if v.Frame.Ops == nil {
+	if len(v.Frame.Ops) == 0 {
 		t.Fatal("沒有繪製")
 	}
-	if p := pupils(v.Frame); len(p) != 2 {
-		t.Fatalf("瞳孔：%v", p)
+	if dots := named(v.Frame, "status_dot"); len(dots) != 1 || dots[0].Fill != TokSlate11 {
+		t.Fatalf("side_eye 停留 1.5 秒後應顯示 calm 狀態圓點：%v", dots)
 	}
 	if got := h.c.m.Tick(h.at(1600 * time.Millisecond)); got != Calm {
 		t.Errorf("side_eye 停留 1.5 秒後應降回 calm，實際 %v", got)
@@ -323,8 +323,8 @@ func TestSleepAfterIdle(t *testing.T) {
 	h.c.Observe("s1", Calm, h.at(0))
 	h.c.Paint(h.at(time.Second), 0, 0, false)
 	v := h.c.Paint(h.at(SleepAfter+time.Minute), 0, 0, false)
-	if v.Next != 0 || !blinking(v.Frame) {
-		t.Errorf("閒置過久應 sleep：Next=%v", v.Next)
+	if v.Next != 0 || len(v.Frame.Ops) == 0 || v.Frame.Ops[0].Alpha >= 1 {
+		t.Errorf("閒置過久應 sleep：Next=%v ops=%+v", v.Next, v.Frame.Ops)
 	}
 	h.c.Observe("s1", SideEye, h.at(SleepAfter+2*time.Minute))
 	if v := h.c.Paint(h.at(SleepAfter+2*time.Minute), 0, 0, false); v.Next == 0 {

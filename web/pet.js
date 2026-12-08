@@ -179,6 +179,7 @@
 
   function setSkin(key) {
     skinKey = key === 'tui' ? 'tui' : '2d';
+    if (root) root.dataset.skin = skinKey;
     if (!root) return skinKey;
     skin = pickSkin();
     layout();
@@ -247,6 +248,7 @@
     skins.orb = SE.skins.createOrb();
     skin = pickSkin();
     layout();
+    root.dataset.skin = skinKey;
     root.hidden = false;
     setSleeping(st.sleeping);
     body.addEventListener('click', function () { if (!suppressClick) onOpen('pet'); });

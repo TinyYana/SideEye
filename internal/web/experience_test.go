@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -496,9 +498,9 @@ func TestCharacterManifestAndAssetServing(t *testing.T) {
 		}
 	}
 
-	// 角色包損壞或缺圖時退回內建向量皮膚，不丟錯。
+	// 角色包損壞或缺圖時退回與 main 相容的內建保底設定，不丟錯。
 	broken := loadCharacterManifest(fstest.MapFS{"character.json": {Data: []byte(`{"schema":1,"id":"x","name":"x","voice":"dry_wit","canvas":512,"skin":"png","frames":{"calm":"calm.png"}}`)}})
-	if broken.Source != "builtin" || broken.Skin != pet.SkinVector || len(broken.Frames) != 0 {
+	if broken.Source != "builtin" || broken.Skin != webFallbackSkin || len(broken.Frames) != 0 {
 		t.Fatalf("broken pack manifest = %+v", broken)
 	}
 	if got := loadCharacterManifest(nil); got.Source != "builtin" {
@@ -528,14 +530,101 @@ func TestLiveRemediateNotConvergedWhenReviewFails(t *testing.T) {
 }
 
 func TestCharacterManifestFindsKeshinModel(t *testing.T) {
+	// 相容 main 的 vector_eyes + keshin 外部包
 	pack := fstest.MapFS{
 		"character.json":    {Data: []byte(`{"schema":1,"id":"x","name":"x","voice":"dry_wit","canvas":512,"skin":"vector_eyes"}`)},
 		"keshin/model.json": {Data: []byte(`{"schema":1,"size":[512,512],"layers":[],"base":[],"expressions":{}}`)},
 	}
 	m := loadCharacterManifest(pack)
-	if m.Source != "pack" || m.Model != characterAssetPrefix+"keshin/model.json" {
-		t.Fatalf("manifest = %+v", m)
+	if m.Source != "pack" || m.Skin != webFallbackSkin || m.Model != characterAssetPrefix+"keshin/model.json" {
+		t.Fatalf("legacy keshin manifest = %+v", m)
 	}
+
+	// keshin-only 外部包（無 character.json 與 6 張 PNG 差分）仍應回傳 model。
+	keshinOnly := fstest.MapFS{
+		"keshin/model.json": {Data: []byte(`{"schema":1,"size":[512,512],"layers":[],"base":[],"expressions":{}}`)},
+	}
+	km := loadCharacterManifest(keshinOnly)
+	if km.Source != "pack" || km.Model != characterAssetPrefix+"keshin/model.json" || len(km.Frames) != 0 {
+		t.Fatalf("keshin-only manifest = %+v", km)
+	}
+
+	// keshin-only 外部包搭配無 frames 的 png character.json 亦保留 model 回傳。
+	keshinPNGMeta := fstest.MapFS{
+		"character.json":    {Data: []byte(`{"schema":1,"id":"keshin-ext","name":"KeshinExt","voice":"dry_wit","canvas":512,"skin":"png"}`)},
+		"keshin/model.json": {Data: []byte(`{"schema":1,"size":[512,512],"layers":[],"base":[],"expressions":{}}`)},
+	}
+	kpm := loadCharacterManifest(keshinPNGMeta)
+	if kpm.Source != "pack" || kpm.ID != "keshin-ext" || kpm.Model != characterAssetPrefix+"keshin/model.json" {
+		t.Fatalf("keshin png meta manifest = %+v", kpm)
+	}
+}
+
+func TestGetCharacterLegacyAndValidationCompat(t *testing.T) {
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, image.NewNRGBA(image.Rect(0, 0, pet.CanvasSize, pet.CanvasSize))); err != nil {
+		t.Fatal(err)
+	}
+	validPNG := pngBuf.Bytes()
+	keshinModel := []byte(`{"schema":1,"size":[512,512],"layers":[],"base":[],"expressions":{}}`)
+
+	getManifest := func(t *testing.T, pack fstest.MapFS) CharacterManifest {
+		t.Helper()
+		srv := newTestServer(t, Config{CharacterFS: pack})
+		rec := doJSON(t, srv, http.MethodGet, "/api/character", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/character = %d (%s)", rec.Code, rec.Body.String())
+		}
+		var m CharacterManifest
+		if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+			t.Fatalf("decode manifest: %v", err)
+		}
+		return m
+	}
+
+	t.Run("invalid-id", func(t *testing.T) {
+		m := getManifest(t, fstest.MapFS{
+			"character.json":    {Data: []byte(`{"schema":1,"id":"Bad ID","name":"X","voice":"dry_wit","canvas":512,"skin":"vector_eyes"}`)},
+			"keshin/model.json": {Data: keshinModel},
+		})
+		if m.Source != "builtin" || m.Skin != webFallbackSkin {
+			t.Fatalf("invalid id must fall back to builtin: %+v", m)
+		}
+	})
+
+	t.Run("legacy-6key-with-keshin-model", func(t *testing.T) {
+		m := getManifest(t, fstest.MapFS{
+			"character.json":    {Data: []byte(`{"schema":1,"id":"legacy","name":"Legacy","voice":"dry_wit","canvas":512,"skin":"vector_eyes","frames":{"calm":"a.png","curious":"a.png","side_eye":"a.png","alert":"a.png","blink":"a.png","sleep":"a.png"}}`)},
+			"a.png":             {Data: validPNG},
+			"keshin/model.json": {Data: keshinModel},
+		})
+		if m.Source != "pack" || m.ID != "legacy" || m.Skin != webFallbackSkin || m.Model != characterAssetPrefix+"keshin/model.json" || len(m.Frames) != 0 {
+			t.Fatalf("legacy 6-key + keshin pack = %+v", m)
+		}
+		if m.HoldMS["side_eye"] != 1500 || m.HoldMS["curious"] != 4000 {
+			t.Fatalf("expected default hold_ms, got %+v", m.HoldMS)
+		}
+	})
+
+	t.Run("empty-hold", func(t *testing.T) {
+		m := getManifest(t, fstest.MapFS{
+			"character.json":    {Data: []byte(`{"schema":1,"id":"x","name":"X","voice":"dry_wit","canvas":512,"skin":"vector_eyes","hold_ms":{}}`)},
+			"keshin/model.json": {Data: keshinModel},
+		})
+		if m.Source != "pack" || m.HoldMS["side_eye"] != 1500 || m.HoldMS["curious"] != 4000 {
+			t.Fatalf("empty hold_ms must fill both defaults: %+v", m)
+		}
+	})
+
+	t.Run("partial-hold", func(t *testing.T) {
+		m := getManifest(t, fstest.MapFS{
+			"character.json":    {Data: []byte(`{"schema":1,"id":"x","name":"X","voice":"dry_wit","canvas":512,"skin":"vector_eyes","hold_ms":{"side_eye":2100}}`)},
+			"keshin/model.json": {Data: keshinModel},
+		})
+		if m.Source != "pack" || m.HoldMS["side_eye"] != 2100 || m.HoldMS["curious"] != 4000 {
+			t.Fatalf("partial hold_ms must keep side_eye and fill curious default: %+v", m)
+		}
+	})
 }
 
 func TestDismissBackoffDefersStage2InLiveChatAndReplay(t *testing.T) {

@@ -265,6 +265,9 @@ func TestResidentRunGUIWiring(t *testing.T) {
 	if app.opts.Feedback == nil || app.opts.Ack == nil || app.opts.Loaded.Renderer == nil {
 		t.Errorf("GUI 依賴未接線：%+v", app.opts)
 	}
+	if app.opts.Loaded.Renderer.Name() != "sprite" || app.opts.Loaded.FellBack || app.opts.Loaded.Err != nil {
+		t.Errorf("未帶 --character 應直接載入內嵌預設角色包：%+v", app.opts.Loaded)
+	}
 	cancel()
 	select {
 	case code := <-done:
@@ -312,5 +315,48 @@ func TestResidentRunGUIFailureExitsNonZero(t *testing.T) {
 	code := residentRun(context.Background(), residentOpts{runtimePath: os.Getenv("SIDEEYE_RUNTIME"), dbPath: filepath.Join(dir, "sideeye.db"), reviewEvery: 6, gui: true}, &errb)
 	if code != 1 || !strings.Contains(errb.String(), "測試環境不開窗") {
 		t.Fatalf("code=%d stderr=%s", code, errb.String())
+	}
+}
+
+func TestResidentRunBadCharacterFallsBackToEmbeddedSprite(t *testing.T) {
+	dir := isolate(t)
+	t.Setenv(provider.APIKeyEnv, "")
+	app := &fakeApp{quit: make(chan struct{})}
+	gotGUI := make(chan struct{})
+	prev := newGUI
+	newGUI = func(o gui.Options) guiApp { app.opts = o; close(gotGUI); return app }
+	t.Cleanup(func() { newGUI = prev })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var errb bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- residentRun(ctx, residentOpts{
+			runtimePath: os.Getenv("SIDEEYE_RUNTIME"),
+			dbPath:      filepath.Join(dir, "sideeye.db"),
+			reviewEvery: 6,
+			gui:         true,
+			character:   filepath.Join(dir, "missing-pack"),
+		}, &errb)
+	}()
+
+	select {
+	case <-gotGUI:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("未初始化 GUI；stderr=%s", errb.String())
+	}
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("exit = %d；stderr=%s", code, errb.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ctx 結束後沒有收尾")
+	}
+	l := app.opts.Loaded
+	if l.Renderer == nil || l.Renderer.Name() != "sprite" || !l.FellBack || l.Err == nil || l.Character == nil || l.Character.ID != "default" {
+		t.Fatalf("壞 --character 應退回內嵌預設角色包並記錄錯誤：%+v", l)
 	}
 }

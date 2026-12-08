@@ -29,7 +29,7 @@
 | `cmd/sideeye-web/` | 公開 Web 體驗殼獨立入口，只單向引用 `internal/web` |
 | `internal/web/` | 公開 Web 體驗殼 HTTP 伺服器：免金鑰劇本回放（走真實稽核與防線）、零工具沙盒代理、補修／回饋／觀察者紀錄 API、角色包 manifest 與每日限流 |
 | `web/` | 零打包依賴單頁前端（HTML/CSS/Vanilla JS，分檔載入）與 Go `embed.FS` |
-| `assets/` | 以 `go:embed` 內嵌預設角色包，只給 `internal/web` 引用 |
+| `assets/` | 以 `go:embed` 內嵌預設角色包（`Characters` 含 `keshin/` 供 `internal/web`；`DefaultCharacter` 與 `DefaultTUI` 僅含原生桌寵／TUI 所需資產，不含 `keshin/`） |
 | `internal/protocol/` | `POST /v1/events` 與 `runtime.json` 型別、SessionSource 與背景 worker 過濾 |
 | `internal/server/` | 本機事件伺服器：loopback／UDS、Bearer Token、請求大小與讀取逾時 |
 | `internal/config/` | `~/.sideeye/config.toml` 與路徑解析 |
@@ -43,17 +43,17 @@
 | `internal/observer/` | Stage 1/2 輸出契約、prompt、Layer 2 確定性閘門與 Layer 3 Critic |
 | `internal/eval/` | Layer 4 離線黃金集回測：內建 25 份脫敏案例驅動完整真實管線，輸出 Precision、幻覺漏出率、靜默率與耗時 |
 | `internal/pipeline/` | 依 session_id 串接稽核日誌、雙階段審查、防線與 mood 狀態機 |
-| `internal/pet/` | 角色包契約、4 級 mood 狀態機、`CharacterRenderer`（向量 Q 版與 Sprite 差分）、無頭視窗控制器與焦點守衛 |
+| `internal/pet/` | 角色包契約、4 級 mood 狀態機、`CharacterRenderer`（Sprite 差分與極簡狀態圓標 `OrbRenderer`）、無頭視窗控制器與焦點守衛 |
 | `internal/ledger/` | 決策帳本：歸檔、我原本就知道、這是誤報、忽略四個出口與去識別化匯出 |
 | `internal/tui/` | 同源半塊字符包（`tui.json`）驗證與終端 ANSI 24-bit truecolor 渲染 |
 | `internal/gui/` | mygo 與 mygoui 綁定的桌寵視窗與 Detail Card，只有 `cmd/sideeye` 可引用 |
 | `internal/spike/uiprobe/` | 依賴探針，M2 落地後清理 |
 | `internal/spike/windowprobe/` | M1.5 透明穿透與 Panel 焦點 Spike（GUI，只在有桌面的環境跑），實測已寫回文件；`FocusGuard` 已移植到 `internal/pet`，保留到實機驗證後清理 |
-| `assets/characters/` | 角色包，預設為向量保底皮膚 |
+| `assets/characters/` | 角色包，開箱預設與保底皆為內嵌原創 6 張差分 PNG |
 | `scripts/` | `harness-lint.sh`、`public-hygiene.allow`、`cross-build.sh` |
 | `.github/` | CI 與 PR 範本 |
 
-依賴方向：`cmd/sideeye-web` 引用 `internal/web`；`internal/web` 單向引用 `audit`、`observer`、`pipeline`、`provider`、`pet`、`protocol`、`jsonx`、`assets` 與 `web`（`cmd/sideeye` 嚴禁反向引用 `cmd/sideeye-web`、`internal/web` 或 `web`，由 `harness-lint.sh` 強制）；`cmd/sideeye` 引用 `gui`、`ledger`、`pipeline` 等；`gui` 引用 `ledger`、`observer`、`pet`，是唯一引用 mygo 與 mygoui 的內部套件（Web 殼、`pet`、`ledger`、`observer`、`pipeline`、`eval` 的依賴樹不得含它們，由 `harness-lint.sh` 強制）；`ledger` 引用 `observer`、`lockfile`；`pipeline` 引用 `audit`、`observer`、`provider`、`pet`、`protocol`、`adapter`、`jsonl`；`eval` 引用 `audit`、`observer`、`pipeline`、`pet`、`protocol`、`provider`；`observer` 引用 `pet`、`provider`；`audit` 引用 `adapter`、`jsonl`；`protocol`、`pet` 只另外引用 `jsonx`；`server`、`adapter` 引用 `protocol`；`provider`、`jsonx` 不引用其他內部套件。
+依賴方向：`cmd/sideeye-web` 引用 `internal/web`；`internal/web` 單向引用 `audit`、`observer`、`pipeline`、`provider`、`pet`、`protocol`、`jsonx`、`assets` 與 `web`（`cmd/sideeye` 嚴禁反向引用 `cmd/sideeye-web`、`internal/web` 或 `web`，由 `harness-lint.sh` 強制）；`cmd/sideeye` 引用 `gui`、`ledger`、`pipeline` 等；`gui` 引用 `ledger`、`observer`、`pet`，是唯一引用 mygo 與 mygoui 的內部套件（Web 殼、`pet`、`ledger`、`observer`、`pipeline`、`eval` 的依賴樹不得含它們，由 `harness-lint.sh` 強制）；`ledger` 引用 `observer`、`lockfile`；`pipeline` 引用 `audit`、`observer`、`provider`、`pet`、`protocol`、`adapter`、`jsonl`；`eval` 引用 `audit`、`observer`、`pipeline`、`pet`、`protocol`、`provider`；`observer` 引用 `pet`、`provider`；`audit` 引用 `adapter`、`jsonl`；`protocol`、`pet` 只另外引用 `jsonx`（`pet` 另引用 `assets` 取得輕量內嵌預設包）；`server`、`adapter` 引用 `protocol`；`provider`、`jsonx` 不引用其他內部套件。
 
 ## 文件索引
 

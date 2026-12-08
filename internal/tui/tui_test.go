@@ -127,6 +127,19 @@ func TestDefaultTUIPackPoseAndExpressionDifferences(t *testing.T) {
 		}
 	}
 
+	// curious 與 alert 不可 896 格完全相同：alert 應於眼部對比與右上角警示徽記做出明確區隔。
+	if diffCount(p.Poses["curious"], p.Poses["alert"], 0, 0, p.Width-1, p.Height-1) < 6 {
+		t.Fatalf("curious and alert must be visually distinct")
+	}
+	if diffCount(p.Poses["curious"], p.Poses["alert"], 6, 14, 21, 18) < 3 {
+		t.Fatalf("curious and alert eye region must differ")
+	}
+	for _, y := range []int{3, 4, 6} {
+		if got := p.Poses["alert"][y][25]; got != "#e54d2e" {
+			t.Fatalf("alert badge at (25,%d) = %q, want #e54d2e", y, got)
+		}
+	}
+
 	// 髮夾 '<' (21,10;20,11;21,12) 與 '>' (23,10;24,11;23,12) 須清晰且被 col 22 深髮隔開。
 	for _, pt := range [][2]int{{21, 10}, {20, 11}, {21, 12}, {23, 10}, {24, 11}, {23, 12}} {
 		r, g, b := parseHex(idle[pt[1]][pt[0]])
