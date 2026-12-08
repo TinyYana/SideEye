@@ -16,22 +16,23 @@ import (
 const (
 	labelYouShouldKnow = "該知道"
 	labelHeadsUp       = "留意"
-	sectionAttribution = "歸屬"
-	sectionExplain     = "說明"
 	sectionVerify      = "怎麼查證"
-	sectionEvidence    = "證據"
+	detailsCollapsed   = "查看查證與證據 ▸"
+	detailsExpanded    = "收合查證與證據 ▴"
 )
 
-// FeedbackButtons 是 Detail Card 底部固定的四個動作，順序與 docs/SPEC.md 第 6 節一致。
-var FeedbackButtons = [4]struct {
+// FeedbackButton 是回饋列的一個動作，內部值對應 ledger.Action。
+type FeedbackButton struct {
 	Label  string
 	Action ledger.Action
-}{
-	{"歸檔", ledger.Archive},
-	{"我原本就知道", ledger.KnewThis},
-	{"這是誤報", ledger.FalsePositive},
-	{"忽略", ledger.Dismiss},
 }
+
+// 回饋列分兩組，順序與 docs/SPEC.md 第 6 節一致。主要動作是實心鈕與柔和鈕，放在左側；
+// 校準動作是無框文字連結，放在右側並與主要動作拉開距離，避免像問卷四選一。
+var (
+	FeedbackPrimary   = [2]FeedbackButton{{"歸檔", ledger.Archive}, {"忽略", ledger.Dismiss}}
+	FeedbackCalibrate = [2]FeedbackButton{{"原本就知道", ledger.KnewThis}, {"誤報", ledger.FalsePositive}}
+)
 
 var attribution = map[string]string{
 	observer.AttrUser:      "使用者決定",
@@ -48,7 +49,8 @@ type Marker struct {
 // EvidenceLine 是一筆逐字證據。
 type EvidenceLine struct{ Ref, Quote string }
 
-// CardModel 是 Detail Card 顯示的內容，段落順序固定：標題與標籤、歸屬、說明、怎麼查證、證據。
+// CardModel 是 Detail Card 顯示的內容。預設只露出狀態列（標籤與歸屬）、標題與說明，
+// 怎麼查證與證據收在可展開的折疊列裡。
 type CardModel struct {
 	Title        string
 	TagLabel     string
@@ -90,40 +92,63 @@ func BubbleFor(c ledger.Card) pet.Bubble {
 	return pet.Bubble{SessionID: c.SessionID, Text: s.HookLine, Mood: s.Mood, Tag: s.Tag, Severity: s.Severity}
 }
 
-// CardHeight 依內容估出卡片視窗高度（DIP），限制在 pet.CardMinH 與 pet.CardH 之間；
-// 超長內容靠卡片內捲動。字寬以全形一個字級、半形 0.55 個字級估算，估不準時最差是捲動或底部略有空白。
-func CardHeight(m CardModel) int {
-	const (
-		contentW = pet.CardW - 2*20
-		gap      = 14
-		fixed    = 2*20 + 22 + 1 + 36 + 4*gap // 上下內距、標題列、兩條細線、按鈕列、五個區塊的四個間距
-	)
-	lines := func(s string, size float32) int {
+// HasDetails 回報是否有可展開的查證與證據。
+func (m CardModel) HasDetails() bool { return m.Verify != "" || len(m.Evidence) > 0 }
+
+// 卡片版面（DIP），card.go 的繪製與 CardHeight 的估算共用，兩邊不會各說各話。
+const (
+	cardPadX      = 18
+	cardPadTop    = 12
+	cardPadBot    = 14
+	cardHeadH     = 24 // 狀態列與關閉鈕的高度，關閉鈕熱區 24x24
+	cardHeadGap   = 8
+	cardGapY      = 6  // 標題與說明的間距
+	cardFoldGap   = 10 // 說明與折疊列的間距
+	cardFoldH     = 20
+	cardDetailGap = 12 // 展開後各段之間的間距
+	cardFootGap   = 14
+	cardFootH     = 28 // 回饋列高度，同 mygoui 小尺寸按鈕
+	cardEvPadY    = 6
+	cardEvPadX    = 10
+	lineTitle     = 22
+	lineBody      = 21
+	lineSmall     = 18
+)
+
+// lineHeightFor 回傳字級對應的行高倍率，乘回字級就是上面的 line* 常數。
+func lineHeightFor(size float32) float32 {
+	switch size {
+	case sizeTitle:
+		return float32(lineTitle) / sizeTitle
+	case sizeBody:
+		return float32(lineBody) / sizeBody
+	}
+	return float32(lineSmall) / sizeSmall
+}
+
+// CardHeight 依內容與展開狀態估出卡片視窗高度（DIP），限制在 pet.CardMinH 與 pet.CardH 之間；
+// 超長內容靠卡片內捲動（狀態列與回饋列固定）。字寬由 pet.TextWidth 估算，估不準時最差是捲動或底部略有空白。
+func CardHeight(m CardModel, expanded bool) int {
+	lines := func(s string, size float32, w float32) int {
 		n := 0
 		for _, para := range strings.Split(s, "\n") {
-			var w float32
-			for _, r := range para {
-				if r < 0x2E80 {
-					w += size * 0.55
-				} else {
-					w += size
-				}
-			}
-			n += max(1, int(math.Ceil(float64(w/contentW))))
+			n += max(1, int(math.Ceil(float64(pet.TextWidth(para, size)/w))))
 		}
 		return n
 	}
-	h := fixed
-	section := func(body int) { h += gap + int(sizeSmall*1.5) + 4 + body }
-	section(lines(m.Attribution, sizeBody) * 21)
-	section(lines(m.Explain, sizeBody) * 21)
-	if m.Verify != "" {
-		section(lines(m.Verify, sizeBody) * 21)
+	contentW := float32(pet.CardW - 2*cardPadX)
+	h := 2 + cardPadTop + cardHeadH + cardHeadGap + cardFootGap + cardFootH + cardPadBot // 2 是上下邊框各 1
+	h += lines(m.Title, sizeTitle, contentW)*lineTitle + cardGapY + lines(m.Explain, sizeBody, contentW)*lineBody
+	if m.HasDetails() {
+		h += cardFoldGap + cardFoldH
+		if expanded {
+			if m.Verify != "" {
+				h += cardDetailGap + lineSmall + lines(m.Verify, sizeBody, contentW)*lineBody
+			}
+			for _, e := range m.Evidence {
+				h += cardDetailGap + 2*cardEvPadY + lineSmall + lines(e.Quote, sizeBody, contentW-2*cardEvPadX)*lineBody
+			}
+		}
 	}
-	ev := 0
-	for _, e := range m.Evidence {
-		ev += lines(e.Ref, sizeSmall)*18 + lines(e.Quote, sizeBody)*21
-	}
-	section(ev)
 	return pet.ClampCardH(h)
 }

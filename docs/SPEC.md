@@ -57,7 +57,7 @@ SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognit
 | `--no-gui` | 只跑事件伺服器與審查管線。`serve` 預設如此 |
 | `--character <dir>` | 角色包目錄。缺省直接使用內嵌原創預設角色包（6 張 512×512 PNG）；外部角色包載入失敗會退回內嵌預設角色包並在 stderr 說明原因 |
 | `--notes-dir <dir>` | 「歸檔」匯出 Markdown 的目錄，預設 `SIDEEYE_HOME/notes` |
-| `--regressions-dir <dir>` | 「這是誤報」匯出回歸候選的目錄，預設 `SIDEEYE_HOME/regressions` |
+| `--regressions-dir <dir>` | 「誤報」匯出回歸候選的目錄，預設 `SIDEEYE_HOME/regressions` |
 | `--runtime`、`--socket`、`--db`、`--review-every` | 同 M1：runtime.json 路徑、UDS 路徑、資料庫路徑、Stage 2 預設步數 |
 
 `--pet` 與 `--no-gui` 並用是用法錯誤，exit 2。GUI 模式的 `app.Run` 佔用 main goroutine，事件伺服器與審查管線在背景 goroutine；結束訊號由 mygo 處理，收尾順序為停止事件迴圈、關閉伺服器、關閉資料庫與帳本。
@@ -77,7 +77,7 @@ SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognit
 ### 2.3 【補丁 #3】雙視窗架構
 
 - 桌寵視窗：透明、無框、置頂的小窗，只含桌寵本體與短氣泡。
-- Detail Card 視窗：點擊才開啟的獨立 mygo 視窗，內容用 mygoui 元件，採用 `WindowOptions.Panel`（macOS 實測，見下）。需要分開兩件事：
+- Detail Card 視窗：點擊才開啟的獨立 mygo 視窗，無框（`Frameless`、`CornerRadius`）的懸浮 popover，內容用 mygoui 元件，採用 `WindowOptions.Panel`（macOS 實測，見下）。預設只露出狀態列、標題與說明，查證與證據收在折疊列，展開時卡片底緣不動、向上延展。需要分開兩件事：
 
   - app 啟用：mygo v0.11.1 文件指出，在 macOS 上顯示或聚焦 Panel 不會啟用 app，使用者原本的 app 仍是啟用中的 app。
   - 鍵盤焦點：同一段文件說明 Panel 會取得鍵盤（`showing or focusing it gives it the keyboard`），隱藏時才把鍵盤還給原本的 app。所以點開 Detail Card 後，使用者的打字會進到卡片，不會留在原本的終端機。
@@ -85,19 +85,19 @@ SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognit
   這對零阻斷是真實成本，設計上只有使用者主動點開卡片時才會發生。macOS 實測（`MYGO_SPIKE_NOTES.md` 7.5）結果：
 
   - 預設 `Panel` 開卡期間前景維持原 app；關掉 `Panel` 對照會搶走前景，所以桌寵與卡片必須用 `Panel`。
-  - 桌寵視窗仍會短暫取得鍵盤：`ShowInactive()` 之後約 12 毫秒、Esc 與關閉鈕關卡之後都會出現 `pet.focus`。以前景 app 判斷鍵盤歸屬不可靠，現有 mygo 行為下必須有守衛（`-pet-guard`）把鍵盤還給原 app；Esc、關閉鈕、點外部、按住拖曳四條路徑都已驗證能還回。
+  - 桌寵視窗仍會短暫取得鍵盤：`ShowInactive()` 之後約 12 毫秒、Esc 與關閉鈕關卡之後都會出現 `pet.focus`。以前景 app 判斷鍵盤歸屬不可靠，現有 mygo 行為下必須有守衛（`-pet-guard`）把鍵盤還給原 app；Esc、關閉鈕、點外部、按住拖曳四條路徑都已驗證能還回。其中「按住拖曳」是早期 `windowprobe` spike 的驗證項；目前原生桌寵採右下角貼底固定配置，不開放拖曳懸空，M2 實機驗證的四條路徑是 `×`、`Esc`、點外部失焦與回饋鈕。
   - 代價：守衛的 `Hide()` 加 `ShowInactive()` 造成肉眼可見的閃爍，約 250 至 284 毫秒，加上約 0.36 秒的焦點交接空窗。目前接受，列為 M2 優化項，或改走上游 PR（讓視窗可設不取 key window）。
   - Windows 11 的鍵盤目標與焦點歸還待實測。
 
 分離的理由，依實測程度排列：
 
-1. 兩者的焦點與啟用需求相反。桌寵永遠不取焦點，Detail Card 需要可捲動與可選取文字。已由 mygo 文件確認（`Panel` 行為）。
+1. 兩者的鍵盤需求相反。桌寵設計上不持有鍵盤（以 `ShowInactive` 顯示，實測仍會短暫取得，由守衛歸還）；Detail Card 要接 `Esc`、內容區可捲動、標題與說明可選取文字，所以點開時 `Panel` 會取得鍵盤。`Panel` 的啟用與鍵盤行為已由 mygo 文件確認，實測結果見上。
 2. 桌寵視窗保持小尺寸，輸入區域只需覆蓋角色與氣泡，Detail Card 的大面積內容不會參與穿透計算。
 3. 最初的設計假設是「單視窗動態改 `SetInputRegion` 在 Windows 11 與 macOS 會有 DWM 殘影與焦點問題」。此假設與 mygo 文件相左：macOS 實測未見殘影（背景完全透明、圓外點擊穿透、呼吸模式同樣成立，見 `MYGO_SPIKE_NOTES.md` 7.5），Windows 11 的 DWM 殘影仍待實測。`SetInputRegion` 文件明確以桌寵為使用情境，並說明 macOS 與 Windows 不裁切輸入形狀，而是在指標進出區域時整窗切換接收或穿透滑鼠（Windows 以 15.6 ms 時脈輪詢）。因此雙視窗的主因改為上面第 1、2 點，Windows 11 的 DWM 殘影是否存在待補測確認。
 
 M2 的接線（無頭邏輯已有單元測試，有頭行為待實測）：
 
-- 氣泡畫在桌寵視窗內，不另開第三個視窗：視窗是 `320×256` DIP，角色在右下 `160×160`，氣泡在上方。輸入區域是角色輪廓（頭部橢圓以 4 DIP 橫條近似，加身體矩形）聯集氣泡矩形（只在氣泡可見時），氣泡出現或消失才重設 `SetInputRegion`。
+- 氣泡畫在桌寵視窗內，不另開第三個視窗：視窗是 `320×256` DIP，角色在右下 `160×160`，氣泡在上方。輸入區域是角色輪廓（頭部橢圓以 4 DIP 橫條近似，加身體矩形）聯集氣泡矩形（只在氣泡可見時），氣泡出現、消失或矩形變動（隨文字寬度與進場位移）時重設 `SetInputRegion`；退場淡出中的氣泡只是殘影，不計入輸入區域，點擊穿透。
 - 游標微追隨取 `mygo.Screen.CursorScreenPoint()`，因為穿透區外收不到指標事件。取樣頻率跟隨待機幀率；Windows 11 的游標座標與 DPI 換算待實測。
 - 點擊角色或氣泡開卡，並視為「看過」：桌寵本地與審查管線的 mood 一起回到 Lv.0（`Pipeline.Ack`）。
 - 焦點歸還統一走 `Controller.CardClosed`，Esc、關閉鈕、點外部失焦、回饋按鈕四條路徑相同：卡片隱藏後若桌寵持有鍵盤，立即 `Hide` 再 `ShowInactive`。桌寵自己取得鍵盤時由 `FocusGuard` 處理，邏輯由 `windowprobe` 的 `guard` 原樣移植並保留測試（延遲 300 毫秒登記、60 毫秒後判斷、按住中重排）。Spike 本身保留到實機驗證後再清理。
@@ -179,7 +179,7 @@ Stage 2 輸出欄位：`status`、`tag`、`attribution`、`severity`、`mood`、
 
 `internal/eval` 已實作，內嵌 `testdata/golden` 的 30 份合成脫敏案例（5 類各 6 份，涵蓋 Codex、OMP 與 Claude Code 格式：盲點、正常靜默、陳舊修正（含 OMP `toolCall`／`toolResult`、Claude `Edit`）、幻覺誘發（含原文不存在的假引用）、Subagent 與雜訊隔離，含 Claude 主 transcript 穿插 `isSidechain` 列）。每份都經過 adapter 正規化、`audit.Store` append-only 鎖定、`pipeline` 的 Stage 1/2、Layer 2 Gate 與 Layer 3 Critic，只有模型輸出由確定性回放 Provider 提供；`--live` 才切換真實 Provider。CLI 與測試都直接斷言三項硬門檻，實測數字記在 `ARCHITECTURE.md` 4.3。
 
-日常按下「這是誤報」的樣本自動去識別化後匯出成回歸候選（見第 6 節）。
+日常按下「誤報」的樣本自動去識別化後匯出成回歸候選（見第 6 節）。
 
 ## 5. 統一本地事件協定與 Adapters
 
@@ -289,8 +289,8 @@ Claude Code（已於 5.3.1 實作）、Antigravity、Custom Bot API 都走同一
 | 按鈕 | 內部值 | 效果 |
 |---|---|---|
 | 歸檔 | `archive` | 寫入帳本與知識庫 |
-| 我原本就知道 | `knew_this` | 該 `topic_key` 之後抑噪 |
-| 這是誤報 | `false_positive` | 匯出去識別化回歸候選 |
+| 原本就知道 | `knew_this` | 該 `topic_key` 之後抑噪 |
+| 誤報 | `false_positive` | 匯出去識別化回歸候選 |
 | 忽略 | `dismiss` | 該 session 的 Stage 2 間隔依 6、10、16 步動態退避 |
 
 落地行為（`internal/ledger`，由 `cmd/sideeye` 接到審查管線）：
@@ -311,7 +311,7 @@ Claude Code（已於 5.3.1 實作）、Antigravity、Custom Bot API 都走同一
 | `--export-drafts`、`--drafts-dir`、`--threshold` | 匯出草稿到 `--db` 所在目錄下的 `drafts/`（預設 `--db` 時即 `SIDEEYE_HOME/drafts`，指定其他 `--db` 就跟著那個目錄），或 `--drafts-dir` 指定的目錄，檔名 `agents-draft-YYYY-MM-DD-<專案名>.md`；門檻預設 2 |
 
 - Shadow ADR 是 Markdown：YAML frontmatter（`kind: shadow_adr`、`cwd`、`generated`、`entries`）加每筆一節。每節含時間（UTC）、處置、分類、歸屬、嚴重度、`topic_key`、session、`verify_action` 與逐字證據節錄（超過 300 字截斷，內文先剝除密鑰格式）。
-- 草稿的「獨立觸發」：同 `cwd`、正規化後同一 `topic_key` 的帳本列，不含「這是誤報」；卡片無法還原或沒有通過 `observer.ValidateEvidence`（合法 `kind`、非空 `ref`、扣除稽核樣板後至少 6 個非空白字元的 `quote`）的證據的列不算觸發；同 session 內證據的 `(kind, ref, quote)` 集合相同的重複列（例如連按忽略，與證據順序無關）只算一次。次數達門檻才入選，次數多的在前。每個主題輸出觸發次數、涉及 session 數、歸屬與一則單行可複貼條目（最近的標題，加最近一次的 `verify_action`），條目已去識別化。
+- 草稿的「獨立觸發」：同 `cwd`、正規化後同一 `topic_key` 的帳本列，不含「誤報」；卡片無法還原或沒有通過 `observer.ValidateEvidence`（合法 `kind`、非空 `ref`、扣除稽核樣板後至少 6 個非空白字元的 `quote`）的證據的列不算觸發；同 session 內證據的 `(kind, ref, quote)` 集合相同的重複列（例如連按忽略，與證據順序無關）只算一次。次數達門檻才入選，次數多的在前。每個主題輸出觸發次數、涉及 session 數、歸屬與一則單行可複貼條目（最近的標題，加最近一次的 `verify_action`），條目已去識別化。
 - 兩種匯出用 `O_EXCL` 只建立新檔（`sideeye ledger` 因唯讀開啟不取 `ledger.lock`，由 `O_EXCL` 保證不覆寫），不覆寫、不追加。保護的是「目的檔」：目的檔已存在就不覆寫，目的檔本身是符號連結也拒絕（不跟隨）；`--export-adr` 完整路徑拒絕 `AGENTS.md`、`CLAUDE.md` 檔名。`--export-adr`、`--drafts-dir` 的父目錄若本身經過符號連結，會照作業系統解析後寫進去（目錄路徑視為使用者指定的信任邊界，不逐層檢查）。沒有紀錄或沒有達標主題時不建立任何檔案或目錄，exit 0 並說明。絕不改寫目標專案的 `AGENTS.md`。
 - exit code：0 成功（含沒有資料）、1 執行失敗（資料庫損毀、匯出失敗或目標已存在）、2 用法錯誤。
 

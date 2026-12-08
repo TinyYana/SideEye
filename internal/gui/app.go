@@ -31,21 +31,22 @@ type Options struct {
 type App struct {
 	opts Options
 
-	mu      sync.Mutex
-	ready   bool
-	queued  []func()
-	ctrl    *pet.Controller
-	cards   map[string]ledger.Card // 每個 session 最新一則訊號，點擊氣泡時對應到卡片內容
-	cur     ledger.Card
-	hasCur  bool
-	busy    bool
-	errMsg  string
-	quit    bool
-	cardGen uint64 // 每開一次卡片加一；舊回饋完成時靠它辨認自己已過期
-	closing bool
-	petWin  *mygo.Window
-	cardWin *mygo.Window
-	cache   bitmaps // 只在桌寵視窗的 UI 執行緒使用
+	mu       sync.Mutex
+	ready    bool
+	queued   []func()
+	ctrl     *pet.Controller
+	cards    map[string]ledger.Card // 每個 session 最新一則訊號，點擊氣泡時對應到卡片內容
+	cur      ledger.Card
+	hasCur   bool
+	busy     bool
+	errMsg   string
+	expanded bool // 查證與證據是否展開；每次開新卡片都重置為收合
+	quit     bool
+	cardGen  uint64 // 每開一次卡片加一；舊回饋完成時靠它辨認自己已過期
+	closing  bool
+	petWin   *mygo.Window
+	cardWin  *mygo.Window
+	cache    bitmaps // 只在桌寵視窗的 UI 執行緒使用
 
 	// 進行中的回饋 goroutine：離開事件迴圈時先取消再等它們收尾，帳本才能安全關閉。
 	ctx    context.Context
@@ -54,6 +55,7 @@ type App struct {
 
 	// 測試縫：預設綁真實視窗，無頭測試換成假的。
 	runMain   func(func())
+	later     func(func()) // 在目前的 view 建置結束後於主執行緒依序（FIFO）執行；預設走 cardWin.Update
 	refresh   func()
 	closeCard func()
 }
@@ -64,6 +66,9 @@ func New(opts Options) *App {
 		opts.Log = io.Discard
 	}
 	a := &App{opts: opts, cards: map[string]ledger.Card{}, cache: bitmaps{}, runMain: mygo.RunOnMain}
+	// Window.Update 把 fn 非同步排進 mygo 的主執行緒佇列（單一 FIFO，不等待、不重入），
+	// 所以 view 建置途中呼叫是安全的，先排的先跑，也不用另起 goroutine；事件迴圈結束後 mygo 直接丟棄。
+	a.later = func(fn func()) { a.cardWin.Update(fn) }
 	a.ctx, a.cancel = context.WithCancel(context.Background())
 	a.refresh = func() { a.cardWin.Update(func() {}) }
 	a.closeCard = func() { a.ctrl.CardClosed(pet.CloseFeedback) }
@@ -132,9 +137,10 @@ func (w winAdapter) Hide()                { w.w.Hide() }
 func (w winAdapter) IsVisible() bool      { return w.w.IsVisible() }
 func (w winAdapter) IsFocused() bool      { return w.w.IsFocused() }
 func (w winAdapter) Position() (int, int) { return w.w.Position() }
-func (w winAdapter) SetPosition(x, y int) { w.w.SetPosition(x, y) }
-func (w winAdapter) SetSize(cw, ch int)   { w.w.SetSize(cw, ch) }
-func (w winAdapter) Update(fn func())     { w.w.Update(fn) }
+func (w winAdapter) SetBounds(x, y, cw, ch int) {
+	w.w.SetBounds(mygo.Rectangle{X: x, Y: y, Width: cw, Height: ch})
+}
+func (w winAdapter) Update(fn func()) { w.w.Update(fn) }
 
 type env struct{}
 
@@ -152,8 +158,11 @@ func (a *App) build() {
 		Transparent: true, Frameless: true, AlwaysOnTop: true, SkipTaskbar: true, DisableShadow: true,
 		DisableResize: true, Panel: true, Hidden: true, Content: ui.View(a.petView),
 	})
+	// 卡片是無框懸浮的 popover：沒有系統標題列，圓角與陰影由視窗負責，邊框由內容畫。
+	// 視窗底色先塗 slate 2，圓角之外不會露出別的顏色。
 	a.cardWin = mygo.NewWindow(mygo.WindowOptions{
 		Title: "SideEye", Panel: true, Hidden: true, Width: pet.CardW, Height: pet.CardH,
+		Frameless: true, Transparent: true, CornerRadius: cardRadius, AlwaysOnTop: true, SkipTaskbar: true,
 		DisableResize: true, Content: ui.View(a.cardView),
 	})
 	a.ctrl = pet.NewController(pet.ControllerConfig{
@@ -208,13 +217,56 @@ func (a *App) drain() {
 func (a *App) openCard(b pet.Bubble) int {
 	a.mu.Lock()
 	a.cur, a.hasCur = a.cards[b.SessionID], true
-	h := CardHeight(NewCardModel(a.cur))
-	a.busy, a.errMsg = false, ""
+	h := CardHeight(NewCardModel(a.cur), false)
+	a.busy, a.errMsg, a.expanded = false, "", false
 	a.cardGen++
 	a.mu.Unlock()
 	a.refresh()
 	return h
 }
+
+// closeAsync 從卡片的建置裡關閉卡片（Esc 與關閉鈕）。Hide 與焦點歸還排到建置結束之後才跑，
+// 不在自己的 view 建置途中隱藏自己的視窗。gen 是發出請求的那張卡片：延後抵達時若已換開新卡，
+// 這個關閉屬於舊卡，直接丟棄。
+func (a *App) closeAsync(gen uint64, r pet.CloseReason) {
+	a.later(func() {
+		if a.currentGen() != gen {
+			return
+		}
+		a.ctrl.CardClosed(r)
+	})
+}
+
+func (a *App) currentGen() uint64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cardGen
+}
+
+// toggleDetails 展開或收合查證與證據，並讓卡片依新高度重新定位：底緣不動，向上延展。
+// 內容高度由 CardHeight 估算，與桌寵的輸入區域無關；失焦關閉不受影響，因為視窗沒有換手。
+// gen 是發出請求的那張卡片：世代不符就什麼都不改；展開狀態與高度在同一把鎖內算好，
+// 延後的縮放抵達時再核對一次，舊卡的縮放不會落到剛開啟的新卡上。
+func (a *App) toggleDetails(gen uint64, m CardModel) {
+	a.mu.Lock()
+	if gen != a.cardGen {
+		a.mu.Unlock()
+		return
+	}
+	a.expanded = !a.expanded
+	h := CardHeight(m, a.expanded)
+	a.mu.Unlock()
+	a.later(func() {
+		if a.currentGen() != gen {
+			return
+		}
+		a.ctrl.ResizeCard(h)
+		a.refresh()
+	})
+}
+
+// bubbleRadius 是氣泡圓角；高度 40 的氣泡取 12，圓而不膨。
+const bubbleRadius = 12
 
 // petView 建置桌寵視窗：透明背景，角色與氣泡都畫在視窗內，輸入區域只涵蓋它們。
 func (a *App) petView(c *ui.Context) {
@@ -250,26 +302,33 @@ func (a *App) petView(c *ui.Context) {
 		clicked = clicked || ch.Clicked()
 
 		if b := v.Bubble; b.Visible {
-			box := ui.Row(c).Absolute().Left(float32(b.Rect.X)).Top(float32(b.Rect.Y)+b.DY).Size(float32(b.Rect.W), float32(b.Rect.H)).
-				Background(uiColor(pet.TokBubbleBg, dark, 1)).Radius(12).Border(1, uiColor(pet.TokBubbleEdge, dark, 1)).
-				Padding(0, 16, 0, 32).AlignItems(ui.Center).Opacity(b.Alpha).Cursor(ui.CursorPointer)
-			box.ObserveInput(func(ev ui.InputEvent) {
-				if ev.Kind == ui.InputPointerDown {
-					a.ctrl.PointerDown() // 比 FocusGuard 的焦點事件早到，避免點擊氣泡被當成搶焦點
-				}
-			})
-			_, h := box.PressedButton()
-			held = held || h
+			// 氣泡矩形（已含進場位移）由 pet.BubbleRect 依文字估出，輸入區域用同一個矩形，氣泡外的透明區照樣穿透。
+			// 退場淡出中的殘影不可互動：不顯示手形游標、不收點擊，輸入區域也已不含它。
+			// 標記點與文字在同一個 Row 內垂直置中，不再另外用絕對座標壓在角落。
+			box := ui.Row(c).Absolute().Left(float32(b.Rect.X)).Top(float32(b.Rect.Y)).Size(float32(b.Rect.W), float32(b.Rect.H)).
+				Background(uiColor(pet.TokBubbleBg, dark, 1)).Radius(bubbleRadius).Border(1, uiColor(pet.TokBubbleEdge, dark, 1)).
+				Padding(0, pet.BubblePadX).Gap(pet.BubbleGap).AlignItems(ui.Center).Opacity(b.Alpha)
+			if b.Interactive {
+				box.Cursor(ui.CursorPointer)
+				box.ObserveInput(func(ev ui.InputEvent) {
+					if ev.Kind == ui.InputPointerDown {
+						a.ctrl.PointerDown() // 比 FocusGuard 的焦點事件早到，避免點擊氣泡被當成搶焦點
+					}
+				})
+				_, h := box.PressedButton()
+				held = held || h
+			}
 			box.Children(func() {
 				// 語意標記點：高嚴重度改為方形，不只靠顏色區分（對齊 Detail Card 的標記）。
-				// 標記點在氣泡左上角，文字從它右側開始。
-				dot := ui.Box(c).Absolute().Left(12).Top(12).Size(10, 10).Background(uiColor(b.Accent, dark, 1)).Radius(5)
+				dot := ui.Box(c).Size(pet.BubbleDot, pet.BubbleDot).Shrink(0).Background(uiColor(b.Accent, dark, 1)).Radius(pet.BubbleDot / 2)
 				if b.Accent == pet.TokTomato9 {
 					dot.Radius(2)
 				}
-				ui.Text(c, b.Text).FontSize(sizeBody).TextColor(uiColor(pet.TokBubbleText, dark, 1)).Grow(1).MaxLines(1).Ellipsis("…")
+				ui.Text(c, b.Text).FontSize(pet.BubbleFont).TextColor(uiColor(pet.TokBubbleText, dark, 1)).Grow(1).MaxLines(1).Ellipsis("…")
 			})
-			clicked = clicked || box.Clicked()
+			if b.Interactive {
+				clicked = clicked || box.Clicked()
+			}
 		}
 	})
 	a.ctrl.PetBuilt(held)
@@ -292,6 +351,7 @@ func (a *App) feedback(act ledger.Action) {
 	card, gen := a.cur, a.cardGen
 	a.wg.Add(1)
 	a.mu.Unlock()
+	a.later(a.refresh) // 忙碌態立刻重繪，按鈕馬上停用；view 建置中不重入 Update，走延後佇列
 	go func() {
 		defer a.wg.Done()
 		ctx, cancel := context.WithTimeout(a.ctx, ledger.DefaultTimeout+time.Second)

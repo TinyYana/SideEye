@@ -1,6 +1,7 @@
 package pet
 
 import (
+	"math"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -15,8 +16,8 @@ type Window interface {
 	IsVisible() bool
 	IsFocused() bool
 	Position() (x, y int)
-	SetPosition(x, y int)
-	SetSize(w, h int)
+	// SetBounds 一次設定位置與大小，卡片向上延展時不會先長高再跳位置。
+	SetBounds(x, y, w, h int)
 	// Update 在視窗的 UI 執行緒執行 fn，之後重建 view。其他 goroutine 喚醒視窗一律走這裡。
 	Update(fn func())
 }
@@ -62,9 +63,13 @@ type BubbleView struct {
 	Visible bool
 	Text    string
 	Alpha   float32 // 進場 ease-out 200ms，退場 ease-in 150ms，只動透明度與位移
-	DY      float32 // 進場時的垂直位移（DIP）
+	DY      float32 // 進場時的垂直位移（DIP）；已四捨五入併入 Rect.Y，繪製不要再加一次，這裡只供畫面指紋比對
 	Accent  Token
-	Rect    IRect
+	// Rect 是這一幀氣泡實際畫出的視窗矩形（含進場位移）。繪製與輸入區域共用它。
+	Rect IRect
+	// Interactive 為 true 才接受點擊並計入輸入區域。退場淡出中的氣泡只是殘影：照畫，但不攔點擊，
+	// 點擊直接穿透到下方視窗，Click 也不會處理它。
+	Interactive bool
 }
 
 // View 是 Paint 的輸出：角色繪製幀、氣泡與下一次排程。
@@ -121,9 +126,9 @@ type Controller struct {
 	lastActive   time.Time
 	reduceMotion bool
 	cardOpen     bool
-	bubbleLive   bool // 最近一次 Paint 時有未退場的氣泡
+	liveRect     IRect // 最近一次 Paint 時可互動氣泡的矩形（與繪製共用 BubbleView.Rect）；W 為 0 代表沒有
 	regionSent   bool
-	regionBubble bool          // 上次回傳的輸入區域是否含氣泡
+	regionRect   IRect         // 上次回傳的輸入區域含的氣泡矩形；W 為 0 代表不含
 	still        frameKey      // 上一幀量化後的畫面
 	stillFor     time.Duration // 畫面連續不變時目前的排程間隔；0 表示不在退避
 }
@@ -211,7 +216,7 @@ func (c *Controller) Paint(now time.Time, px, py float32, hasPointer bool) View 
 			if t >= 1 {
 				c.bubble, c.hiding = nil, false
 			} else {
-				bv = BubbleView{Visible: true, Alpha: 1 - t*t, Text: c.bubble.Text, Accent: c.bubble.Accent(), Rect: BubbleRect()}
+				bv = BubbleView{Visible: true, Alpha: 1 - t*t, Text: c.bubble.Text, Accent: c.bubble.Accent(), Rect: BubbleRect(c.bubble.Text)}
 				animating = true
 			}
 		default:
@@ -225,7 +230,9 @@ func (c *Controller) Paint(now time.Time, px, py float32, hasPointer bool) View 
 			if c.reduceMotion {
 				dy = 0
 			}
-			bv = BubbleView{Visible: true, Alpha: a, DY: dy, Text: c.bubble.Text, Accent: c.bubble.Accent(), Rect: BubbleRect()}
+			r := BubbleRect(c.bubble.Text)
+			r.Y += int(math.Round(float64(dy))) // 位移併入矩形：畫出來的位置就是輸入區域的位置
+			bv = BubbleView{Visible: true, Interactive: true, Alpha: a, DY: dy, Text: c.bubble.Text, Accent: c.bubble.Accent(), Rect: r}
 		}
 	}
 
@@ -259,21 +266,24 @@ func (c *Controller) Paint(now time.Time, px, py float32, hasPointer bool) View 
 			next = wake
 		}
 	}
-	c.bubbleLive = c.bubble != nil && !c.hiding
+	c.liveRect = IRect{}
+	if bv.Interactive {
+		c.liveRect = bv.Rect
+	}
 	return View{Frame: fr, Bubble: bv, Next: next}
 }
 
-// Region 回傳目前的輸入區域（角色加可見的氣泡）；changed 為 false 代表與上次回傳相同，
+// Region 回傳目前的輸入區域（角色加可見的氣泡，氣泡矩形隨文字寬度變動）；changed 為 false 代表與上次回傳相同，
 // 呼叫端不必再呼叫 SetInputRegion。
 func (c *Controller) Region() (rects []IRect, changed bool) {
 	c.mu.Lock()
-	withBubble := c.bubbleLive
-	changed = !c.regionSent || withBubble != c.regionBubble
-	c.regionSent, c.regionBubble = true, withBubble
+	bubble := c.liveRect
+	changed = !c.regionSent || bubble != c.regionRect
+	c.regionSent, c.regionRect = true, bubble
 	c.mu.Unlock()
 	rects = CharacterRegion()
-	if withBubble {
-		rects = append(rects, BubbleRect())
+	if bubble.W > 0 {
+		rects = append(rects, bubble)
 	}
 	return rects, changed
 }
