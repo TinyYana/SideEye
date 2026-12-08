@@ -23,12 +23,16 @@ func (c *Controller) Click(now time.Time) bool {
 	c.mu.Unlock()
 
 	c.guard.Cancel() // 先作廢計時器，再開卡：卡片接手鍵盤時桌寵不該被守衛隱藏
-	x, y := c.cfg.Pet.Position()
-	cx, cy := CardPosition(x, y, c.cfg.Work)
-	c.cfg.Card.SetPosition(cx, cy)
+	h := CardH
 	if c.cfg.Hooks.OpenCard != nil {
-		c.cfg.Hooks.OpenCard(b)
+		if got := c.cfg.Hooks.OpenCard(b); got > 0 {
+			h = ClampCardH(got)
+		}
 	}
+	x, y := c.cfg.Pet.Position()
+	cx, cy := CardPosition(x, y, h, c.cfg.Work)
+	c.cfg.Card.SetSize(CardW, h)
+	c.cfg.Card.SetPosition(cx, cy)
 	if c.cfg.Hooks.Ack != nil {
 		c.cfg.Hooks.Ack(b.SessionID)
 	}

@@ -10,7 +10,7 @@ type fakeWindow struct {
 	mu                       sync.Mutex
 	name                     string
 	visible, focused         bool
-	x, y                     int
+	x, y, w, h               int
 	calls                    []string
 	onHide, onShow, onUpdate func()
 }
@@ -30,6 +30,7 @@ func (w *fakeWindow) IsVisible() bool      { return w.visible }
 func (w *fakeWindow) IsFocused() bool      { return w.focused }
 func (w *fakeWindow) Position() (int, int) { return w.x, w.y }
 func (w *fakeWindow) SetPosition(x, y int) { w.x, w.y = x, y; w.rec("SetPosition") }
+func (w *fakeWindow) SetSize(cw, ch int)   { w.w, w.h = cw, ch }
 func (w *fakeWindow) Update(fn func())     { w.rec("Update"); fn() }
 
 // fakeEnv 把 After 排進佇列，由測試推進；Main 立即執行。
@@ -69,17 +70,18 @@ type harness struct {
 	pet, card *fakeWindow
 	env       *fakeEnv
 	opened    []Bubble
+	cardH     int
 	acked     []string
 	t0        time.Time
 }
 
 func newHarness() *harness {
-	h := &harness{pet: &fakeWindow{name: "pet", visible: true}, card: &fakeWindow{name: "card"}, env: &fakeEnv{}, t0: time.Unix(1000, 0)}
+	h := &harness{pet: &fakeWindow{name: "pet", visible: true}, card: &fakeWindow{name: "card"}, env: &fakeEnv{}, t0: time.Unix(1000, 0), cardH: 300}
 	h.c = NewController(ControllerConfig{
 		Renderer: NewVectorRenderer(1), Pet: h.pet, Card: h.card, Env: h.env,
 		Work: IRect{0, 0, 1440, 900},
 		Hooks: Hooks{
-			OpenCard: func(b Bubble) { h.opened = append(h.opened, b) },
+			OpenCard: func(b Bubble) int { h.opened = append(h.opened, b); return h.cardH },
 			Ack:      func(s string) { h.acked = append(h.acked, s) },
 		},
 	})
@@ -207,8 +209,11 @@ func TestClickOpensCardAndAcks(t *testing.T) {
 	if !h.card.visible || !h.c.CardOpen() {
 		t.Error("卡片應顯示且狀態為開啟")
 	}
-	if h.card.x != 1100-CardW-12 {
-		t.Errorf("卡片應放在桌寵左側：x=%d", h.card.x)
+	if h.card.x != 1100+CharX-CardW-cardGap {
+		t.Errorf("卡片應貼齊角色本體左緣：x=%d", h.card.x)
+	}
+	if h.card.h != 300 || h.card.y != 600+WindowH-300 {
+		t.Errorf("卡片應依內容高度 300 並與桌寵底緣對齊：y=%d h=%d", h.card.y, h.card.h)
 	}
 	if h.c.Click(h.at(400 * time.Millisecond)) {
 		t.Error("卡片已開時不重複開")

@@ -180,3 +180,17 @@ func TestPolylineIsDrawn(t *testing.T) {
 	}
 	render(t, pet.Frame{Ops: []pet.Op{{Kind: pet.OpPolyline, Pts: []pet.Point{{X: 1, Y: 1}}}}}, bitmaps{}) // 頂點不足不 panic
 }
+
+// VectorRenderer 四個 mood 都能無頭畫出：角色中心有像素、四角透明，不 panic。
+func TestVectorRendererPaintsEveryMood(t *testing.T) {
+	for _, m := range []pet.Mood{pet.Calm, pet.SideEye, pet.Curious, pet.Alert} {
+		f := pet.NewVectorRenderer(1).Render(pet.RenderInput{Mood: m, ReduceMotion: true, Accent: pet.TokTomato9})
+		img := render(t, f, bitmaps{})
+		if !painted(img, int(pet.CharX+pet.CharSize/2), int(pet.CharY+pet.CharSize*0.45)) {
+			t.Errorf("%v 角色中心沒有像素", m)
+		}
+		if painted(img, 2, 2) || painted(img, pet.WindowW-2, 2) {
+			t.Errorf("%v 角色框外應保持透明", m)
+		}
+	}
+}
