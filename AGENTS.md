@@ -6,7 +6,7 @@
 
 ## 核心紅線
 
-- 永遠唯讀、no tools。不阻斷、不延遲、不改變宿主 agent；`sideeye emit` 任何情況都 exit 0、不等 stdin EOF；只有 Codex `Stop` 輸出 `{"continue":true}`。
+- 永遠唯讀、no tools。不阻斷、不延遲、不改變宿主 agent；`sideeye emit` 任何情況都 exit 0、不等 stdin EOF；只有 Codex `Stop` 輸出 `{"continue":true}`，`--source claude` stdout 一律空白。
 - 純 Go，`CGO_ENABLED=0` 可在 darwin、windows、linux 編譯。桌面版不引入 Electron、常駐 WebView、內建 AI 切圖依賴。
 - 精準優先於召回。沒有逐字證據的訊號一律丟棄。
 - 不讀出、不提交 secrets；`.env*` 不入版。模型金鑰只存在環境變數或 `~/.sideeye/`。
@@ -19,6 +19,7 @@
 這些是 SideEye 對宿主工具的行為，細節與實測紀錄在 `docs/SPEC.md`。
 
 - Codex 的 `hooks.json`（`CODEX_HOME` 優先）可能已有其他工具（包含 Orca）的 hooks。SideEye 只能在事件陣列尾端 append，以 SideEye 專屬標記前綴精確認領，不覆蓋、不清空、不改寫第三方項目。
+- Claude Code 的 `<claude-home>/settings.json`（`CLAUDE_CONFIG_DIR` 優先）同理：保留其他頂層欄位與第三方 hook，只認領 SideEye 前綴項目；hook 前景執行、不用 `&`。實機聯調待實測。
 - 不以 `ORCA_PANE_KEY` 判斷背景任務：實測前景互動 TTY 才有它。
 
 ## 目錄
@@ -36,13 +37,13 @@
 | `internal/jsonl/` | JSONL 偏移量增量讀取、檔案身分與錨點換檔偵測 |
 | `internal/lockfile/` | runtime 與設定檔的跨程序所有權鎖 |
 | `internal/sqliteuri/` | 資料庫路徑轉 SQLite `file:` URI（`?`、`#`、`%` 編碼），`audit` 與 `ledger` 共用 |
-| `internal/adapter/` | Codex／OMP 上游輸入寬鬆解碼與正規化 |
+| `internal/adapter/` | Codex／OMP／Claude Code（`claude/`）上游輸入寬鬆解碼與正規化；Claude 的 `isSidechain` 列逐列丟棄 |
 | `internal/audit/` | Layer 1 第三方稽核日誌渲染、append-only SQLite 步驟與 JSONL checkpoint |
-| `internal/setup/` | Codex hooks 與 OMP 擴充的非破壞式冪等掛載 |
+| `internal/setup/` | Codex hooks、Claude Code `settings.json`（`--claude-home`）與 OMP 擴充的非破壞式冪等掛載 |
 | `internal/jsonx/` | 自有 schema 的嚴格 JSON 解碼：大小上限、拒絕未知欄位與尾隨內容 |
 | `internal/provider/` | LLM Provider 介面與 OpenAI-compatible client、概念推理檔位映射、金鑰載入 |
 | `internal/observer/` | Stage 1/2 輸出契約、prompt、Layer 2 確定性閘門與 Layer 3 Critic |
-| `internal/eval/` | Layer 4 離線黃金集回測：內建 25 份脫敏案例驅動完整真實管線，輸出 Precision、幻覺漏出率、靜默率與耗時 |
+| `internal/eval/` | Layer 4 離線黃金集回測：內建 30 份脫敏案例驅動完整真實管線，輸出 Precision、幻覺漏出率、靜默率與耗時 |
 | `internal/pipeline/` | 依 session_id 串接稽核日誌、雙階段審查、防線與 mood 狀態機 |
 | `internal/pet/` | 角色包契約、4 級 mood 狀態機、`CharacterRenderer`（Sprite 差分與極簡狀態圓標 `OrbRenderer`）、無頭視窗控制器與焦點守衛 |
 | `internal/ledger/` | 決策帳本：歸檔、我原本就知道、這是誤報、忽略四個出口、去識別化匯出、Shadow ADR 與 `AGENTS.md` 草稿（只建新檔，絕不改寫專案的 `AGENTS.md`） |
