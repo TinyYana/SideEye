@@ -77,6 +77,7 @@
     state.session = makeId();
     state.token = '';
     cancelObserver();
+    if (SE.drawer && SE.drawer.reset) SE.drawer.reset();
   }
   function resetPet() { cancelObserver(); }
 
@@ -135,7 +136,7 @@
       if (res.stale || reqGen !== sessionGen || reqSession !== state.session || !T.alive(token)) return;
       if (!res.ok) { turn.busy(false); explain(turn, res.data.message || '任務沒有成功載入，請稍後再試'); return; }
       var result = res.data;
-      state.current = { sc: sc, result: result, applied: false, checked: false };
+      state.current = { sc: sc, result: result, applied: false, checked: false, remediated: false };
       return play(result.entries, token, turn, result.signal)
         .then(function () { return reveal(result.signal, token); })
         .then(function () { return T.wait(500); })
@@ -160,7 +161,7 @@
     var cur = state.current;
     cur.applied = true;
     explain(turn, '已套用變更');
-    if (!observing() && cur.result.retro) {
+    if (!observing() && !cur.remediated && cur.result.retro) {
       T.retro(turn, cur.result.retro, function () {
         newSession();
         SE.setObserver(true);
@@ -347,10 +348,12 @@
         return play(res.data.entries, token, turn, res.data.signal || null).then(function () {
           if (reqGen !== sessionGen || reqSession !== state.session || !T.alive(token)) return;
           if (res.data.remediation && res.data.remediation.converged) {
+            cur.remediated = true;
             explain(turn, '已補修，審查沒有再提醒');
             cur.checked = false;
             showDecision(turn, token);
           } else {
+            cur.remediated = false;
             state.signal = res.data.signal || sig;
             explain(turn, '補修後還有需要留意的地方');
             cur.checked = false;

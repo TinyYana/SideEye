@@ -4,7 +4,8 @@
   'use strict';
   var SE = (window.SE = window.SE || {});
   var $ = function (id) { return document.getElementById(id); };
-  var drawer, opener, scrim, getSession, getToken, getSessionGen, reqSeq = 0, lastKind = 'vector';
+  var drawer, opener, scrim, getSession, getToken, getSessionGen, reqSeq = 0, renderedSid = '', renderedGen = -1, lastKind = 'vector';
+  var EMPTY_MSG = '還沒有判定軌跡，完成一個任務後會出現在這裡';
 
   var GATE = { passed: '通過', dropped: '丟棄', skipped: '未觸發' };
   var REVIEW = { passed: '通過', dropped: '丟棄', downgraded: '降為側目', skipped: '未觸發' };
@@ -33,11 +34,22 @@
     return n;
   }
 
+  function clearTrace(msg) {
+    $('trace-verdict').textContent = '';
+    $('trace-evidence').textContent = '';
+    $('trace-backoff').textContent = '';
+    $('trace-suppressed').textContent = '';
+    $('trace-audit').textContent = '';
+    $('trace-content').hidden = true;
+    $('trace-empty').textContent = msg || EMPTY_MSG;
+    $('trace-empty').hidden = false;
+  }
+
   function render(snap) {
     var tr = snap && snap.trace;
-    $('trace-empty').hidden = !!tr;
-    $('trace-content').hidden = !tr;
-    if (!tr) return;
+    if (!tr) { clearTrace(EMPTY_MSG); return; }
+    $('trace-empty').hidden = true;
+    $('trace-content').hidden = false;
     var tele = tr.telemetry || {};
 
     var verdict = $('trace-verdict'); verdict.textContent = '';
@@ -78,6 +90,17 @@
   }
 
   function currentGen() { return getSessionGen ? getSessionGen() : 0; }
+  function isCurrent(seq, sid, gen) {
+    return seq === reqSeq && drawer.dataset.open === 'true' && currentGen() === gen && (getSession ? getSession() : '') === sid;
+  }
+
+  function reset() {
+    reqSeq++;
+    renderedSid = '';
+    renderedGen = -1;
+    if (!drawer) return;
+    clearTrace(EMPTY_MSG);
+  }
 
   function refresh() {
     if (drawer.dataset.open !== 'true') return Promise.resolve();
@@ -85,10 +108,17 @@
     var sid = getSession ? getSession() : '';
     var gen = currentGen();
     var tok = getToken ? getToken() : '';
+    var switched = sid !== renderedSid || gen !== renderedGen;
     if (!tok) {
-      $('trace-empty').hidden = false;
-      $('trace-content').hidden = true;
+      renderedSid = sid;
+      renderedGen = gen;
+      clearTrace(EMPTY_MSG);
       return Promise.resolve();
+    }
+    if (switched) {
+      renderedSid = '';
+      renderedGen = -1;
+      clearTrace('載入中');
     }
     return fetch('/api/observer-log', {
       method: 'POST',
@@ -97,15 +127,24 @@
       headers: { 'Content-Type': 'application/json', 'X-SideEye-Token': tok },
       body: JSON.stringify({ session_id: sid })
     })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (snap) {
-        if (!snap) return;
-        if (seq !== reqSeq || drawer.dataset.open !== 'true') return;
-        if (currentGen() !== gen || (getSession ? getSession() : '') !== sid) return;
-        if (snap.session_id && snap.session_id !== sid) return;
-        render(snap);
+      .then(function (r) {
+        if (!r.ok) return { err: true };
+        return r.json().then(function (snap) { return { snap: snap }; }).catch(function () { return { err: true }; });
       })
-      .catch(function () {});
+      .catch(function () { return { err: true }; })
+      .then(function (out) {
+        if (!isCurrent(seq, sid, gen)) return;
+        if (out.err || !out.snap) {
+          renderedSid = '';
+          renderedGen = -1;
+          clearTrace('觀察者紀錄載入失敗，請稍後再試');
+          return;
+        }
+        if (out.snap.session_id && out.snap.session_id !== sid) return;
+        renderedSid = sid;
+        renderedGen = gen;
+        render(out.snap);
+      });
   }
 
   function open() {
@@ -157,5 +196,5 @@
     setSkinKind(lastKind);
   }
 
-  SE.drawer = { init: init, open: open, close: close, refresh: refresh, setSkinKind: setSkinKind };
+  SE.drawer = { init: init, open: open, close: close, refresh: refresh, reset: reset, setSkinKind: setSkinKind };
 })();
