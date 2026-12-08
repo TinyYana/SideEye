@@ -4,6 +4,16 @@
   "name": "SideEye",
   "voice": "dry_wit",
   "canvas": 512,
-  "skin": "vector_eyes",
+  "skin": "png",
+  "frames": {
+    "calm": "idle_open.png",
+    "blink": "idle_blink.png",
+    "sleep": "idle_blink.png",
+    "talk": "talk_open.png",
+    "alert": "talk_open.png",
+    "side_eye": "side_eye.png",
+    "curious": "curious.png",
+    "smug": "smug.png"
+  },
   "hold_ms": { "side_eye": 1500, "curious": 4000 }
 }
