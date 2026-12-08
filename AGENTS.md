@@ -26,6 +26,9 @@
 | 路徑 | 職責 |
 |---|---|
 | `cmd/sideeye/` | 子命令路由：預設 GUI、`emit`、`serve`（M1 過渡）、`eval`、`setup`、`version` |
+| `cmd/sideeye-web/` | 公開 Web 體驗殼獨立入口，只單向引用 `internal/web` |
+| `internal/web/` | 公開 Web 體驗殼 HTTP 伺服器、免金鑰劇本回放、零工具沙盒代理與每日限流 |
+| `web/` | 零打包依賴單頁前端（HTML/CSS/Vanilla JS）與 Go `embed.FS` |
 | `internal/protocol/` | `POST /v1/events` 與 `runtime.json` 型別、SessionSource 與背景 worker 過濾 |
 | `internal/server/` | 本機事件伺服器：loopback／UDS、Bearer Token、請求大小與讀取逾時 |
 | `internal/config/` | `~/.sideeye/config.toml` 與路徑解析 |
@@ -46,7 +49,7 @@
 | `scripts/` | `harness-lint.sh`、`public-hygiene.allow`、`cross-build.sh` |
 | `.github/` | CI 與 PR 範本 |
 
-依賴方向：`pipeline` 引用 `audit`、`observer`、`provider`、`pet`、`protocol`、`adapter`、`jsonl`；`eval` 引用 `audit`、`observer`、`pipeline`、`pet`、`protocol`、`provider`；`observer` 引用 `pet`、`provider`；`audit` 引用 `adapter`、`jsonl`；`protocol`、`pet` 只另外引用 `jsonx`；`server`、`adapter` 引用 `protocol`；`provider`、`jsonx` 不引用其他內部套件。
+依賴方向：`cmd/sideeye-web` 引用 `internal/web`；`internal/web` 單向引用 `audit`、`observer`、`pipeline`、`provider`、`pet`、`protocol`、`jsonx` 與 `web`（`cmd/sideeye` 嚴禁反向引用 `cmd/sideeye-web`、`internal/web` 或 `web`，由 `harness-lint.sh` 強制）；`pipeline` 引用 `audit`、`observer`、`provider`、`pet`、`protocol`、`adapter`、`jsonl`；`eval` 引用 `audit`、`observer`、`pipeline`、`pet`、`protocol`、`provider`；`observer` 引用 `pet`、`provider`；`audit` 引用 `adapter`、`jsonl`；`protocol`、`pet` 只另外引用 `jsonx`；`server`、`adapter` 引用 `protocol`；`provider`、`jsonx` 不引用其他內部套件。
 
 ## 文件索引
 

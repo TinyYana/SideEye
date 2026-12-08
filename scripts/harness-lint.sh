@@ -467,5 +467,15 @@ $exec_hits"
 go test -count=1 -run 'TestDefaultCharacterPack' ./internal/pet >/dev/null 2>&1 \
   || { bad "assets/characters/default 不符合 internal/pet 契約："; go test -count=1 -run 'TestDefaultCharacterPack' ./internal/pet 2>&1 | tail -5 >&2; }
 
+# 單向依賴邊界：原生執行檔 cmd/sideeye 絕不可反向引用 Web 體驗殼（cmd/sideeye-web、internal/web、web）。
+if sideeye_deps=$(go list -deps ./cmd/sideeye 2>&1); then
+  web_leaks=$(printf '%s\n' "$sideeye_deps" | grep -E '^github\.com/TinyYana/SideEye/(cmd/sideeye-web|internal/web|web)(/|$)' || true)
+  [ -z "$web_leaks" ] || bad "cmd/sideeye 違反單向依賴紅線，引用了 Web 體驗殼套件（請移除反向 import）：
+$web_leaks"
+else
+  bad "無法檢查 cmd/sideeye 依賴邊界（go list -deps ./cmd/sideeye 失敗）：
+$sideeye_deps"
+fi
+
 [ "$fail" -eq 0 ] && echo "harness-lint: ok"
 exit "$fail"

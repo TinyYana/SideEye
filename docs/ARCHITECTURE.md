@@ -1,6 +1,6 @@
 # SideEye 架構
 
-本文描述模組職責、精度防線、交付形態與實測指標的記錄結構。目前已實作的有 CLI 的 `version`、`emit`、`serve`、`eval` 與 `setup`、本機事件伺服器、JSONL 增量讀取與 adapter 正規化、稽核日誌、Provider、雙階段審查、Layer 2 閘門、Layer 3 Critic、Layer 4 離線黃金集回測、各套件的契約型別與測試、依賴探針與 macOS 視窗 Spike（實測結果見 4.2）；桌寵 GUI、Web Demo、三出口匯出與 Harness 反哺都是規劃，各模組的實作狀態見 1.1 的表格。規格細節與里程碑以 `SPEC.md` 為準，視覺規範見 `DESIGN_SYSTEM.md`，依賴實測見 `MYGO_SPIKE_NOTES.md`。規格與程式不一致時先改規格並說明。
+本文描述模組職責、精度防線、交付形態與實測指標的記錄結構。目前已實作的有 CLI 的 `version`、`emit`、`serve`、`eval` 與 `setup`、本機事件伺服器、JSONL 增量讀取與 adapter 正規化、稽核日誌、Provider、雙階段審查、Layer 2 閘門、Layer 3 Critic、Layer 4 離線黃金集回測、公開 Web 體驗殼無頭骨架（`cmd/sideeye-web`、`internal/web`、`web/`）、各套件的契約型別與測試、依賴探針與 macOS 視窗 Spike（實測結果見 4.2）；原生桌寵 GUI、公開網址正式部署、瀏覽器視覺初審、三出口匯出與 Harness 反哺待後續推進，各模組的實作狀態見 1.1 的表格。規格細節與里程碑以 `SPEC.md` 為準，視覺規範見 `DESIGN_SYSTEM.md`，依賴實測見 `MYGO_SPIKE_NOTES.md`。規格與程式不一致時先改規格並說明。
 
 ## 1. 模組職責與邊界總覽
 
@@ -21,11 +21,11 @@ SideEye 採用單一純 Go 核心（`CGO_ENABLED=0`，`go 1.27.3`）搭配超薄
 | `assets/characters/` | 角色包定義與視覺資源（預設 `default/character.json` 為向量保底皮膚） | 離線完成產圖與去背，執行檔不內建任何 AI 切圖模型；PNG 載入失敗自動退回向量皮膚 | 預設向量角色包已納入測試；PNG 6 張差分規劃於 M3 |
 | `internal/spike/uiprobe/` | 第三方依賴探針（`mygo`、`mygoui`、`modernc.org/sqlite`） | 確保交叉編譯涵蓋原生視窗與 SQLite 符號，不讓 `cmd/sideeye` 骨架造成「編譯通過但相依不可用」的假象 | 已完成三平台編譯驗證；與 `internal/spike/windowprobe` 一併保留到 M2 落地後清理 |
 | `internal/spike/windowprobe/` | 透明穿透與 `Panel` 焦點 Spike（GUI，只在有桌面的環境執行） | 與 `uiprobe` 分開，不動核心套件；以守衛程式驗證鍵盤歸還，並量測 `phys_footprint`、CPU 與 FPS | macOS 實測完成（見 4.2 與 `MYGO_SPIKE_NOTES.md` 7.5），Windows 11 待補測；M2 落地後清理 |
-| `cmd/sideeye-web/` 與 `web/` | 公開 Web Demo 體驗殼（獨立 HTTP 伺服器、零工具沙盒 Agent 與單頁前端） | 單向引用 `internal/observer` 審查管線，嚴禁 `cmd/sideeye` 反向 import，確保原生核心零 Web 負擔 | 規劃於 M2 實作與部署 |
+| `cmd/sideeye-web/`、`internal/web/` 與 `web/` | 公開 Web Demo 體驗殼（獨立 HTTP 伺服器、免金鑰劇本回放、零工具沙盒代理、每日限流與 `embed.FS` 單頁前端） | 單向引用核心審查管線，由 `scripts/harness-lint.sh` 機械確認 `cmd/sideeye` 零反向 import；不保存對話內容、只保留記憶體內匿名計數 | 無頭後端、單頁前端與 `httptest` 測試已實作；瀏覽器視覺檢視與公開部署待實測 |
 
 ### 1.2 內部依賴方向、寫入邊界與安裝規則
 
-- **內部套件依賴**：`observer` 單向引用 `pet`（共用 4 級 `Mood` 列舉）；`protocol`、`observer`、`pet` 只另外引用 `jsonx`；`jsonx` 不依賴任何內部套件。核心管線完全不依賴 GUI 型別，保留長期收斂為 Orca 插件的清晰介面。
+- **內部套件依賴**：`cmd/sideeye-web` 單向引用 `internal/web`；`internal/web` 單向引用 `audit`、`observer`、`pipeline`、`provider`、`pet`、`protocol`、`jsonx` 與 `web`，且 `scripts/harness-lint.sh` 驗證 `go list -deps ./cmd/sideeye` 不含任何 Web 套件。`observer` 單向引用 `pet`（共用 4 級 `Mood` 列舉）；`protocol`、`observer`、`pet` 只另外引用 `jsonx`；`jsonx` 不依賴任何內部套件。核心管線完全不依賴 GUI 型別，保留長期收斂為 Orca 插件的清晰介面。
 - **寫入範圍與持久化**：SideEye 嚴守唯讀原則，不改寫使用者程式碼或專案內既有檔案；寫入範圍僅限三處：(1) `~/.sideeye/`（包含 `config.toml`、`runtime.json` 與 `sideeye.db`，其中 SQLite 採純 Go `modernc.org/sqlite` 儲存稽核步驟與專案級決策帳本，M1.5 實作帳本時再與 mygo 內建 `plugins/sqlite` 比較體積與記憶體）；(2) 使用者明確指定的匯出目錄（個人知識庫 Markdown 匯出，以及 Harness 規則反哺所產出的 `AGENTS.md` 防呆條目草稿檔，只產草稿不直接改 repo）；(3) 唯一的外部設定例外：`sideeye setup` 主動執行時寫入宿主 adapter 設定檔。模型金鑰僅存環境變數或 `~/.sideeye/`，`.env*` 一律不入版。
 - **非破壞式安裝**：只有使用者主動執行 `sideeye setup` 才會寫入 adapter 設定檔（Codex `hooks.json` 與 `~/.omp/agent/extensions/sideeye-omp.ts`），其餘任何命令與常駐模式皆不改動宿主設定。對 Codex 的 `hooks.json`（優先解析 `CODEX_HOME`）只於指定四個事件的陣列尾端 append，以專屬前綴 `: sideeye-hook-form=1;` 完全比對精確認領；若對應事件已存在 SideEye 認領項目則保持原樣（冪等），寫入前先備份並原子覆寫，不覆蓋或清空既有 Orca 或第三方 hooks。該標記採 POSIX shell 空操作語法，Windows 上 Codex 執行 hook 的 shell 與對應標記形式仍標為待實測。
 

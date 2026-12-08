@@ -1,0 +1,80 @@
+// Command sideeye-web 啟動 SideEye 公開互動 Web 體驗殼。
+// 單向引用 internal/web 與核心套件，嚴禁 cmd/sideeye 反向引用本命令。
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/TinyYana/SideEye/internal/web"
+)
+
+func main() {
+	os.Exit(run(os.Getenv, os.Stderr))
+}
+
+func run(getenv func(string) string, stderr io.Writer) int {
+	cfg, err := web.ConfigFromEnv(getenv)
+	if err != nil {
+		fmt.Fprintf(stderr, "sideeye-web: 設定不合法：%v\n", err)
+		return 2
+	}
+	srv, err := web.NewServer(cfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "sideeye-web: 初始化伺服器失敗：%v\n", err)
+		return 1
+	}
+	defer srv.Close()
+
+	httpSrv := srv.HTTPServer()
+	ln, err := net.Listen("tcp", httpSrv.Addr)
+	if err != nil {
+		fmt.Fprintf(stderr, "sideeye-web: 監聽 %s 失敗：%v\n", httpSrv.Addr, err)
+		return 1
+	}
+
+	mode := "replay-only"
+	if cfg.LLM != nil {
+		mode = "replay+sandbox"
+	}
+	fmt.Fprintf(stderr, "sideeye-web: 監聽 http://%s（mode=%s, ip_limit=%d/day, global_limit=%d/day）\n",
+		ln.Addr().String(), mode, cfg.IPDailyLimit, cfg.GlobalDailyLimit)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	return serveUntilSignal(ctx, httpSrv, ln, stderr)
+}
+
+func serveUntilSignal(ctx context.Context, httpSrv *http.Server, ln net.Listener, stderr io.Writer) int {
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- httpSrv.Serve(ln)
+	}()
+
+	select {
+	case err := <-errCh:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintf(stderr, "sideeye-web: 伺服器異常中止：%v\n", err)
+			return 1
+		}
+		return 0
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := httpSrv.Shutdown(shutdownCtx); err != nil {
+			fmt.Fprintf(stderr, "sideeye-web: 關閉伺服器失敗：%v\n", err)
+			return 1
+		}
+		<-errCh
+		return 0
+	}
+}

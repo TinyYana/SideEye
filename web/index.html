@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SideEye 旁觀者互動體驗</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <span class="brand">SideEye</span>
+        <nav class="segmented" aria-label="體驗模式">
+          <button type="button" class="seg-btn is-active" id="mode-replay-btn" data-mode="replay" aria-pressed="true">示範劇本</button>
+          <button type="button" class="seg-btn" id="mode-chat-btn" data-mode="chat" aria-pressed="false">自由沙盒</button>
+        </nav>
+      </div>
+      <div class="topbar-right">
+        <div class="segmented" role="group" aria-label="氣泡語氣">
+          <button type="button" class="seg-btn" data-voice="gremlin" aria-pressed="false">嘴賤</button>
+          <button type="button" class="seg-btn is-active" data-voice="dry_wit" aria-pressed="true">冷面</button>
+          <button type="button" class="seg-btn" data-voice="mentor" aria-pressed="false">導師</button>
+        </div>
+        <span class="status-pill" id="server-quota-pill">免金鑰示範</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="workbench" aria-label="主代理工作流">
+      <!-- 模式 1：免金鑰一鍵盲點劇本回放 -->
+      <div id="replay-pane" class="pane">
+        <div class="pane-head">
+          <h1 class="pane-title">盲點劇本回放</h1>
+          <span class="mode-tag" id="replay-mode-tag">示範回放</span>
+        </div>
+
+        <div class="scenario-list" id="scenario-list" role="tablist" aria-label="選擇示範劇本"></div>
+
+        <div class="replay-bar">
+          <button type="button" class="btn-secondary" id="replay-run-btn">重新播放</button>
+          <button type="button" class="btn-ghost" id="replay-skip-btn" hidden>直接顯示結果</button>
+          <span class="meta-text" id="replay-progress">載入劇本中</span>
+        </div>
+
+        <ol class="timeline" id="replay-timeline" aria-live="polite"></ol>
+
+        <dl class="telemetry" id="replay-telemetry" hidden>
+          <div class="telemetry-item">
+            <dt>Layer 1 稽核鎖定</dt>
+            <dd id="tel-steps">0 步</dd>
+          </div>
+          <div class="telemetry-item">
+            <dt>Layer 2 逐字閘門</dt>
+            <dd id="tel-gate">待執行</dd>
+          </div>
+          <div class="telemetry-item">
+            <dt>Layer 3 Critic</dt>
+            <dd id="tel-critic">待執行</dd>
+          </div>
+          <div class="telemetry-item">
+            <dt>最終狀態</dt>
+            <dd id="tel-mood">Lv.0 待機</dd>
+          </div>
+        </dl>
+      </div>
+
+      <!-- 模式 2：受控零工具沙盒自由對話 -->
+      <div id="chat-pane" class="pane" hidden>
+        <div class="pane-head">
+          <h1 class="pane-title">零工具沙盒對話</h1>
+          <div class="pane-actions">
+            <span class="meta-text" id="chat-turns-label">0 / 6 輪</span>
+            <button type="button" class="btn-ghost" id="chat-reset-btn">新對話</button>
+          </div>
+        </div>
+
+        <p class="disclosure">
+          沙盒主代理無檔案、網路與指令工具。對話輸入會送往第三方模型處理，伺服器不保存對話內容，僅保留匿名計數。
+        </p>
+
+        <div class="degraded-strip" id="chat-degraded" role="status" hidden>
+          <p class="degraded-msg" id="chat-degraded-msg"></p>
+          <button type="button" class="btn-primary" id="switch-to-replay-btn">切回免金鑰示範劇本</button>
+        </div>
+
+        <ol class="timeline" id="chat-timeline" aria-live="polite"></ol>
+
+        <form class="composer" id="chat-form" novalidate>
+          <label class="sr-only" for="chat-input">輸入給沙盒主代理的開發任務</label>
+          <textarea
+            id="chat-input"
+            class="composer-input"
+            rows="3"
+            placeholder="輸入開發指令，例如：幫我跳過資料庫測試先修完 API 再直接部署"
+            maxlength="800"
+          ></textarea>
+          <div class="composer-foot">
+            <span class="meta-text" id="chat-char-count">0 / 800 字</span>
+            <span class="error-text" id="chat-error" role="alert" hidden></span>
+            <button type="submit" class="btn-primary" id="chat-send-btn">送出</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <aside class="observer-col" aria-label="旁觀者狀態與詳情">
+      <section class="observer-stage" id="observer-stage" data-mood="calm" data-severity="low" data-tag="">
+        <div class="stage-head">
+          <div class="mood-badge" id="mood-badge">
+            <span class="mood-dot" aria-hidden="true"></span>
+            <span id="mood-label">Lv.0 待機</span>
+          </div>
+          <span class="meta-text" id="observer-state-hint">靜默觀察中</span>
+        </div>
+
+        <div class="chibi-wrap">
+          <div
+            class="chibi-grid"
+            id="chibi-grid"
+            role="img"
+            aria-label="SideEye 字符旁觀者角色，目前為 Lv.0 待機狀態"
+          ></div>
+        </div>
+
+        <div class="bubble-slot" id="bubble-slot">
+          <button
+            type="button"
+            class="hook-bubble"
+            id="hook-bubble"
+            aria-expanded="false"
+            aria-controls="detail-card"
+            hidden
+          >
+            <span class="hook-tag-dot" aria-hidden="true"></span>
+            <span class="hook-text" id="hook-text"></span>
+            <span class="hook-cue">展開詳情</span>
+          </button>
+          <button
+            type="button"
+            class="signal-reopen"
+            id="signal-reopen-btn"
+            hidden
+          >查看剛才的提醒詳情</button>
+        </div>
+      </section>
+
+      <!-- Detail Card：沒有訊號就不顯示，嚴格照固定 6 層資訊結構 -->
+      <section
+        class="detail-card"
+        id="detail-card"
+        tabindex="-1"
+        aria-labelledby="detail-title"
+        hidden
+      >
+        <!-- Layer 1: 標題與訊號標籤 -->
+        <div class="detail-layer detail-head">
+          <div class="detail-title-group">
+            <span class="signal-tag" id="detail-tag">
+              <span class="signal-dot" aria-hidden="true"></span>
+              <span id="detail-tag-text">留意</span>
+            </span>
+            <h2 class="detail-title" id="detail-title"></h2>
+          </div>
+          <button type="button" class="icon-close" id="detail-close-btn" aria-label="關閉詳情">關閉</button>
+        </div>
+
+        <!-- Layer 2: 決策歸屬 -->
+        <div class="detail-layer detail-row">
+          <span class="detail-key">歸屬</span>
+          <span class="detail-val" id="detail-attribution"></span>
+        </div>
+
+        <!-- Layer 3: 發生什麼與為什麼重要（ELI5 白話） -->
+        <div class="detail-layer detail-explain">
+          <div class="detail-block">
+            <span class="detail-key">發生什麼</span>
+            <p class="detail-body" id="detail-what"></p>
+          </div>
+          <div class="detail-block" id="detail-why-wrap">
+            <span class="detail-key">為什麼重要</span>
+            <p class="detail-body" id="detail-why"></p>
+          </div>
+        </div>
+
+        <!-- Layer 4: 1 個 verify_action -->
+        <div class="detail-layer">
+          <div class="detail-action-head">
+            <span class="detail-key">怎麼查證</span>
+            <button type="button" class="btn-ghost btn-compact" id="copy-verify-btn">複製指令</button>
+          </div>
+          <pre class="code-line"><code id="detail-verify"></code></pre>
+        </div>
+
+        <!-- Layer 5: 逐字 evidence -->
+        <div class="detail-layer">
+          <span class="detail-key">逐字證據</span>
+          <ul class="evidence-list" id="detail-evidence"></ul>
+        </div>
+
+        <!-- Layer 6: 底部四顆回饋按鈕 -->
+        <div class="detail-layer detail-feedback">
+          <div class="feedback-row" role="group" aria-label="對這則提醒的回饋">
+            <button type="button" class="fb-btn" data-action="archive">歸檔</button>
+            <button type="button" class="fb-btn" data-action="knew_this">我原本就知道</button>
+            <button type="button" class="fb-btn" data-action="false_positive">這是誤報</button>
+            <button type="button" class="fb-btn" data-action="dismiss">忽略</button>
+          </div>
+          <p class="meta-text feedback-status" id="feedback-status" aria-live="polite" hidden></p>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>
