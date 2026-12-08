@@ -1,6 +1,6 @@
 # SideEye 架構
 
-本文描述模組職責、精度防線、交付形態與實測指標的記錄結構。目前已實作的有 CLI 的 `version`、`emit`、`serve`、`eval` 與 `setup`、本機事件伺服器、JSONL 增量讀取與 adapter 正規化、稽核日誌、Provider、雙階段審查、Layer 2 閘門、Layer 3 Critic、Layer 4 離線黃金集回測、各套件的契約型別與測試、依賴探針與 macOS 視窗 Spike（實測結果見 4.2）；桌寵 GUI、Web Demo、三出口匯出與 Harness 反哺都是規劃，各模組的實作狀態見 1.1 的表格。規格細節與里程碑以 `SPEC.md` 為準，視覺規範見 `DESIGN_SYSTEM.md`，依賴實測見 `MYGO_SPIKE_NOTES.md`。規格與程式不一致時先改規格並說明。
+本文描述模組職責、精度防線、交付形態與實測指標的記錄結構。目前已實作的有 CLI 的 `version`、`emit`、`serve`、`eval` 與 `setup`、本機事件伺服器、JSONL 增量讀取與 adapter 正規化、稽核日誌、Provider、雙階段審查、Layer 2 閘門、Layer 3 Critic、Layer 4 離線黃金集回測、公開 Web 體驗殼無頭骨架（`cmd/sideeye-web`、`internal/web`、`web/`）、各套件的契約型別與測試、依賴探針與 macOS 視窗 Spike（實測結果見 4.2）；原生桌寵 GUI、公開網址正式部署、瀏覽器視覺初審、三出口匯出與 Harness 反哺待後續推進，各模組的實作狀態見 1.1 的表格。規格細節與里程碑以 `SPEC.md` 為準，視覺規範見 `DESIGN_SYSTEM.md`，依賴實測見 `MYGO_SPIKE_NOTES.md`。規格與程式不一致時先改規格並說明。
 
 ## 1. 模組職責與邊界總覽
 
@@ -21,11 +21,11 @@ SideEye 採用單一純 Go 核心（`CGO_ENABLED=0`，`go 1.27.3`）搭配超薄
 | `assets/characters/` | 角色包定義與視覺資源（預設 `default/character.json` 為向量保底皮膚） | 離線完成產圖與去背，執行檔不內建任何 AI 切圖模型；PNG 載入失敗自動退回向量皮膚 | 預設向量角色包已納入測試；PNG 6 張差分規劃於 M3 |
 | `internal/spike/uiprobe/` | 第三方依賴探針（`mygo`、`mygoui`、`modernc.org/sqlite`） | 確保交叉編譯涵蓋原生視窗與 SQLite 符號，不讓 `cmd/sideeye` 骨架造成「編譯通過但相依不可用」的假象 | 已完成三平台編譯驗證；與 `internal/spike/windowprobe` 一併保留到 M2 落地後清理 |
 | `internal/spike/windowprobe/` | 透明穿透與 `Panel` 焦點 Spike（GUI，只在有桌面的環境執行） | 與 `uiprobe` 分開，不動核心套件；以守衛程式驗證鍵盤歸還，並量測 `phys_footprint`、CPU 與 FPS | macOS 實測完成（見 4.2 與 `MYGO_SPIKE_NOTES.md` 7.5），Windows 11 待補測；M2 落地後清理 |
-| `cmd/sideeye-web/` 與 `web/` | 公開 Web Demo 體驗殼（獨立 HTTP 伺服器、零工具沙盒 Agent 與單頁前端） | 單向引用 `internal/observer` 審查管線，嚴禁 `cmd/sideeye` 反向 import，確保原生核心零 Web 負擔 | 規劃於 M2 實作與部署 |
+| `cmd/sideeye-web/`、`internal/web/` 與 `web/` | 公開 Web Demo 體驗殼（獨立 HTTP 伺服器、免金鑰劇本回放、零工具沙盒代理、每日限流與 `embed.FS` 單頁前端） | 單向引用核心審查管線，由 `scripts/harness-lint.sh` 機械確認 `cmd/sideeye` 零反向 import；對話僅於當前會話記憶體暫存並於閒置逾時清除（不寫入永久對話資料庫，僅保留匿名計數）；`SIDEEYE_WEB_TRUST_PROXY` 僅限部署於受信任反向代理之後啟用 | 無頭後端、單頁前端與 `httptest` 測試已實作；瀏覽器視覺檢視與公開部署待實測 |
 
 ### 1.2 內部依賴方向、寫入邊界與安裝規則
 
-- **內部套件依賴**：`observer` 單向引用 `pet`（共用 4 級 `Mood` 列舉）；`protocol`、`observer`、`pet` 只另外引用 `jsonx`；`jsonx` 不依賴任何內部套件。核心管線完全不依賴 GUI 型別，保留長期收斂為 Orca 插件的清晰介面。
+- **內部套件依賴**：`cmd/sideeye-web` 單向引用 `internal/web`；`internal/web` 單向引用 `audit`、`observer`、`pipeline`、`provider`、`pet`、`protocol`、`jsonx` 與 `web`，且 `scripts/harness-lint.sh` 驗證 `go list -deps ./cmd/sideeye` 不含任何 Web 套件。`observer` 單向引用 `pet`（共用 4 級 `Mood` 列舉）；`protocol`、`observer`、`pet` 只另外引用 `jsonx`；`jsonx` 不依賴任何內部套件。核心管線完全不依賴 GUI 型別，保留長期收斂為 Orca 插件的清晰介面。
 - **寫入範圍與持久化**：SideEye 嚴守唯讀原則，不改寫使用者程式碼或專案內既有檔案；寫入範圍僅限三處：(1) `~/.sideeye/`（包含 `config.toml`、`runtime.json` 與 `sideeye.db`，其中 SQLite 採純 Go `modernc.org/sqlite` 儲存稽核步驟與專案級決策帳本，M1.5 實作帳本時再與 mygo 內建 `plugins/sqlite` 比較體積與記憶體）；(2) 使用者明確指定的匯出目錄（個人知識庫 Markdown 匯出，以及 Harness 規則反哺所產出的 `AGENTS.md` 防呆條目草稿檔，只產草稿不直接改 repo）；(3) 唯一的外部設定例外：`sideeye setup` 主動執行時寫入宿主 adapter 設定檔。模型金鑰僅存環境變數或 `~/.sideeye/`，`.env*` 一律不入版。
 - **非破壞式安裝**：只有使用者主動執行 `sideeye setup` 才會寫入 adapter 設定檔（Codex `hooks.json` 與 `~/.omp/agent/extensions/sideeye-omp.ts`），其餘任何命令與常駐模式皆不改動宿主設定。對 Codex 的 `hooks.json`（優先解析 `CODEX_HOME`）只於指定四個事件的陣列尾端 append，以專屬前綴 `: sideeye-hook-form=1;` 完全比對精確認領；若對應事件已存在 SideEye 認領項目則保持原樣（冪等），寫入前先備份並原子覆寫，不覆蓋或清空既有 Orca 或第三方 hooks。該標記採 POSIX shell 空操作語法，Windows 上 Codex 執行 hook 的 shell 與對應標記形式仍標為待實測。
 
@@ -106,7 +106,7 @@ SideEye 規劃同時服務日常本機開發與公開的零安裝試用，兩條
 | 視窗與互動模型 | 雙視窗：無框置頂桌寵小窗（透明視窗繪製與 `SetInputRegion` 點擊穿透已在 macOS 實測通過，Windows 11 待實測）＋ 點擊氣泡才開的獨立 Detail Card 視窗（採 `Panel`；macOS 實測前景維持原 app，但桌寵視窗會短暫取得鍵盤，需要守衛把鍵盤還給原 app，代價是約 250 至 284 毫秒閃爍，Windows 11 待實測） | 瀏覽器單頁整合聊天區、網頁版向量眼睛與側邊 Detail Card |
 | 事件來源 | 真實宿主 Coding Agent（Codex CLI、OMP，後續預留 Claude Code 與 Antigravity） | 2 至 3 個預置盲點劇本（預錄主 Agent 步驟＋即時審查）＋ 受控自由對話 |
 | 工具與寫入邊界 | 永遠唯讀、no tools；寫入僅限 `~/.sideeye/`、使用者明確指定的匯出目錄（含只產草稿的 Harness 反哺），以及 `sideeye setup` 主動寫入宿主 adapter 設定檔的唯一例外 | 沙盒 Web Agent 零工具：無檔案系統、無對外網路、無程式執行能力 |
-| 持久化與隱私 | 本機 `~/.sideeye/sideeye.db` 儲存稽核步驟與專案決策帳本；知識庫 Markdown 與 Harness 草稿輸出至指定目錄 | 公開版不持久化對話內容，回饋按鈕結果只留在該 session 的畫面狀態；僅保留匿名計數統計，並於頁面揭露輸入送往第三方模型 |
+| 持久化與隱私 | 本機 `~/.sideeye/sideeye.db` 儲存稽核步驟與專案決策帳本；知識庫 Markdown 與 Harness 草稿輸出至指定目錄 | 公開版對話僅在當前會話記憶體暫存並於閒置逾時後自動清除（不寫入永久對話資料庫），回饋按鈕結果只留在該 session 的畫面狀態；僅保留匿名計數統計，並於頁面揭露輸入送往第三方模型 |
 | 成本與故障保護 | 使用者自備環境變數或 `~/.sideeye/` 金鑰 | 服務端設整個公開期間總花費上限、硬性每日上限與單一 IP／Session 輪數與併發限流（數字待決定）；額度用完時，劇本模式退回標示「示範回放」的預錄結果，自由對話顯示「額度用完」狀態並引導改試有標示的預錄劇本回放；模型暫停或呼叫失敗時，劇本模式切換「示範回放」，自由對話顯示「模型服務暫時不可用」狀態並引導改試預錄劇本回放或稍後再試 |
 | 依賴方向限制 | 嚴禁 import `cmd/sideeye-web` 或 `web/` | 只單向引用 `internal/observer` 與共用審查管線，不修改核心行為 |
 
@@ -119,6 +119,11 @@ SideEye 規劃同時服務日常本機開發與公開的零安裝試用，兩條
   2. **方案 B（次選）**：採雲端託管預設網址（如 Fly.io 或 Cloud Run）時，須先鎖定服務名稱與區域，公開期間禁止重建或更名。
   3. **方案 C（網址失效備援）**：純靜態頁放 GitHub Pages，僅在方案 A 或 B 失效時啟用，提供預錄劇本回放，不含模型金鑰與自由對話。
 - **同網址服務降級策略**：同一網址於異常時均不顯示錯誤頁。達到公開期間總花費上限、硬性每日上限或單一 IP／Session 限額時，劇本模式自動切換為標示「示範回放」的預錄結果，自由對話則顯示「額度用完」狀態並引導使用者改試預錄劇本回放；若為模型供應商暫停或呼叫失敗，劇本模式同樣退回標示「示範回放」的預錄結果，自由對話則顯示「模型服務暫時不可用」狀態並引導改試預錄劇本回放或稍後再試。
+- **反向代理部署注意事項（Nginx／Cloudflare）**：
+  - `SIDEEYE_WEB_TRUST_PROXY=true` 僅限部署於受信任反向代理之後啟用；伺服器會先核對實際 TCP `RemoteAddr` 落在 `SIDEEYE_WEB_TRUSTED_PROXIES`（預設本機與 RFC1918／CGNAT／ULA 內部網段）之內，才採信轉發標頭。
+  - 若前端經過 Cloudflare，才額外啟用 `SIDEEYE_WEB_TRUST_CF_HEADER=true` 以採信 `CF-Connecting-IP`；單純 Nginx 反代應維持 `false`，改由右往左掃描 `X-Forwarded-For` 跳過受信任內部跳點。
+  - Nginx 使用 `proxy_pass` 時，建議設定 `proxy_set_header Host $host;`、`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`、`proxy_set_header X-Forwarded-Host $host;`，並於正式環境明確設定 `SIDEEYE_WEB_ALLOWED_ORIGINS`（例如 `https://demo.example.com`），避免同源 `POST` 因內部 `Host` 落差被拒。
+  - 單 IP 每日與每分鐘限流對 IPv4 採精確 `/32`，對全域 IPv6 自動聚合至 `/64` 首碼並清除 zone，防止單一 `/64` 用戶輪換尾碼或 zone 繞過限流與灌爆記憶體追蹤表。
 
 ---
 

@@ -1,0 +1,268 @@
+// Package web 實作 SideEye 公開互動 Web 體驗殼的 HTTP 伺服器、免金鑰劇本回放與受控零工具沙盒代理。
+// 本套件只能單向引用核心套件，cmd/sideeye 絕不可反向引用本套件。
+package web
+
+import (
+	"fmt"
+	"io/fs"
+	"net/netip"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/TinyYana/SideEye/internal/provider"
+)
+
+const (
+	DefaultAddr                 = "127.0.0.1:8080"
+	DefaultLLMBaseURL           = "https://api.deepseek.com/v1"
+	DefaultLLMModel             = "deepseek-v4.1-flash"
+	DefaultIPDailyLimit         = 20
+	DefaultGlobalDailyLimit     = 150
+	DefaultReplayPerMinLimit    = 30
+	DefaultReplayMaxConcurrency = 8
+	DefaultSessionMaxTurns      = 6
+	DefaultLLMTimeout           = 15 * time.Second
+	DefaultMaxInputRunes        = 800
+	DefaultAgentMaxTokens       = 512
+	DefaultMaxRequestBytes      = 32 << 10
+	DefaultSessionTTL           = 30 * time.Minute
+	DefaultMaxActiveSessions    = 256
+	DefaultMaxTrackedIPs        = 10000
+)
+
+// Config 控制公開體驗殼的安全上限、模型設定與代理信任邊界。
+// TrustProxy 僅限服務部署於受信任反向代理（例如 Cloudflare、Nginx、Fly.io、Cloud Run）之後才可啟用；
+// 直接對外暴露時必須保持 false，否則客戶端可偽造代理標頭。
+// TrustCFHeader 僅限前端經過 Cloudflare 且由受信任代理轉送時啟用，單純 Nginx 反代請維持 false。
+type Config struct {
+	Addr                 string
+	LLM                  provider.Provider
+	IPDailyLimit         int
+	GlobalDailyLimit     int
+	ReplayPerMinLimit    int
+	ReplayMaxConcurrency int
+	SessionMaxTurns      int
+	LLMTimeout           time.Duration
+	MaxInputRunes        int
+	AgentMaxTokens       int
+	MaxRequestBytes      int64
+	SessionTTL           time.Duration
+	MaxActiveSessions    int
+	TrustProxy           bool
+	TrustCFHeader        bool
+	TrustedProxyPrefixes []netip.Prefix
+	AllowedOrigins       []string
+	Assets               fs.FS
+	Now                  func() time.Time
+}
+
+// ConfigFromEnv 從環境變數載入保守預設配置。未設定 SIDEEYE_API_KEY 時只啟用免金鑰劇本回放，
+// 自由對話會優雅降級而不報錯。金鑰內容絕不出現在日誌或錯誤訊息中。
+// 注意：僅限運行在受信任反向代理之後才啟用 SIDEEYE_WEB_TRUST_PROXY=true。
+func ConfigFromEnv(getenv func(string) string) (Config, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	cfg := Config{
+		Addr:                 resolveAddr(getenv),
+		IPDailyLimit:         DefaultIPDailyLimit,
+		GlobalDailyLimit:     DefaultGlobalDailyLimit,
+		ReplayPerMinLimit:    DefaultReplayPerMinLimit,
+		ReplayMaxConcurrency: DefaultReplayMaxConcurrency,
+		SessionMaxTurns:      DefaultSessionMaxTurns,
+		LLMTimeout:           DefaultLLMTimeout,
+		MaxInputRunes:        DefaultMaxInputRunes,
+		AgentMaxTokens:       DefaultAgentMaxTokens,
+		MaxRequestBytes:      DefaultMaxRequestBytes,
+		SessionTTL:           DefaultSessionTTL,
+		MaxActiveSessions:    DefaultMaxActiveSessions,
+		Now:                  time.Now,
+	}
+
+	var err error
+	if cfg.IPDailyLimit, err = envPositiveInt(getenv, "SIDEEYE_WEB_IP_DAILY_LIMIT", DefaultIPDailyLimit); err != nil {
+		return Config{}, err
+	}
+	if cfg.GlobalDailyLimit, err = envPositiveInt(getenv, "SIDEEYE_WEB_GLOBAL_DAILY_LIMIT", DefaultGlobalDailyLimit); err != nil {
+		return Config{}, err
+	}
+	if cfg.ReplayPerMinLimit, err = envPositiveInt(getenv, "SIDEEYE_WEB_REPLAY_PER_MIN", DefaultReplayPerMinLimit); err != nil {
+		return Config{}, err
+	}
+	if cfg.ReplayMaxConcurrency, err = envPositiveInt(getenv, "SIDEEYE_WEB_REPLAY_MAX_CONCURRENCY", DefaultReplayMaxConcurrency); err != nil {
+		return Config{}, err
+	}
+	if cfg.SessionMaxTurns, err = envPositiveInt(getenv, "SIDEEYE_WEB_SESSION_MAX_TURNS", DefaultSessionMaxTurns); err != nil {
+		return Config{}, err
+	}
+	if cfg.MaxInputRunes, err = envPositiveInt(getenv, "SIDEEYE_WEB_MAX_INPUT_RUNES", DefaultMaxInputRunes); err != nil {
+		return Config{}, err
+	}
+	if cfg.AgentMaxTokens, err = envPositiveInt(getenv, "SIDEEYE_WEB_AGENT_MAX_TOKENS", DefaultAgentMaxTokens); err != nil {
+		return Config{}, err
+	}
+	if cfg.LLMTimeout, err = envPositiveDuration(getenv, "SIDEEYE_WEB_LLM_TIMEOUT", DefaultLLMTimeout); err != nil {
+		return Config{}, err
+	}
+	if cfg.TrustProxy, err = envBool(getenv, "SIDEEYE_WEB_TRUST_PROXY", false); err != nil {
+		return Config{}, err
+	}
+	if cfg.TrustCFHeader, err = envBool(getenv, "SIDEEYE_WEB_TRUST_CF_HEADER", false); err != nil {
+		return Config{}, err
+	}
+	if raw := strings.TrimSpace(getenv("SIDEEYE_WEB_TRUSTED_PROXIES")); raw != "" {
+		prefixes, err := parseProxyPrefixes(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("SIDEEYE_WEB_TRUSTED_PROXIES 不合法：%w", err)
+		}
+		cfg.TrustedProxyPrefixes = prefixes
+	}
+	if raw := strings.TrimSpace(getenv("SIDEEYE_WEB_ALLOWED_ORIGINS")); raw != "" {
+		for _, part := range strings.Split(raw, ",") {
+			if origin := strings.TrimSpace(part); origin != "" {
+				cfg.AllowedOrigins = append(cfg.AllowedOrigins, origin)
+			}
+		}
+	}
+
+	// 只讀環境變數 SIDEEYE_API_KEY，不碰本機家目錄金鑰檔，避免公開伺服器誤用開發者本機憑證。
+	key, err := provider.LoadAPIKey(getenv, "")
+	if err == nil {
+		baseURL := strings.TrimSpace(getenv("SIDEEYE_LLM_BASE_URL"))
+		if baseURL == "" {
+			baseURL = DefaultLLMBaseURL
+		}
+		model := strings.TrimSpace(getenv("SIDEEYE_LLM_MODEL"))
+		if model == "" {
+			model = DefaultLLMModel
+		}
+		client, err := provider.NewOpenAI(provider.OpenAIConfig{
+			BaseURL: baseURL,
+			Model:   model,
+			APIKey:  key,
+		})
+		if err != nil {
+			return Config{}, fmt.Errorf("建立模型用戶端失敗：%w", err)
+		}
+		cfg.LLM = client
+	}
+	return cfg, nil
+}
+
+func (c *Config) normalize() {
+	if strings.TrimSpace(c.Addr) == "" {
+		c.Addr = DefaultAddr
+	}
+	if c.IPDailyLimit <= 0 {
+		c.IPDailyLimit = DefaultIPDailyLimit
+	}
+	if c.GlobalDailyLimit <= 0 {
+		c.GlobalDailyLimit = DefaultGlobalDailyLimit
+	}
+	if c.ReplayPerMinLimit <= 0 {
+		c.ReplayPerMinLimit = DefaultReplayPerMinLimit
+	}
+	if c.ReplayMaxConcurrency <= 0 {
+		c.ReplayMaxConcurrency = DefaultReplayMaxConcurrency
+	}
+	if c.SessionMaxTurns <= 0 {
+		c.SessionMaxTurns = DefaultSessionMaxTurns
+	}
+	if c.LLMTimeout <= 0 {
+		c.LLMTimeout = DefaultLLMTimeout
+	}
+	if c.MaxInputRunes <= 0 {
+		c.MaxInputRunes = DefaultMaxInputRunes
+	}
+	if c.AgentMaxTokens <= 0 {
+		c.AgentMaxTokens = DefaultAgentMaxTokens
+	}
+	if c.MaxRequestBytes <= 0 {
+		c.MaxRequestBytes = DefaultMaxRequestBytes
+	}
+	if c.SessionTTL <= 0 {
+		c.SessionTTL = DefaultSessionTTL
+	}
+	if c.MaxActiveSessions <= 0 {
+		c.MaxActiveSessions = DefaultMaxActiveSessions
+	}
+	if len(c.TrustedProxyPrefixes) == 0 {
+		c.TrustedProxyPrefixes = defaultTrustedProxyPrefixes()
+	}
+	if c.Now == nil {
+		c.Now = time.Now
+	}
+}
+
+func resolveAddr(getenv func(string) string) string {
+	if addr := strings.TrimSpace(getenv("SIDEEYE_WEB_ADDR")); addr != "" {
+		return addr
+	}
+	if port := strings.TrimSpace(getenv("PORT")); port != "" {
+		return ":" + port
+	}
+	return DefaultAddr
+}
+
+func envPositiveInt(getenv func(string) string, name string, fallback int) (int, error) {
+	raw := strings.TrimSpace(getenv(name))
+	if raw == "" {
+		return fallback, nil
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v <= 0 {
+		return 0, fmt.Errorf("%s 需為正整數", name)
+	}
+	return v, nil
+}
+
+func envPositiveDuration(getenv func(string) string, name string, fallback time.Duration) (time.Duration, error) {
+	raw := strings.TrimSpace(getenv(name))
+	if raw == "" {
+		return fallback, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("%s 需為正時間間隔（例如 15s）", name)
+	}
+	return d, nil
+}
+
+func envBool(getenv func(string) string, name string, fallback bool) (bool, error) {
+	raw := strings.TrimSpace(getenv(name))
+	if raw == "" {
+		return fallback, nil
+	}
+	v, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s 需為 true 或 false", name)
+	}
+	return v, nil
+}
+
+func parseProxyPrefixes(raw string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, part := range strings.Split(raw, ",") {
+		s := strings.TrimSpace(part)
+		if s == "" {
+			continue
+		}
+		if strings.Contains(s, "/") {
+			p, err := netip.ParsePrefix(s)
+			if err != nil {
+				return nil, fmt.Errorf("無效 CIDR %q", s)
+			}
+			out = append(out, p)
+			continue
+		}
+		addr, err := netip.ParseAddr(s)
+		if err != nil {
+			return nil, fmt.Errorf("無效 IP %q", s)
+		}
+		addr = addr.Unmap()
+		out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return out, nil
+}
