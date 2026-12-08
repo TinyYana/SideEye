@@ -1,83 +1,16 @@
 (() => {
   "use strict";
 
-  // 21 cols × 12 rows Q 版二頭身二次元美少女字符點陣
-  // 每格獨立放進固定 CSS Grid 格子，跨系統字型零漂移、零破版
-  const GRID_COLS = 21;
-  const GRID_ROWS = 12;
-
-  const CHIBI_POSES = {
-    calm: [
-      "         ,/\\         ",
-      "      .-'   '-.      ",
-      "    .' /|v|v|\\ '.    ",
-      "   / /|       |\\ \\   ",
-      "  | | ( ●   ● ) | |  ",
-      "  | |  \"  w  \"  | |  ",
-      "   \\|  '-----'  |/   ",
-      "    '   /[*]\\   '    ",
-      "       /  |  \\       ",
-      "      |___|___|      ",
-      "         | |         ",
-      "        (_ _)        "
-    ],
-    blink: [
-      "         ,/\\         ",
-      "      .-'   '-.      ",
-      "    .' /|v|v|\\ '.    ",
-      "   / /|       |\\ \\   ",
-      "  | | ( -   - ) | |  ",
-      "  | |  \"  w  \"  | |  ",
-      "   \\|  '-----'  |/   ",
-      "    '   /[*]\\   '    ",
-      "       /  |  \\       ",
-      "      |___|___|      ",
-      "         | |         ",
-      "        (_ _)        "
-    ],
-    side_eye: [
-      "          /\\         ",
-      "      .-'   '-.      ",
-      "    .' /|v|v|\\ '.    ",
-      "   / /| ~   ~ |\\ \\   ",
-      "  | | (●   ●  ) | |  ",
-      "  | |     _     | |  ",
-      "   \\|  '-----'  |/   ",
-      "    '   /[*]\\   '    ",
-      "      </  |  \\       ",
-      "      |___|___|      ",
-      "         | |         ",
-      "        (_ _)        "
-    ],
-    curious: [
-      "         ,/\\  ?      ",
-      "      .-'   '-.      ",
-      "    .' /|v|v|\\ '.    ",
-      "   / /| ^   ^ |\\ \\   ",
-      "  | | ( ◉   ◉ ) | |  ",
-      "  | |  \"  o  \"  | |  ",
-      "   \\|  '-----'  |/   ",
-      "    '   /[*]\\   '    ",
-      "      \\   |   /      ",
-      "      |___|___|      ",
-      "         | |         ",
-      "        (_ _)        "
-    ],
-    alert: [
-      "         `|/  !      ",
-      "      .-'   '-.      ",
-      "    .' /|v|v|\\ '.    ",
-      "   / /| \\   / |\\ \\   ",
-      "  | | [ ◉   ◉ ] | |  ",
-      "  | |  \"  ^  \"  | |  ",
-      "   \\|  '-----'  |/   ",
-      "    '   /[*]\\   '    ",
-      "     \\ /  |  \\ /     ",
-      "      |___|___|      ",
-      "         | |         ",
-      "        (_ _)        "
-    ]
+  // 角色以方塊字元網格描述（web/mascots.json：每格 char、fg、bg），不依賴字型，
+  // 由 canvas 以整數像素逐格填色，格與格之間沒有字型行距造成的橫縫。
+  // 以 URL query 切換候選：?mascot=a（Clawd 風厚實剪影，預設）或 ?mascot=b（▀▄ 雙色半塊像素）。
+  const QUADRANTS = {
+    "█": 15, "▀": 12, "▄": 3, "▌": 10, "▐": 5,
+    "▛": 14, "▜": 13, "▙": 11, "▟": 7,
+    "▘": 8, "▝": 4, "▖": 2, "▗": 1
   };
+  const ACCENT_DEFAULT = "#ffc53d";
+  const ACCENT_KNOW = "#4ccce6";
 
   const MOOD_LABELS = {
     calm: "Lv.0 待機",
@@ -127,6 +60,7 @@
   };
 
   const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const narrowQuery = window.matchMedia("(max-width: 420px)");
 
   const state = {
     mode: "replay",
@@ -150,7 +84,12 @@
     chatTurnsUsed: 0,
     chatSending: false,
     blinkTimer: null,
-    blinkRestoreTimer: null
+    blinkRestoreTimer: null,
+    mascots: null,
+    mascotId: "a",
+    pose: "calm",
+    severity: "low",
+    accent: ACCENT_DEFAULT
   };
 
   const el = {
@@ -204,37 +143,86 @@
     feedbackStatus: document.getElementById("feedback-status")
   };
 
-  function cellClass(row, col, ch) {
-    if (row === 0 && (ch === "!" || ch === "?")) return "ch-cell ch-accent";
-    if (row === 4 && (ch === "●" || ch === "◉" || ch === "-")) return "ch-cell ch-eye";
-    if (row === 4 && (ch === "[" || ch === "]" || ch === "(" || ch === ")")) return "ch-cell ch-rim";
-    if (row === 5 && ch === "\"") return "ch-cell ch-blush";
-    if (row >= 3 && row <= 6 && col >= 5 && col <= 15) return "ch-cell ch-face";
-    if (row >= 7) return "ch-cell ch-body";
-    return "ch-cell ch-hair";
+  function pickMascotId(data) {
+    const want = (new URLSearchParams(window.location.search).get("mascot") || "").toLowerCase();
+    if (data.mascots[want]) return want;
+    return data.default;
   }
 
+  async function loadMascots() {
+    try {
+      const res = await fetch("/mascots.json");
+      if (!res.ok) return;
+      const data = await res.json();
+      state.mascots = data;
+      state.mascotId = pickMascotId(data);
+      el.observerStage.dataset.mascot = state.mascotId;
+      renderChibiPose(state.pose);
+    } catch (_err) {
+      // 角色資料載入失敗時舞台留白，其餘互動不受影響
+    }
+  }
+
+  // 每個 quadrant 取整數裝置像素，整張 canvas 是整數格，相鄰格必然精準相接
   function renderChibiPose(poseName) {
-    const rows = CHIBI_POSES[poseName] || CHIBI_POSES.calm;
-    const frag = document.createDocumentFragment();
-    for (let r = 0; r < GRID_ROWS; r++) {
-      const chars = Array.from(rows[r] || "");
-      for (let c = 0; c < GRID_COLS; c++) {
-        const ch = chars[c] || " ";
-        const span = document.createElement("span");
-        span.className = cellClass(r, c, ch);
-        span.setAttribute("aria-hidden", "true");
-        span.textContent = ch === " " ? "" : ch;
-        frag.appendChild(span);
+    state.pose = poseName;
+    const data = state.mascots;
+    if (!data) return;
+    const m = data.mascots[state.mascotId];
+    const pose = m.poses[poseName] || m.poses.calm;
+    const dpr = window.devicePixelRatio || 1;
+    const scale = narrowQuery.matches ? 0.8 : 1;
+    const qw = Math.max(1, Math.round(m.qw * scale * dpr));
+    const qh = Math.max(1, Math.round(m.qh * scale * dpr));
+    const cw = qw * 2;
+    const ch = qh * 2;
+
+    let canvas = el.chibiGrid.firstElementChild;
+    if (!canvas) {
+      canvas = document.createElement("canvas");
+      canvas.setAttribute("aria-hidden", "true");
+      el.chibiGrid.appendChild(canvas);
+    }
+    canvas.width = m.cols * cw;
+    canvas.height = m.rows * ch;
+    canvas.style.width = canvas.width / dpr + "px";
+    canvas.style.height = canvas.height / dpr + "px";
+
+    const palette = Object.assign({}, m.palette, { X: state.accent }, pose.palette);
+    if (state.mood === "alert" && state.severity === "high" && pose.palette_high) {
+      Object.assign(palette, pose.palette_high);
+    }
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    for (let r = 0; r < m.rows; r++) {
+      for (let c = 0; c < m.cols; c++) {
+        const mask = QUADRANTS[pose.ch[r][c]];
+        if (!mask) continue;
+        const x = c * cw;
+        const y = r * ch;
+        const bgKey = pose.bg[r][c];
+        if (bgKey !== " ") {
+          ctx.fillStyle = palette[bgKey];
+          ctx.fillRect(x, y, cw, ch);
+        }
+        ctx.fillStyle = palette[pose.fg[r][c]];
+        if (mask & 8) ctx.fillRect(x, y, qw, qh);
+        if (mask & 4) ctx.fillRect(x + qw, y, qw, qh);
+        if (mask & 2) ctx.fillRect(x, y + qh, qw, qh);
+        if (mask & 1) ctx.fillRect(x + qw, y + qh, qw, qh);
       }
     }
-    el.chibiGrid.replaceChildren(frag);
+  }
+
+  function accentFor(mood, signal) {
+    if (mood === "curious" && signal && signal.tag === "you_should_know") return ACCENT_KNOW;
+    return ACCENT_DEFAULT;
   }
 
   function scheduleBlink() {
     clearTimeout(state.blinkTimer);
     clearTimeout(state.blinkRestoreTimer);
-    if (state.mood !== "calm") return;
+    if (state.mood !== "calm" || reducedMotionQuery.matches) return;
     const delay = 3000 + Math.floor(Math.random() * 4000);
     state.blinkTimer = window.setTimeout(() => {
       if (state.mood !== "calm") return;
@@ -244,7 +232,7 @@
           renderChibiPose("calm");
           scheduleBlink();
         }
-      }, 90);
+      }, 140);
     }, delay);
   }
 
@@ -256,8 +244,10 @@
     el.observerStage.dataset.severity = signal ? signal.severity || "low" : "low";
     el.moodLabel.textContent = MOOD_LABELS[valid];
     el.observerStateHint.textContent = MOOD_HINTS[valid];
-    el.chibiGrid.setAttribute("aria-label", "SideEye 字符旁觀者角色，目前為 " + MOOD_LABELS[valid]);
+    el.chibiGrid.setAttribute("aria-label", "SideEye 旁觀者角色，目前為 " + MOOD_LABELS[valid]);
 
+    state.severity = signal ? signal.severity || "low" : "low";
+    state.accent = accentFor(valid, signal);
     renderChibiPose(valid);
     el.chibiGrid.classList.remove("is-popping");
     if (valid === "curious" && !reducedMotionQuery.matches) {
@@ -310,7 +300,7 @@
     } else if (cardRect.bottom > vh - margin) {
       delta = cardRect.bottom - (vh - margin);
       if (window.innerWidth > 860) {
-        // 桌機雙欄展開詳情時保住右上角 21x12 字符角色完整可見
+        // 桌機雙欄展開詳情時保住右上角角色完整可見
         const stageRect = el.observerStage.getBoundingClientRect();
         const maxSafeDelta = Math.max(0, stageRect.top - safeTop);
         delta = Math.min(delta, maxSafeDelta);
@@ -816,8 +806,9 @@
   }
 
   async function init() {
-    renderChibiPose("calm");
-    scheduleBlink();
+    el.observerStage.dataset.mascot = state.mascotId;
+    loadMascots().then(scheduleBlink);
+    window.addEventListener("resize", () => renderChibiPose(state.pose));
 
     el.modeReplayBtn.addEventListener("click", () => setMode("replay"));
     el.modeChatBtn.addEventListener("click", () => setMode("chat"));

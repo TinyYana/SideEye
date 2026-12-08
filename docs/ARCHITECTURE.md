@@ -21,7 +21,7 @@ SideEye 採用單一純 Go 核心（`CGO_ENABLED=0`，`go 1.27.3`）搭配超薄
 | `assets/characters/` | 角色包定義與視覺資源（預設 `default/character.json` 為向量保底皮膚） | 離線完成產圖與去背，執行檔不內建任何 AI 切圖模型；PNG 載入失敗自動退回向量皮膚 | 預設向量角色包已納入測試；PNG 6 張差分規劃於 M3 |
 | `internal/spike/uiprobe/` | 第三方依賴探針（`mygo`、`mygoui`、`modernc.org/sqlite`） | 確保交叉編譯涵蓋原生視窗與 SQLite 符號，不讓 `cmd/sideeye` 骨架造成「編譯通過但相依不可用」的假象 | 已完成三平台編譯驗證；與 `internal/spike/windowprobe` 一併保留到 M2 落地後清理 |
 | `internal/spike/windowprobe/` | 透明穿透與 `Panel` 焦點 Spike（GUI，只在有桌面的環境執行） | 與 `uiprobe` 分開，不動核心套件；以守衛程式驗證鍵盤歸還，並量測 `phys_footprint`、CPU 與 FPS | macOS 實測完成（見 4.2 與 `MYGO_SPIKE_NOTES.md` 7.5），Windows 11 待補測；M2 落地後清理 |
-| `cmd/sideeye-web/`、`internal/web/` 與 `web/` | 公開 Web Demo 體驗殼（獨立 HTTP 伺服器、免金鑰劇本回放、零工具沙盒代理、每日限流與 `embed.FS` 單頁前端） | 單向引用核心審查管線，由 `scripts/harness-lint.sh` 機械確認 `cmd/sideeye` 零反向 import；對話僅於當前會話記憶體暫存並於閒置逾時清除（不寫入永久對話資料庫，僅保留匿名計數）；`SIDEEYE_WEB_TRUST_PROXY` 僅限部署於受信任反向代理之後啟用 | 無頭後端、單頁前端與 `httptest` 測試已實作；瀏覽器視覺檢視與公開部署待實測 |
+| `cmd/sideeye-web/`、`internal/web/` 與 `web/` | 公開 Web Demo 體驗殼（獨立 HTTP 伺服器、免金鑰劇本回放、零工具沙盒代理、每日限流與 `embed.FS` 單頁前端） | 單向引用核心審查管線，由 `scripts/harness-lint.sh` 機械確認 `cmd/sideeye` 零反向 import；對話僅於當前會話記憶體暫存並於閒置逾時清除（不寫入永久對話資料庫，僅保留匿名計數）；`SIDEEYE_WEB_TRUST_PROXY` 僅限部署於受信任反向代理之後啟用 | 無頭後端、單頁前端與 `httptest` 測試已實作；角色由 `web/mascots.json` 的實心方塊字元網格（每格 char、fg、bg）描述，canvas 以整數像素繪製，`?mascot=a`（Clawd 風剪影，預設）與 `?mascot=b`（▀▄ 雙色半塊像素）切換候選；瀏覽器視覺檢視與公開部署待實測 |
 
 ### 1.2 內部依賴方向、寫入邊界與安裝規則
 

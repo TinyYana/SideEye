@@ -1,0 +1,376 @@
+{
+ "version": 1,
+ "default": "a",
+ "mascots": {
+  "a": {
+   "name": "Clawd 剪影",
+   "qw": 9,
+   "qh": 9,
+   "palette": {
+    "B": "#35c6e0",
+    "D": "#1e8fa8",
+    "W": "#f4f7f8",
+    "K": "#14202b",
+    "P": "#ff9eb0",
+    "X": "#ffc53d"
+   },
+   "poses": {
+    "calm": {
+     "ch": [
+      "     ▐▌     ",
+      " ▟████████▙ ",
+      " ██████████ ",
+      "███▌▌██▌▌███",
+      "▀█▀██▛▜██▀█▀",
+      " ▜████████▛ ",
+      "  █ █  █ █  "
+     ],
+     "fg": [
+      "     BB     ",
+      " BBBBBBBBBB ",
+      " BBBBBBBBBB ",
+      "BBBWKBBWKBBB",
+      "BBBBBBBBBBBB",
+      " DDDDDDDDDD ",
+      "  D D  D D  "
+     ],
+     "bg": [
+      "            ",
+      "            ",
+      "            ",
+      "   KW  KW   ",
+      "  P  KK  P  ",
+      "            ",
+      "            "
+     ]
+    },
+    "blink": {
+     "ch": [
+      "     ▐▌     ",
+      " ▟████████▙ ",
+      " ██████████ ",
+      "███▀▀██▀▀███",
+      "▀█▀██▛▜██▀█▀",
+      " ▜████████▛ ",
+      "  █ █  █ █  "
+     ],
+     "fg": [
+      "     BB     ",
+      " BBBBBBBBBB ",
+      " BBBBBBBBBB ",
+      "BBBBBBBBBBBB",
+      "BBBBBBBBBBBB",
+      " DDDDDDDDDD ",
+      "  D D  D D  "
+     ],
+     "bg": [
+      "            ",
+      "            ",
+      "            ",
+      "   KK  KK   ",
+      "  P  KK  P  ",
+      "            ",
+      "            "
+     ]
+    },
+    "side_eye": {
+     "ch": [
+      "    █▄      ",
+      " ▟████████▙ ",
+      " ██▀▀██▀▀███",
+      "███████████▀",
+      "▀█▀███▀██▀█ ",
+      " ▜████████▛ ",
+      "  █ █  █ █  "
+     ],
+     "fg": [
+      "    BB      ",
+      " BBBBBBBBBB ",
+      " BBBBBBBBBBB",
+      "BBBWKBBWKBBB",
+      "BBBBBBBBBBB ",
+      " DDDDDDDDDD ",
+      "  D D  D D  "
+     ],
+     "bg": [
+      "            ",
+      "            ",
+      "   DD  DD   ",
+      "            ",
+      "  P   K  P  ",
+      "            ",
+      "            "
+     ]
+    },
+    "curious": {
+     "ch": [
+      "     ▄█     ",
+      " ▟████████▙ ",
+      "███▛▜██▛▜██ ",
+      "▀██▙▘██▙▘███",
+      " █▀██▌▌██▀█▀",
+      " ▜████████▛ ",
+      "  █ █  █ █  "
+     ],
+     "fg": [
+      "     BX     ",
+      " BBBBBBBBBB ",
+      "BBBWWBBWWBB ",
+      "BBBWKBBWKBBB",
+      " BBBBBKBBBBB",
+      " DDDDDDDDDD ",
+      "  D D  D D  "
+     ],
+     "bg": [
+      "            ",
+      "            ",
+      "   KK  KK   ",
+      "   KW  KW   ",
+      "  P  KB  P  ",
+      "            ",
+      "            "
+     ]
+    },
+    "alert": {
+     "ch": [
+      "   ▗ ██ ▖   ",
+      "█▟█▀▀██▀▀█▙█",
+      "███▛▜██▛▜███",
+      " ██▙▘██▙▘██ ",
+      " ████▀▀████ ",
+      " ▜████████▛ ",
+      "  █ █  █ █  "
+     ],
+     "fg": [
+      "   X XX X   ",
+      "BBBDBBBBDBBB",
+      "BBBWWBBWWBBB",
+      " BBWKBBWKBB ",
+      " BBBBBBBBBB ",
+      " DDDDDDDDDD ",
+      "  D D  D D  "
+     ],
+     "bg": [
+      "            ",
+      "   BD  DB   ",
+      "   KK  KK   ",
+      "   KW  KW   ",
+      "     KK     ",
+      "            ",
+      "            "
+     ],
+     "palette": {
+      "B": "#ff8a5c",
+      "D": "#d9622f"
+     },
+     "palette_high": {
+      "B": "#ff5a3c",
+      "D": "#c93a1e"
+     }
+    }
+   },
+   "cols": 12,
+   "rows": 7
+  },
+  "b": {
+   "name": "半塊像素",
+   "qw": 5,
+   "qh": 10,
+   "palette": {
+    "H": "#22b5d6",
+    "h": "#137a96",
+    "l": "#9aeaf8",
+    "S": "#ffe0cc",
+    "s": "#f2b99f",
+    "P": "#ff9fb2",
+    "E": "#16222e",
+    "I": "#f5a623",
+    "W": "#ffffff",
+    "K": "#8a3b4a",
+    "C": "#dfe7f1",
+    "c": "#9fb0c7",
+    "R": "#ff8fb1",
+    "X": "#ffc53d"
+   },
+   "poses": {
+    "calm": {
+     "ch": [
+      "      ▄▄██      ",
+      "   ▄█▀█▀████▄   ",
+      "  ▀▀████████▀▀  ",
+      "▀▀█▀▀▀▀██▀▀▀▀█▀▀",
+      "█▀▀█▀▀▀██▀▀▀█▀▀█",
+      "███▀▀▀▀▀▀▀▀▀▀███",
+      "▀█▀▀▀▀▀██▀▀▀▀▀█▀",
+      "   ████▀▀████   ",
+      "   ▀▀▀▀▀▀▀▀▀▀   "
+     ],
+     "fg": [
+      "      HHHH      ",
+      "   HHHllHHHHH   ",
+      "  HHHHHHHHHHHH  ",
+      "RRHhHHHSSHHHhHRR",
+      "hlHSEEESSEEESHlh",
+      "hHhSIIISSIIIShHh",
+      "hHhhSSSSSSSShhHh",
+      "   cCCcCCcCCc   ",
+      "   cCCCCCCCCc   "
+     ],
+     "bg": [
+      "                ",
+      "     l H        ",
+      "  hh        hh  ",
+      "HH SSSS  SSSS HH",
+      " Hh WII  WII hH ",
+      "   PPSSKKSSPP   ",
+      "    CCC  CCC    ",
+      "       WW       ",
+      "   S EE  EE S   "
+     ]
+    },
+    "blink": {
+     "ch": [
+      "      ▄▄██      ",
+      "   ▄█▀█▀████▄   ",
+      "  ▀▀████████▀▀  ",
+      "▀▀█▀▀▀▀██▀▀▀▀█▀▀",
+      "█▀▀██▀████▀██▀▀█",
+      "███▀▀█▀▀▀▀█▀▀███",
+      "▀█▀▀▀▀▀██▀▀▀▀▀█▀",
+      "   ████▀▀████   ",
+      "   ▀▀▀▀▀▀▀▀▀▀   "
+     ],
+     "fg": [
+      "      HHHH      ",
+      "   HHHllHHHHH   ",
+      "  HHHHHHHHHHHH  ",
+      "RRHhHHHSSHHHhHRR",
+      "hlHSSSSSSSSSSHlh",
+      "hHhSESESSESEShHh",
+      "hHhhSSSSSSSShhHh",
+      "   cCCcCCcCCc   ",
+      "   cCCCCCCCCc   "
+     ],
+     "bg": [
+      "                ",
+      "     l H        ",
+      "  hh        hh  ",
+      "HH SSSS  SSSS HH",
+      " Hh  E    E  hH ",
+      "   PP SKKS PP   ",
+      "    CCC  CCC    ",
+      "       WW       ",
+      "   S EE  EE S   "
+     ]
+    },
+    "side_eye": {
+     "ch": [
+      "      ▄▄▄█▀     ",
+      "   ▄█▀█▀████▄   ",
+      "  ▀▀████████▀▀  ",
+      "▀▀█▀▀▀▀██▀▀▀▀█▀▀",
+      "█▀▀█▀▀▀██▀▀▀█▀▀█",
+      "███▀▀▀▀█▀▀▀▀▀███",
+      "▀█▀▀▀▀▀██▀▀▀▀▀█▀",
+      "   ████▀▀████   ",
+      "   ▀▀▀▀▀▀▀▀▀▀   "
+     ],
+     "fg": [
+      "      HHHHH     ",
+      "   HHHllHHHHH   ",
+      "  HHHHHHHHHHHH  ",
+      "RRHhHHHSSHHHhHRR",
+      "hlHSEEESSEEESHlh",
+      "hHhSWIISSWIIShHh",
+      "hHhhSSSSSSSShhHh",
+      "   cCCcCCcCCc   ",
+      "   cCCCCCCCCc   "
+     ],
+     "bg": [
+      "                ",
+      "     l H        ",
+      "  hh        hh  ",
+      "HH SEEE  SEES HH",
+      " Hh WIW  WIW hH ",
+      "   PPSS KKSPP   ",
+      "    CCC  CCC    ",
+      "       WW       ",
+      "   S EE  EE S   "
+     ]
+    },
+    "curious": {
+     "ch": [
+      "      ▄▄█▄    ▀█",
+      "   ▄█▀█▀████▄ ▀ ",
+      "  ▀▀████████▀▀▀ ",
+      "▀▀█▀▀▀▀██▀▀▀▀█▀▀",
+      "█▀▀█▀████▀███▀▀█",
+      "███▀▀▀▀▀▀▀▀▀▀███",
+      "▀█▀▀▀▀▀▀▀▀▀▀▀▀█▀",
+      "   ████▀▀████   ",
+      "   ▀▀▀▀▀▀▀▀▀▀   "
+     ],
+     "fg": [
+      "      HHHH    XX",
+      "   HHHllHHHHH X ",
+      "  HHHHHHHHHHHHX ",
+      "RRHhHHHSSHHHhHRR",
+      "hlHSWIISSWIISHlh",
+      "hHhSIsWSSIsWShHh",
+      "hHhhSSSKKSSShhHh",
+      "   cCCcCCcCCc   ",
+      "   cCCCCCCCCc   "
+     ],
+     "bg": [
+      "                ",
+      "     l H        ",
+      "  hh        hh  ",
+      "HH SEEE  EEES HH",
+      " Hh I    I   hH ",
+      "   PPSSKKSSPP   ",
+      "    CCCSSCCC    ",
+      "       WW       ",
+      "   S EE  EE S   "
+     ]
+    },
+    "alert": {
+     "ch": [
+      "      ▄▄█▄    █ ",
+      "   ▄█▀█▀████▄ ▀ ",
+      "  ▀▀████████▀▀▀ ",
+      "▀▀█▀▀▀▀██▀▀▀▀█▀▀",
+      "█▀▀██▀▀██▀▀██▀▀█",
+      "████▀▀▀▀▀▀▀▀████",
+      "▀█▀▀▀▀▀▀▀▀▀▀▀▀█▀",
+      "▀▀▀███▀▀▀▀███▀▀▀",
+      "   ▀▀▀▀▀▀▀▀▀▀   "
+     ],
+     "fg": [
+      "      HHHH    X ",
+      "   HHHllHHHHH X ",
+      "  HHHHHHHHHHHHX ",
+      "RRHhHHHSSHHHhHRR",
+      "hlHSWWESSEWWSHlh",
+      "hHhSWIWSSWIWShHh",
+      "hHhhSSSKKSSShhHh",
+      "SCCcCCCCCCCCcCCS",
+      "   cCCCCCCCCc   "
+     ],
+     "bg": [
+      "                ",
+      "     l H        ",
+      "  hh        hh  ",
+      "HH SEES  SEES HH",
+      " Hh  IW  WI  hH ",
+      "    SSKKKKSS    ",
+      "    CCCSSCCC    ",
+      "      cWWc      ",
+      "   S EE  EE S   "
+     ]
+    }
+   },
+   "cols": 16,
+   "rows": 9
+  }
+ }
+}

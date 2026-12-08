@@ -29,10 +29,6 @@
   --hairline: 1px;
   --radius-outer: 10px;
   --radius-inner: 6px;
-
-  /* 字符小人嚴格等寬網格尺寸（21 cols × 12 rows） */
-  --cell-w: 11px;
-  --cell-h: 15px;
 }
 
 @media (min-resolution: 2dppx) {
@@ -639,100 +635,45 @@ section:focus-visible {
   min-height: 204px;
 }
 
-/* 嚴格鎖定 21 cols × 12 rows 等寬網格，跨平台零偏移 */
+/* 角色由 canvas 以整數像素逐格填色（見 app.js renderChibiPose），尺寸由 JS 設定 */
 .chibi-grid {
-  display: grid;
-  grid-template-columns: repeat(21, var(--cell-w));
-  grid-template-rows: repeat(12, var(--cell-h));
   transform-origin: bottom center;
   will-change: transform;
+  line-height: 0;
 }
 
-.ch-cell {
-  display: grid;
-  place-items: center;
-  width: var(--cell-w);
-  height: var(--cell-h);
-  font-family: var(--font-mono);
-  font-size: var(--fs-meta);
-  line-height: 1;
-  user-select: none;
-  color: var(--slate-11);
+.chibi-grid canvas {
+  display: block;
+  image-rendering: pixelated;
 }
 
-.ch-hair {
-  color: var(--slate-11);
-}
-
-.ch-face {
-  color: var(--slate-12);
-}
-
-.ch-eye {
-  color: var(--slate-12);
-  font-weight: 700;
-}
-
-.ch-rim {
-  color: var(--slate-11);
-  font-weight: 700;
-}
-
-.ch-blush {
-  color: var(--slate-8);
-}
-
-.ch-body {
-  color: var(--slate-11);
-}
-
-.ch-accent {
-  color: var(--amber-11);
-  font-weight: 700;
-}
-
-/* 語意色僅落在眼白細邊與訊號標記，不鋪大面積底色 */
-.observer-stage[data-mood="curious"] .ch-rim {
-  color: var(--amber-9);
-}
-
-.observer-stage[data-mood="curious"][data-tag="you_should_know"] .ch-rim,
-.observer-stage[data-mood="curious"][data-tag="you_should_know"] .ch-accent {
-  color: var(--cyan-11);
-}
-
-.observer-stage[data-mood="alert"] .ch-rim {
-  color: var(--amber-9);
-}
-
-.observer-stage[data-mood="alert"][data-severity="high"] .ch-rim,
-.observer-stage[data-mood="alert"][data-severity="high"] .ch-accent {
-  color: var(--tomato-9);
-}
-
-/* 動效：依 DESIGN_SYSTEM.md §7，僅做呼吸與 Lv.2 單次微彈跳 */
+/* 動效：依 DESIGN_SYSTEM.md §7，僅做呼吸與 Lv.2 單次微彈跳；只用整數像素位移，像素格不會被縮放糊掉 */
 @keyframes chibi-breathe {
   0%,
-  100% {
-    transform: scaleY(1);
+  45% {
+    transform: translateY(0);
   }
-  50% {
-    transform: scaleY(1.015);
+  50%,
+  95% {
+    transform: translateY(-2px);
+  }
+  100% {
+    transform: translateY(0);
   }
 }
 
 @keyframes chibi-curious-pop {
   0% {
-    transform: translateY(0) scale(1);
+    transform: translateY(0);
   }
   38% {
-    transform: translateY(-5px) scale(1.02);
+    transform: translateY(-6px);
   }
   70% {
-    transform: translateY(1px) scale(0.995);
+    transform: translateY(1px);
   }
   100% {
-    transform: translateY(0) scale(1);
+    transform: translateY(0);
   }
 }
 
@@ -1128,11 +1069,6 @@ section:focus-visible {
 }
 
 @media (max-width: 420px) {
-  :root {
-    --cell-w: 10px;
-    --cell-h: 14px;
-  }
-
   .chibi-wrap {
     min-height: 186px;
   }

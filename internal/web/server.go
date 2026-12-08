@@ -552,6 +552,9 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	case "app.js":
 		contentType = "application/javascript; charset=utf-8"
 		w.Header().Set("Cache-Control", "public, max-age=300")
+	case "mascots.json":
+		contentType = "application/json; charset=utf-8"
+		w.Header().Set("Cache-Control", "public, max-age=300")
 	case "favicon.svg":
 		contentType = "image/svg+xml"
 		w.Header().Set("Cache-Control", "public, max-age=86400")
