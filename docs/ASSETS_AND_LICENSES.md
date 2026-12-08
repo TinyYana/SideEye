@@ -21,8 +21,9 @@ SideEye 的程式碼、角色圖、分件、字符包、腳本與部署範本，
 | TUI 半塊字符包 | `tui.json`（28×32，7 個姿態） | 第一方，由 6 張 PNG 經 `scripts/gen_tui.go` 離線轉換 | Copyright (c) 2026 TinyYana，MIT | `cmd/sideeye`（`tui-preview`）與 `cmd/sideeye-web` |
 | Web 前端 | `web/` 的 HTML、CSS、JS 與 `favicon.svg` | 第一方手寫；色值取自 Radix Colors | MIT；色票上游見 `THIRD_PARTY_NOTICES.md` 第 2 節 | `cmd/sideeye-web`（`embed.FS`） |
 | 字體、音效、影片、外部 CDN | 無 | 見第 5 節稽核 | 不適用 | 不適用 |
-| 腳本、部署範本、測試資料 | `scripts/`、`deploy/`、黃金集 JSON | 第一方 | MIT | 不進執行檔 |
-| 第三方 Go 依賴 | `go.mod` 5 個直接依賴與 14 個間接依賴 | 各模組上游 | 各自授權，逐項聲明在 `THIRD_PARTY_NOTICES.md` | 依平台與執行檔連結，見該檔 4.1 |
+| 腳本與部署範本 | `scripts/`、`deploy/` | 第一方 | MIT | 不進執行檔 |
+| 離線回測黃金集 | `internal/eval/testdata/golden/` 的 30 份 JSON | 第一方，合成與高度脫敏的案例 | MIT | 經 `internal/eval/case.go` 的 `//go:embed` 內嵌於原生 `cmd/sideeye`（供 `sideeye eval` 離線回測），不在 `cmd/sideeye-web` |
+| 第三方 Go 依賴 | `go.mod` 5 個直接依賴與 14 個間接依賴 | 各模組上游 | 各自授權，逐項聲明在 `THIRD_PARTY_NOTICES.md` | 出現在哪個執行檔的建置依賴圖見該檔 4.1，是否留存於成品見該檔第 5、6 節 |
 
 ## 2. 原創角色圖（6 張差分與 `character.json`）
 
@@ -171,9 +172,9 @@ SideEye 在使用者或營運者自行配置金鑰與端點時，才會呼叫 Op
 | `golang.org/x/sys` | v0.50.0 | `BSD-3-Clause` |
 | `modernc.org/sqlite` | v1.64.0 | `BSD-3-Clause` |
 
-間接依賴 14 個，授權為 `MIT`（4 個）、`BSD-3-Clause`（8 個）、`Apache-2.0`（1 個）與 `Unlicense OR BSD-3-Clause`（1 個）。依賴的程式碼轉譯與嵌入資料帶有額外授權（SQLite 公有領域、musl 的 MIT、GCC 與 glibc 與 Apple 標頭的生成檔檔頭、Windows 目標的 Public Suffix List MPL-2.0），完整例證見 `THIRD_PARTY_NOTICES.md` 第 5 節與 [`MYGO_SPIKE_NOTES.md`](MYGO_SPIKE_NOTES.md) 第 9.3 節。
+間接依賴 14 個，授權為 `MIT`（4 個）、`BSD-3-Clause`（8 個）、`Apache-2.0`（1 個）與 `Unlicense OR BSD-3-Clause`（1 個）。依賴的程式碼轉譯與嵌入資料帶有額外授權（SQLite 公有領域、musl 的 MIT、GCC 與 glibc 與 Apple 標頭的生成檔檔頭、Windows 目標的建置依賴圖有 Public Suffix List（MPL-2.0），但實測未留存於成品，另有 `purego` 自 Go 移植檔案的 BSD-3-Clause），完整例證見 `THIRD_PARTY_NOTICES.md` 第 5 節與 [`MYGO_SPIKE_NOTES.md`](MYGO_SPIKE_NOTES.md) 第 9.3 節。
 
-非 Go 的內容：`deploy/` 的 systemd 與 nginx 範本、`internal/setup/omp_extension.ts`、`scripts/` 與黃金集 JSON 都是第一方檔案，MIT；`omp_extension.ts` 只匯入 `node:` 內建模組，沒有 `package.json`；CI 用到 `actions/checkout@v4` 與 `actions/setup-go@v5`（MIT，只在 CI 執行）。本倉庫沒有 `adapters/` 目錄與任何 npm 依賴。
+非 Go 的內容：`deploy/` 的 systemd 與 nginx 範本、`internal/setup/omp_extension.ts`、`scripts/` 與黃金集 JSON 都是第一方檔案，MIT。其中只有 `omp_extension.ts`（`go:embed`）與黃金集 JSON（`go:embed`，30 份，2026-12-08 實測三個平台的 `cmd/sideeye` 都含，`cmd/sideeye-web` 不含）會進原生執行檔，`deploy/` 與 `scripts/` 不進；`omp_extension.ts` 只匯入 `node:` 內建模組，沒有 `package.json`；CI 用到 `actions/checkout@v4` 與 `actions/setup-go@v5`（MIT，只在 CI 執行）。本倉庫沒有 `adapters/` 目錄與任何 npm 依賴。
 
 ## 7. 未驗證與限制
 

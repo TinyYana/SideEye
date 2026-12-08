@@ -347,7 +347,7 @@ Windows 的通過標準：不要求卡片開啟時前景仍是 `notepad`，因�
 
 - 現行 `cmd/sideeye` 連結 `go.mod` 列出的 19 個模組（2026-12-08 以 `go list -deps` 重驗：darwin/arm64 18 個、windows/amd64 18 個、linux/amd64 16 個，聯集 19）。9.2 的 18 個是桌寵 GUI 納入前的探針盤點，之後新增 `BurntSushi/toml`。
 - 這 18 個第三方模組當時由 `internal/spike/uiprobe` 引入；GUI 實作後已由 `cmd/sideeye` 的正式程式連結，現況見上一點。
-- `golang.org/x/net/publicsuffix` 只出現在 `windows/amd64` 的依賴圖，`darwin/arm64` 與 `linux/amd64` 沒有。
+- `golang.org/x/net/publicsuffix` 只出現在 `windows/amd64` 的建置依賴圖，`darwin/arm64` 與 `linux/amd64` 沒有；2026-12-08 重驗，它在依賴圖中但沒有留存於 windows/amd64 成品（見 `THIRD_PARTY_NOTICES.md` 第 5.5 節）。
 
 ### 9.2 模組本身的授權（各模組根目錄 `LICENSE`）
 
@@ -370,7 +370,7 @@ Windows 的通過標準：不要求卡片開啟時前景仍是 `notepad`，因�
 | glibc 標頭（Linux 目標） | LGPL-2.1-or-later | libc `sys/types/types_linux_amd64.go` 約第 87 行 |
 | Apple 系統標頭（macOS 目標） | Apple Public Source License 1.1 或 2.0 | libc `limits/limits_darwin_arm64.go` 約第 205 行起（2.0）；sqlite `lib/sqlite_g_0000000000000003.go` 約第 68106 行（1.1） |
 | Ebitengine 的 Kage 著色器編譯器（`egoist/mygo/internal/shader`，三個平台都選入） | Apache-2.0；該子套件有自己的 `LICENSE`，且保留 Ebitengine 的版權聲明 | `doc.go` 說明它是 `github.com/hajimehoshi/ebiten` 的 `internal/shader` 與 `internal/shaderir`（指定提交 16f18b0）分支，供 mygo 編譯自己的著色器 |
-| Public Suffix List 嵌入資料（僅 Windows 目標） | MPL-2.0 | `golang.org/x/net/publicsuffix/table.go` 檔頭註明由 publicsuffix.org 清單的指定版本生成 |
+| Public Suffix List 嵌入資料（僅出現在 Windows 目標的建置依賴圖；2026-12-08 實測 windows/amd64 成品沒有該套件符號，也沒有其三個嵌入資料檔的內容，即未連結、未留存） | MPL-2.0 | `golang.org/x/net/publicsuffix/table.go` 檔頭註明由 publicsuffix.org 清單的指定版本生成 |
 
 說明：
 

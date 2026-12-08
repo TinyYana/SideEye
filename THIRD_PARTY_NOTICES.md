@@ -1,6 +1,6 @@
 # Third-party notices
 
-本檔是 SideEye 第三方聲明的權威版本：列出契約與技法借鑑、色票來源、`go.mod` 全部 19 個模組的版本與授權，以及隨依賴連結進執行檔的繼承聲明。SideEye 自己的程式與素材以 MIT 授權釋出，見根目錄 [`LICENSE`](LICENSE)，素材來源與產製流程見 [`docs/ASSETS_AND_LICENSES.md`](docs/ASSETS_AND_LICENSES.md)。
+本檔是 SideEye 第三方聲明的權威版本：列出契約與技法借鑑、色票來源、`go.mod` 全部 19 個模組的版本與授權，以及隨依賴進入建置的繼承聲明（每項註明是否真的留存在成品裡）。SideEye 自己的程式與素材以 MIT 授權釋出，見根目錄 [`LICENSE`](LICENSE)，素材來源與產製流程見 [`docs/ASSETS_AND_LICENSES.md`](docs/ASSETS_AND_LICENSES.md)。
 
 這是工程盤點，不是法律意見。盤點基準是 `go.mod` 當下的版本；升版時須重新核對本檔（見 `AGENTS.md` 的依賴升版規則）。授權識別碼與版權行都直接取自各模組在本機 Go module cache 的授權檔，不憑記憶填寫。授權檔裡的電子郵件位址一律省略，只留名稱。
 
@@ -93,7 +93,7 @@ SOFTWARE.
 |---|---|---|---|---|
 | `github.com/Cyenoch/mygoicons` | v0.3.0 | https://github.com/Cyenoch/mygoicons | `MIT` | `LICENSE`：Copyright (c) 2026 JGBingZi。另附 `THIRD_PARTY_NOTICES.md` 與 `licenses/`，見第 5 節 |
 | `github.com/dustin/go-humanize` | v1.1.0 | https://github.com/dustin/go-humanize | `MIT` | `LICENSE`：Copyright (c) 2005-2008 Dustin Sallings |
-| `github.com/ebitengine/purego` | v0.11.3 | https://github.com/ebitengine/purego | `Apache-2.0` | `LICENSE` 是未填版權行的 Apache 2.0 全文（201 行）。原始檔檔頭有 `SPDX-FileCopyrightText: <年份> The Ebitengine Authors`（出現的年份為 2022 至 2026）。無 `NOTICE` 檔 |
+| `github.com/ebitengine/purego` | v0.11.3 | https://github.com/ebitengine/purego | `Apache-2.0` | `LICENSE` 是未填版權行的 Apache 2.0 全文（201 行）。原始檔檔頭有 `SPDX-FileCopyrightText: <年份> The Ebitengine Authors`（出現的年份為 2022 至 2026）。無 `NOTICE` 檔。`internal/fakecgo` 等 27 個檔案另有 `Copyright <年份> The Go Authors` 檔頭（Go 專案的 `BSD-3-Clause`），見第 5.6 節 |
 | `github.com/go-text/typesetting` | v0.3.5 | https://github.com/go-text/typesetting | `Unlicense OR BSD-3-Clause` | `LICENSE` 原文：`SPDX-License-Identifier: Unlicense OR BSD-3-Clause`；BSD 版本為 Copyright 2021 The go-text authors。可擇一適用，本專案保守地依 BSD-3-Clause 條件保留聲明。子套件 `harfbuzz` 另有 MIT 授權檔，但 `go list -deps` 顯示未連結 |
 | `github.com/google/uuid` | v1.6.0 | https://github.com/google/uuid | `BSD-3-Clause` | `LICENSE`：Copyright (c) 2009,2014 Google Inc. All rights reserved. |
 | `github.com/mattn/go-isatty` | v0.0.24 | https://github.com/mattn/go-isatty | `MIT` | `LICENSE`（標題 `MIT License (Expat)`）：Copyright (c) Yasuhiro MATSUMOTO |
@@ -108,24 +108,24 @@ SOFTWARE.
 
 BSD-3-Clause 的判定方式：授權檔含三項條件，包含「Neither the name of ... may be used to endorse or promote products」一句，由 `grep -c 'Neither the name'` 逐檔確認。
 
-### 4.1 各模組連結到哪個執行檔
+### 4.1 各模組出現在哪個執行檔的建置依賴圖
 
-用 `go list -deps`（`CGO_ENABLED=0`）在 darwin/arm64、windows/amd64、linux/amd64 各跑一次得出。欄位順序為 d（darwin/arm64）、w（windows/amd64）、l（linux/amd64），`-` 表示該平台未連結。
+用 `go list -deps`（`CGO_ENABLED=0`）在 darwin/arm64、windows/amd64、linux/amd64 各跑一次得出。欄位順序為 d（darwin/arm64）、w（windows/amd64）、l（linux/amd64），`-` 表示該平台的依賴圖沒有它。出現在依賴圖不等於資料留存於成品：`mygoicons`（圖示資料）與 `golang.org/x/net` 的 `publicsuffix`（Public Suffix List 資料）都在依賴圖中，但成品沒有它們的符號與資料，見第 5.3、5.5 節。
 
 | 模組 | `cmd/sideeye` | `cmd/sideeye-web` |
 |---|---|---|
 | `BurntSushi/toml`、`Cyenoch/mygoui`、`Cyenoch/mygoicons`、`egoist/mygo`、`ebitengine/purego`、`go-text/typesetting` | dwl | 無 |
 | `golang.org/x/image`、`golang.org/x/text` | dwl | 無 |
-| `golang.org/x/net` | `-w-` | 無 |
+| `golang.org/x/net`（只有 `publicsuffix` 套件，資料未留存於成品，見 5.5） | `-w-` | 無 |
 | `golang.org/x/sys`、`modernc.org/sqlite`、`modernc.org/libc`、`modernc.org/mathutil`、`modernc.org/memory`、`dustin/go-humanize`、`remyoudompheng/bigfft` | dwl | dwl |
 | `google/uuid` | `d-l` | `d-l` |
 | `mattn/go-isatty`、`ncruces/go-strftime` | `dw-` | `dw-` |
 
 聯集為 `go.mod` 的 19 個模組全部。`go list -m all` 另外列出的模組（例如 MPL-2.0 的 `hashicorp/golang-lru/v2` v2.0.7）只存在於 module graph，沒有被任何目標平台編入，不在本檔逐項聲明範圍。判定方法是上述 `go list -deps` 的模組集合是否包含它。
 
-## 5. 隨依賴連結進執行檔的繼承聲明
+## 5. 隨依賴進入建置的繼承聲明
 
-下列內容是依賴自己帶的第三方聲明，經核對與 SideEye 的連結範圍相關。範圍限定為 2026-12-08 於 HEAD 以 `go build`（`CGO_ENABLED=0`）取得的 `cmd/sideeye`（darwin/arm64、windows/amd64、linux/amd64）與 `cmd/sideeye-web`（darwin/arm64），再以 `go tool nm` 檢查符號。
+下列內容是依賴自己帶的第三方聲明，經核對與 SideEye 的建置範圍相關。「在建置依賴圖中」（`go list -deps` 看得到）與「資料或符號留存在最終成品」是兩件事，各小節分別註明。範圍限定為 2026-12-08 於 HEAD 以 `go build`（`CGO_ENABLED=0`）取得的 `cmd/sideeye`（darwin/arm64、windows/amd64、linux/amd64）與 `cmd/sideeye-web`（darwin/arm64），再以 `go tool nm` 檢查符號。
 
 ### 5.1 `egoist/mygo` 內的 `plugins/loading`：loading.dev
 
@@ -161,7 +161,16 @@ BSD-3-Clause 的判定方式：授權檔含三項條件，包含「Neither the n
 
 ### 5.5 `golang.org/x/net/publicsuffix`：Public Suffix List
 
-只在 windows/amd64 的 `cmd/sideeye` 連結。`table.go` 檔頭註明由 publicsuffix.org 的 `public_suffix_list.dat` 指定提交生成，該清單資料為 MPL-2.0（出處見 [`docs/MYGO_SPIKE_NOTES.md`](docs/MYGO_SPIKE_NOTES.md) 第 9.3 節）。MPL-2.0 是檔案級 copyleft，只約束該清單資料本身，不影響其他程式碼。
+- 在建置依賴圖中：只有 windows/amd64 的 `cmd/sideeye`，由 `egoist/mygo/internal/contentrules` 匯入 `golang.org/x/net/publicsuffix`。`table.go` 檔頭註明由 publicsuffix.org 的 `public_suffix_list.dat` 指定提交生成，該清單資料為 MPL-2.0（出處見 [`docs/MYGO_SPIKE_NOTES.md`](docs/MYGO_SPIKE_NOTES.md) 第 9.3 節）。
+- 未連結、未留存於成品：2026-12-08 對 HEAD 建出的 windows/amd64 `cmd/sideeye` 實測，`go tool nm` 中沒有任何 `golang.org/x/net` 模組（不含 Go 標準函式庫自己的 vendor 副本）的符號；`publicsuffix/data/` 的三個嵌入資料檔（`text`、`nodes`、`children`）各取多段 32 位元組片段（分別 33、27、18 段）比對成品，命中皆為 0。也就是說連結器已把這個套件整個剔除，Windows 成品不含 Public Suffix List 資料。
+- 因此本專案目前沒有分發該清單資料；若日後該套件被實際用到，MPL-2.0 是檔案級 copyleft，只約束該清單資料本身，不影響其他程式碼，屆時須重新評估。
+
+### 5.6 `ebitengine/purego` 的 `internal/fakecgo`：移植自 Go 的檔案
+
+- `purego` 本身以 Apache-2.0 授權，但 `internal/fakecgo/` 是把 Go 的 `runtime/cgo` 以純 Go 與組合語言移植而成。模組內有 27 個非測試檔案（`internal/fakecgo/` 23 個，模組根目錄的 `abi_amd64.h`、`abi_arm64.h`、`abi_loong64.h`、`wincallback.go` 4 個）保留 Go 的檔頭：`Copyright <年份> The Go Authors. All rights reserved.`，以及「Use of this source code is governed by a BSD-style license that can be found in the LICENSE file.」。各檔年份為 2009、2010、2011、2012、2014、2015、2016、2020、2021、2022、2023 或 2026，例如 `asm_amd64.s` 為 2009、`asm_arm64.s` 為 2015、`go_linux.go` 為 2011。
+- 對應授權：Go 專案的 SPDX `BSD-3-Clause`，著作權人 The Go Authors。檔頭只寫「BSD-style license」，沒有 SPDX 識別碼，purego 模組也沒有附 Go 的 `LICENSE`（模組根目錄只有 Apache 2.0 的 `LICENSE`）；條款文字與 `golang.org/x/sys` 的 `LICENSE` 相同，全文見附錄 B。
+- 連結範圍（2026-12-08 於 HEAD 實測）：darwin/arm64 與 linux/amd64 的 `cmd/sideeye` 成品中，`go tool nm` 各有 44 筆 `github.com/ebitengine/purego/internal/fakecgo` 符號，linux/amd64 的 `go tool objdump -s '^crosscall2$'` 指向 `internal/fakecgo/asm_amd64.s`；windows/amd64 為 0 筆（該套件的建置條件為 `!cgo` 且僅限 darwin、freebsd、linux、netbsd）。`cmd/sideeye-web` 不含 purego。
+- 因此在 darwin 與 linux 分發 `cmd/sideeye` 時，除 purego 的 Apache-2.0 外，也要保留這份 Go 的 BSD-3-Clause 聲明。
 
 ## 6. 在依賴模組內，但 SideEye 沒有連結的素材
 
@@ -169,7 +178,7 @@ BSD-3-Clause 的判定方式：授權檔含三項條件，包含「Neither the n
 
 | 項目 | 所在模組 | 授權（取自該模組的聲明） | 為什麼不在成品內 |
 |---|---|---|---|
-| Cal Sans 字體（`fonts/CalSansVF.ttf` 與斜體） | `mygoui/fonts` | SIL OFL 1.1，Copyright 2021 The Cal Sans Project Authors | 套件 `mygoui/fonts` 未被匯入；`go tool nm | grep mygoui/fonts` 在三個平台建置都是 0 |
+| Cal Sans 字體：`mygoui` 模組內的 `fonts/CalSansVF.ttf` 與 `fonts/CalSansVF-Italic.ttf`（上游 `calcom/sans` 的路徑為 `fonts/calsans-cossui/CalSansVF.ttf` 與斜體版） | `mygoui/fonts` | SIL OFL 1.1，Copyright 2021 The Cal Sans Project Authors | 套件 `mygoui/fonts` 未被匯入；在 `go tool nm` 輸出中搜尋 `mygoui/fonts`，三個平台建置都是 0 筆 |
 | Paper Mono 字體 | `mygoui` 聲明中提到 | SIL OFL 1.1 | 該模組自述只是宿主可自行選用的來源，並未內嵌 |
 | Twemoji 圖形 | `mygoicons` 的 `twemoji` 套件 | CC-BY-4.0（圖形）與 MIT（程式） | `mygoui` 聲明自述「No Twemoji package is imported by this library」；SideEye 也未匯入 |
 | `rsc.io/qr` | `mygoui/content` | BSD-3-Clause | 非 `go.mod` 模組，且 SideEye 未匯入 `content`，`nm` 為 0 |
@@ -185,7 +194,7 @@ BSD-3-Clause 的判定方式：授權檔含三項條件，包含「Neither the n
 | `omp_extension.ts` | `internal/setup/` | SideEye 第一方範本，MIT。以 `go:embed` 內嵌，`sideeye setup` 才會寫到使用者的 OMP 擴充目錄。只匯入 `node:fs`、`node:http`、`node:os`、`node:path` 內建模組，無 `package.json`，沒有 npm 依賴 |
 | `scripts/*.sh`、`scripts/gen_tui.go` | `scripts/` | SideEye 第一方腳本，MIT。只用 bash、Go 標準函式庫與 `perl`（`verify-character-pack.sh` 的逾時保護），無外部套件 |
 | `actions/checkout@v4`、`actions/setup-go@v5` | `.github/workflows/ci.yml` | GitHub 官方 Actions，SPDX `MIT`，Copyright (c) 2018 GitHub, Inc. and contributors（2026-12-08 以 `gh api repos/<owner>/<repo>/license` 核對）。只在 CI 執行，不進成品 |
-| `internal/eval/testdata/golden/*.json` | `internal/eval/` | SideEye 第一方的脫敏黃金集案例（30 份），MIT |
+| `internal/eval/testdata/golden/*.json` | `internal/eval/` | SideEye 第一方的合成與高度脫敏黃金集案例（30 份），MIT。由 `internal/eval/case.go` 的 `//go:embed` 內嵌進 `cmd/sideeye`，供 `sideeye eval` 離線回測使用（2026-12-08 實測 darwin、windows、linux 三個 `cmd/sideeye` 成品皆含 30 份，`cmd/sideeye-web` 為 0 份）。不含第三方素材；公開衛生檢查涵蓋這些檔案，未命中個人路徑或私人信箱 |
 
 本倉庫沒有 `package.json`、`package-lock.json`、`node_modules` 或 `adapters/` 目錄。
 
