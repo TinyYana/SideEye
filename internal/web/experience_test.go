@@ -369,17 +369,34 @@ func TestCharacterManifestAndAssetServing(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil || rec.Code != http.StatusOK {
 		t.Fatalf("character = %d %v", rec.Code, err)
 	}
-	if m.Skin == "" || m.Canvas != 512 || m.HoldMS["side_eye"] == 0 {
+	if m.Source != "pack" || m.Skin != pet.SkinPNG || m.Canvas != 512 || m.HoldMS["side_eye"] == 0 || m.Model != characterAssetPrefix+"keshin/model.json" {
 		t.Fatalf("manifest = %+v", m)
 	}
 	for _, f := range m.Frames {
-		if r := doJSON(t, srv, http.MethodGet, f, nil); r.Code != http.StatusOK {
-			t.Fatalf("manifest lists %s but it returns %d", f, r.Code)
+		if r := doJSON(t, srv, http.MethodGet, f, nil); r.Code != http.StatusOK || !strings.HasPrefix(r.Header().Get("Content-Type"), "image/png") {
+			t.Fatalf("manifest lists %s but it returns %d (%s)", f, r.Code, r.Header().Get("Content-Type"))
 		}
 	}
-	if m.Model != "" {
-		if r := doJSON(t, srv, http.MethodGet, m.Model, nil); r.Code != http.StatusOK {
-			t.Fatalf("manifest lists model %s but it returns %d", m.Model, r.Code)
+	modelRec := doJSON(t, srv, http.MethodGet, m.Model, nil)
+	if modelRec.Code != http.StatusOK {
+		t.Fatalf("manifest lists model %s but it returns %d", m.Model, modelRec.Code)
+	}
+	var model struct {
+		Schema      int                         `json:"schema"`
+		Base        []string                    `json:"base"`
+		Layers      []struct{ ID, Src string }  `json:"layers"`
+		Expressions map[string]json.RawMessage  `json:"expressions"`
+	}
+	if err := json.Unmarshal(modelRec.Body.Bytes(), &model); err != nil {
+		t.Fatalf("decode model.json: %v", err)
+	}
+	if model.Schema != 1 || len(model.Base) == 0 || len(model.Layers) < 20 || len(model.Expressions) == 0 {
+		t.Fatalf("unexpected model structure: schema=%d base=%d layers=%d exprs=%d", model.Schema, len(model.Base), len(model.Layers), len(model.Expressions))
+	}
+	for _, l := range model.Layers {
+		partURL := characterAssetPrefix + "keshin/parts/" + l.Src
+		if r := doJSON(t, srv, http.MethodGet, partURL, nil); r.Code != http.StatusOK || !strings.HasPrefix(r.Header().Get("Content-Type"), "image/png") {
+			t.Fatalf("model layer %s (%s) returns %d (%s)", l.ID, partURL, r.Code, r.Header().Get("Content-Type"))
 		}
 	}
 	for _, bad := range []string{"/assets/characters/default/../../go.mod", "/assets/characters/default/notes.txt", "/assets/characters/default/missing.png", "/assets/characters/default/"} {

@@ -206,9 +206,12 @@
     motionMq.addEventListener('change', function () { dirty = true; schedule(); });
     wireDrag();
     schedule();
-    // 角色包載入完成後才升級 2D 皮膚；載入失敗就維持內建向量皮膚，不丟錯
-    return opts.manifest ? Promise.all([SE.skins.loadFrames(opts.manifest), SE.skins.loadParts(opts.manifest)]).then(function (r) {
-      skins.frames = r[0] || null; skins.parts = r[1] || null;
+    // 優先載入分件模型，缺分件時才下載整張差分圖，載入失敗就維持內建向量皮膚，不丟錯
+    return opts.manifest ? SE.skins.loadParts(opts.manifest).then(function (parts) {
+      skins.parts = parts || null;
+      return parts ? null : SE.skins.loadFrames(opts.manifest);
+    }).then(function (frames) {
+      skins.frames = frames || null;
       if (skinKey === '2d') { skin = pickSkin(); layout(); }
     }) : Promise.resolve();
   }
