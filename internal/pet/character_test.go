@@ -11,16 +11,6 @@ import (
 	"time"
 )
 
-func TestDefaultCharacterPack(t *testing.T) {
-	c, err := Load(filepath.Join("..", "..", "assets", "characters", "default"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.Skin != SkinVector || c.HoldMS["side_eye"] != 1500 {
-		t.Fatalf("unexpected default pack: %+v", c)
-	}
-}
-
 const base = `{"schema":1,"id":"x","name":"X","voice":"mentor","canvas":512,"skin":"vector_eyes"%s}`
 
 func TestParseRejects(t *testing.T) {

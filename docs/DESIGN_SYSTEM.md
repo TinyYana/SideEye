@@ -106,21 +106,25 @@ Detail Card（ELI5，零廢話，段落順序固定）：
 
 ## 6. 6 張 `512×512` PNG 差分
 
-`skin` 為 `png` 時，角色包需要下列 6 張，載入時由 `internal/pet` 驗證存在、為 PNG、尺寸 512×512、像素資料完整（一次解碼一張並立即丟棄）。驗證後不常駐任何像素：`SpriteRenderer` 在要畫時才解碼，最多同時常駐 2 張（目前姿勢加 crossfade 的上一姿勢，穩態為目前姿勢加 `blink`），`internal/gui` 的 GPU 位圖依 `Frame.Retain` 同步釋放，畫過兩次後再呼叫 `ReleasePixels` 丟掉 CPU 拷貝。驗證後檔案若被刪或損壞，第一次用到時永久退回向量保底。
+`skin` 為 `png` 時，角色包需要下列六個必要狀態鍵。檔名由 `character.json` 指定，多個狀態可共用一個檔案。`internal/pet` 逐張解碼以驗證檔案存在、為 PNG、尺寸 512×512 且像素資料完整，驗證後立即丟棄像素。
 
-| 檔名（`frames` 鍵） | 用途 |
-|---|---|
-| `calm` | Lv.0 預設 |
-| `curious` | Lv.2 |
-| `side_eye` | Lv.1，瞥向一側 |
-| `alert` | Lv.3 |
-| `blink` | 眨眼瞬間 |
-| `sleep` | 閒置過久或使用者離開，完全靜止 |
+`SpriteRenderer` 在要畫時才解碼，最多同時常駐 2 張。淡入時保留目前與上一個姿勢，穩態保留目前姿勢與 `blink`，播放選用嘴型時則保留開、閉兩張。`internal/gui` 依 `Frame.Retain` 同步釋放 GPU 位圖，畫過兩次後呼叫 `ReleasePixels` 丟掉 CPU 拷貝。驗證後檔案若被刪或損壞，第一次用到時永久退回向量保底。
+
+| `frames` 鍵 | SideEye 預設角色檔名 | 用途 |
+|---|---|---|
+| `calm` | `idle_open.png` | Lv.0 預設 |
+| `curious` | `curious.png` | Lv.2 |
+| `side_eye` | `side_eye.png` | Lv.1，瞥向一側 |
+| `alert` | `talk_open.png` | Lv.3 |
+| `blink` | `idle_blink.png` | 眨眼瞬間 |
+| `sleep` | `idle_blink.png` | 閒置或使用者離開時靜止 |
+| `talk`（選用） | `talk_open.png` | 待機神情的說話差分 |
+| `smug`（選用） | `smug.png` | Web 表情覆寫 |
 
 硬規格：
 
 - 8-bit RGBA、sRGB、透明背景，邊緣為預乘 alpha 安全（無白邊）。
-- 6 張共用同一個錨點：角色底部基線與水平中心完全一致，四周保留至少 32px 透明安全邊。
+- 預設半身像的胸口裁切線貼底，上方與左右各留 12–15% 的透明安全邊。六張圖的 alpha 遮罩逐像素一致。
 - 差分只出現在臉部區域。非臉部像素與 `calm` 完全相同。
 
 產圖對齊流程（離線，在開發者機器上做，不進執行檔）：
@@ -131,7 +135,7 @@ Detail Card（ELI5，零廢話，段落順序固定）：
 4. 以洋蔥皮疊圖逐張檢查錨點，再比對非臉部像素與 `calm` 的差異。
 5. 放進角色包目錄，執行 `go test ./internal/pet`。
 
-目前已機械化的只有檔案存在、可解碼為 PNG 與尺寸；非臉部像素差異檢查等有真實 PNG 時在 M3 補上。
+`bash scripts/verify-character-pack.sh` 會檢查預設角色的 RGBA 格式、透明輪廓、像素對齊、Go 載入與分件重組。分件座標和眼睛動作見 [角色包說明](../assets/characters/default/README.md)。
 
 ## 7. 動效規格
 
@@ -158,7 +162,7 @@ Detail Card（ELI5，零廢話，段落順序固定）：
 
 ## 8. 內建向量保底皮膚
 
-`skin` 為 `vector_eyes` 時不需要任何圖檔，程式用幾何圖形畫出 Q 版二頭身角色。這是預設角色包，也是 PNG 載入失敗時的退路。列舉值 `vector_eyes` 沿用，避免 `character.json` 的 schema 跟著改。實作是 `internal/pet` 的 `VectorRenderer`，輸出純資料的繪製指令，座標以 `512×512` 畫布為準。
+`skin` 為 `vector_eyes` 時不需要任何圖檔，程式用幾何圖形畫出 Q 版二頭身角色。未指定角色包目錄，或 PNG 角色包載入失敗時，會使用這個內建皮膚。實作是 `internal/pet` 的 `VectorRenderer`，輸出純資料的繪製指令，座標以 `512×512` 畫布為準。
 
 形體（固定格線，靜態座標全部落在 4 的倍數上，由 `render_test.go` 檢查）：
 
