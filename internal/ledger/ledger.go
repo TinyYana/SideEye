@@ -59,6 +59,10 @@ type Options struct {
 	NotesDir string
 	// CandidatesDir 是 false_positive 匯出回歸候選的目錄；預設為資料庫所在目錄下的 regressions。
 	CandidatesDir string
+	// ADRDir 是 Shadow ADR 匯出的預設目錄；預設為資料庫所在目錄下的 adr。
+	ADRDir string
+	// DraftsDir 是 AGENTS.md 草稿的預設目錄；預設為資料庫所在目錄下的 drafts。
+	DraftsDir string
 	// Home 用於去識別化：以此為前綴的路徑換成 ~。空值時取 os.UserHomeDir。
 	Home    string
 	Timeout time.Duration
@@ -150,6 +154,12 @@ func Open(path string, opts Options) (*Ledger, error) {
 	}
 	if opts.CandidatesDir == "" {
 		opts.CandidatesDir = filepath.Join(dir, "regressions")
+	}
+	if opts.ADRDir == "" {
+		opts.ADRDir = filepath.Join(dir, "adr")
+	}
+	if opts.DraftsDir == "" {
+		opts.DraftsDir = filepath.Join(dir, "drafts")
 	}
 	if opts.Home == "" {
 		opts.Home, _ = os.UserHomeDir()

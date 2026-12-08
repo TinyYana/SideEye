@@ -1,4 +1,4 @@
-// Command sideeye 是單一執行檔：預設啟動桌寵，子命令 emit／serve／eval／setup 供 adapter 與維運使用。
+// Command sideeye 是單一執行檔：預設啟動桌寵，子命令 emit／serve／eval／setup／ledger 供 adapter 與維運使用。
 package main
 
 import (
@@ -33,13 +33,15 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return evalCmd(args[1:], stdout, stderr)
 	case "tui-preview":
 		return tuiPreviewCmd(args[1:], stdout, stderr)
+	case "ledger":
+		return ledgerCmd(args[1:], stdout, stderr)
 	case "":
 		return desktop(args, stderr)
 	default:
 		if strings.HasPrefix(cmd, "-") { // 裸 sideeye 加旗標，例如 sideeye --no-gui
 			return desktop(args, stderr)
 		}
-		fmt.Fprintf(stderr, "sideeye: 未知子命令 %q。可用：version、emit、serve、eval、setup、tui-preview，不帶參數啟動桌寵\n", cmd)
+		fmt.Fprintf(stderr, "sideeye: 未知子命令 %q。可用：version、emit、serve、eval、setup、tui-preview、ledger，不帶參數啟動桌寵\n", cmd)
 		return 2
 	}
 }

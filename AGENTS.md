@@ -25,7 +25,7 @@
 
 | 路徑 | 職責 |
 |---|---|
-| `cmd/sideeye/` | 子命令路由：預設桌寵 GUI（`--no-gui` 退回純伺服器）、`emit`、`serve`（預設無 GUI，`--pet` 開桌寵）、`eval`、`setup`、`tui-preview`、`version` |
+| `cmd/sideeye/` | 子命令路由：預設桌寵 GUI（`--no-gui` 退回純伺服器）、`emit`、`serve`（預設無 GUI，`--pet` 開桌寵）、`eval`、`setup`、`tui-preview`、`ledger`（查詢與匯出決策帳本，不啟動 GUI）、`version` |
 | `cmd/sideeye-web/` | 公開 Web 體驗殼獨立入口，只單向引用 `internal/web` |
 | `internal/web/` | 公開 Web 體驗殼 HTTP 伺服器：免金鑰劇本回放（走真實稽核與防線）、零工具沙盒代理、補修／回饋／觀察者紀錄 API、角色包 manifest 與每日限流 |
 | `web/` | 零打包依賴單頁前端（HTML/CSS/Vanilla JS，分檔載入）與 Go `embed.FS` |
@@ -44,7 +44,7 @@
 | `internal/eval/` | Layer 4 離線黃金集回測：內建 25 份脫敏案例驅動完整真實管線，輸出 Precision、幻覺漏出率、靜默率與耗時 |
 | `internal/pipeline/` | 依 session_id 串接稽核日誌、雙階段審查、防線與 mood 狀態機 |
 | `internal/pet/` | 角色包契約、4 級 mood 狀態機、`CharacterRenderer`（Sprite 差分與極簡狀態圓標 `OrbRenderer`）、無頭視窗控制器與焦點守衛 |
-| `internal/ledger/` | 決策帳本：歸檔、我原本就知道、這是誤報、忽略四個出口與去識別化匯出 |
+| `internal/ledger/` | 決策帳本：歸檔、我原本就知道、這是誤報、忽略四個出口、去識別化匯出、Shadow ADR 與 `AGENTS.md` 草稿（只建新檔，絕不改寫專案的 `AGENTS.md`） |
 | `internal/tui/` | 同源半塊字符包（`tui.json`）驗證與終端 ANSI 24-bit truecolor 渲染 |
 | `internal/gui/` | mygo 與 mygoui 綁定的桌寵視窗與 Detail Card，只有 `cmd/sideeye` 可引用 |
 | `internal/spike/uiprobe/` | 依賴探針，M2 落地後清理 |

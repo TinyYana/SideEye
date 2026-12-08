@@ -7,7 +7,7 @@
 
 SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognitive Observer）。對標 Claude Code 官方外掛 `cc-plugin-you-should-know`，並加上原生桌寵（Neuro-sama 式微表情與吐槽節奏）作為周邊視覺通道。同一份程式另規劃公開 Web Demo 體驗殼，架構見 `ARCHITECTURE.md`。
 
-目前進度：`sideeye version`、`emit`（含有上限的 stdin 與 HTTP 轉發）、`serve`（M1 過渡的無 GUI 事件伺服器）與 `setup`（Codex hooks 與 OMP 擴充的非破壞式冪等掛載）、本機事件協定與伺服器、JSONL 增量讀取、Codex 與 OMP 上游輸入的正規化、`internal/jsonx`、`internal/audit`、`internal/pipeline`、`internal/provider`、`internal/observer`（Stage 1/2、Layer 2 Gate、Layer 3 Critic）、`internal/eval` 與 `sideeye eval`（Layer 4 離線黃金集回測）、`internal/pet` 的契約型別、`CharacterRenderer` 表現層（`SpriteRenderer` 與極端無圖邊界 `OrbRenderer`）、無頭視窗控制器與焦點守衛、`internal/gui`（mygo 與 mygoui 綁定的桌寵視窗與 Detail Card）、`internal/ledger`（四個回饋出口的決策帳本）、依賴探針 `internal/spike/uiprobe` 與 macOS 視窗 Spike `internal/spike/windowprobe`（實測結果見 `MYGO_SPIKE_NOTES.md` 7.5）已實作。桌寵與 Detail Card 的邏輯都有無頭單元測試，有頭的實機驗證（雙視窗、焦點歸還、截圖、記憶體與 FPS）尚未執行，一律標為待實測。Harness 反哺草稿與 `KeshinRenderer` 接線是規劃，依第 8 節里程碑推進。
+目前進度：`sideeye version`、`emit`（含有上限的 stdin 與 HTTP 轉發）、`serve`（預設無 GUI 的常駐實例）、`setup`（Codex hooks 與 OMP 擴充的非破壞式冪等掛載）、`tui-preview`（終端半塊字符預覽）與 `ledger`（專案決策帳本查詢與匯出）、本機事件協定與伺服器、JSONL 增量讀取、Codex 與 OMP 上游輸入的正規化、`internal/jsonx`、`internal/audit`、`internal/pipeline`、`internal/provider`、`internal/observer`（Stage 1/2、Layer 2 Gate、Layer 3 Critic）、`internal/eval` 與 `sideeye eval`（Layer 4 離線黃金集回測）、`internal/pet` 的契約型別、`CharacterRenderer` 表現層（`SpriteRenderer` 與極端無圖邊界 `OrbRenderer`）、無頭視窗控制器與焦點守衛、`internal/gui`（mygo 與 mygoui 綁定的桌寵視窗與 Detail Card）、`internal/ledger`（四個回饋出口、Shadow ADR 匯出與 Harness 反哺草稿的決策帳本）、`internal/tui`、公開 Web 體驗殼（`cmd/sideeye-web`、`internal/web`、`web/`，含 Keshin 2D 前端接線）、依賴探針 `internal/spike/uiprobe` 與 macOS 視窗 Spike `internal/spike/windowprobe`（實測結果見 `MYGO_SPIKE_NOTES.md` 7.5）已實作。桌寵與 Detail Card 的邏輯都有無頭單元測試，有頭的實機驗證（雙視窗、焦點歸還、截圖、記憶體與 FPS）尚未執行，一律標為待實測。公開 Web 體驗殼目前只有無頭後端的 `httptest` 測試，瀏覽器目視與公開部署待實測；Windows 11 與真實模型（`eval --live`）同樣待實測。
 
 ### 1.1 雙訊號
 
@@ -43,7 +43,9 @@ SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognit
 | `sideeye` | GUI 常駐模式：本機事件伺服器、審查管線、桌寵與 Detail Card。`--no-gui` 退回純伺服器 |
 | `sideeye emit --source <name> --event <type>` | 無 GUI，數毫秒內結束。事件由旗標識別，不等待 `stdin` EOF；M1 起再有上限地讀 `stdin` 轉發給本機常駐實例 |
 | `sideeye serve` | 預設無 GUI 的常駐實例（CI、遠端與測試用）。加 `--pet` 等同裸 `sideeye` |
-| `sideeye eval` | 離線黃金集回測 |
+| `sideeye eval` | 離線黃金集回測，`--live` 才切真實模型（待實測） |
+| `sideeye tui-preview` | 以終端 24-bit 半塊字符預覽內嵌預設或 `--character` 指定的角色（`--pose`、`--mood`、`--all`），不開視窗 |
+| `sideeye ledger` | 查詢與匯出專案決策帳本：列出、Shadow ADR、AGENTS.md 草稿，見第 6 節；不啟動 GUI 與常駐實例 |
 | `sideeye setup` | 安裝掛載。使用者主動執行才寫 adapter 設定（1.2 的唯一寫入例外），冪等且非破壞式 |
 | `sideeye version` | 版本 |
 
@@ -266,9 +268,9 @@ Claude Code、Antigravity、Custom Bot API 都走同一個 `POST /v1/events`，�
 
 資料放 `~/.sideeye/sideeye.db`（SQLite，預設 `modernc.org/sqlite`，純 Go），設定放 `~/.sideeye/config.toml`。
 
-1. **專案級決策帳本（Shadow ADR）**：依 `cwd` 彙整同專案的 `heads_up` 與其處置。
+1. **專案級決策帳本（Shadow ADR）**：依 `cwd` 彙整同專案的訊號與其處置，`sideeye ledger --export-adr` 匯出。
 2. **個人知識庫匯出**：標準 Markdown，含 YAML frontmatter（`tag`、`topic_key`、`cwd`、`date`、`attribution`），可直接寫入 Obsidian 的 `Knowledge/`。
-3. **Harness 規則反哺**：同 repo 跨 session 同一 `topic_key` 連續觸發至少 2 次，草擬一則 `AGENTS.md` 防呆條目，只產生草稿檔，不直接改 repo。
+3. **Harness 規則反哺**：同 repo 同一 `topic_key` 至少 2 次獨立觸發（可跨 session），草擬一則 `AGENTS.md` 防呆條目，`sideeye ledger --export-drafts` 只產生草稿檔，不直接改 repo。
 
 回饋列：
 
@@ -286,12 +288,30 @@ Claude Code、Antigravity、Custom Bot API 都走同一個 `POST /v1/events`，�
 - `knew_this`：正規化後的 `topic_key` 寫入 `suppressed_topics`，同時加入 Layer 2 閘門的抑噪名單（丟棄原因 `suppressed`，發生在 Critic 之前，不浪費模型呼叫）。名單在啟動時從帳本載回，跨重啟有效。
 - `false_positive`：匯出到 `--regressions-dir` 的 `fp-YYYYMMDD-<topic_key>.json`（權限 `0600`），固定 `expect: silent`。去識別化規則：cwd 前綴換成 `.`，家目錄與其他使用者目錄換成 `~`，剝除私鑰區塊、`ghp_`、`sk-`、`AKIA`、`xox`、JWT、`Bearer` 權杖、URL 內嵌密碼、`key=value` 形式的密鑰與信箱。候選只帶卡片欄位，要變成 `internal/eval` 的黃金案例時，由維護者補上 transcript 切片。
 - `dismiss`：`session_backoff` 記錄該 session 的退避等級，間隔依序為 6、10、16 步並停在 16，以 session 為單位。管線以 `SetReviewEvery` 套用；session 重啟後第一次出現時從帳本載回。
+`sideeye ledger` 與匯出（`internal/ledger` 的 `Records`、`ExportADR`、`RuleCandidates`、`ExportDrafts`）：
+
+| 旗標 | 作用 |
+|---|---|
+| `--db` | 資料庫路徑，預設 `SIDEEYE_HOME/sideeye.db`。檔案不存在時只說明尚無帳本並 exit 0，不替使用者建立 |
+| `--cwd` | 專案目錄，預設目前工作目錄；尾端路徑分隔符視為同一專案，不同 `cwd` 完全互不混入 |
+| `--limit`、`--format text\|json\|markdown` | 列出最新幾筆（0 為全部，由舊到新）與輸出格式；markdown 就是 Shadow ADR。標題、查證與證據輸出前先剝除密鑰與使用者目錄 |
+| `--export-adr <dir\|file.md>` | 匯出 Shadow ADR。目錄：`adr-YYYY-MM-DD-<專案名>.md`，撞名加 `-2`、`-3`。`.md` 結尾視為完整路徑，已存在就失敗（exit 1）；不接受 `AGENTS.md`、`CLAUDE.md` 檔名 |
+| `--export-drafts`、`--drafts-dir`、`--threshold` | 匯出草稿到 `SIDEEYE_HOME/drafts`（或 `--drafts-dir`），檔名 `agents-draft-YYYY-MM-DD-<專案名>.md`；門檻預設 2 |
+
+- Shadow ADR 是 Markdown：YAML frontmatter（`kind: shadow_adr`、`cwd`、`generated`、`entries`）加每筆一節。每節含時間（UTC）、處置、分類、歸屬、嚴重度、`topic_key`、session、`verify_action` 與逐字證據節錄（超過 300 字截斷，內文先剝除密鑰格式）。
+- 草稿的「獨立觸發」：同 `cwd`、正規化後同一 `topic_key` 的帳本列，不含「這是誤報」；同 session 內證據逐字相同的重複列（例如連按忽略）只算一次。次數達門檻才入選，次數多的在前。每個主題輸出觸發次數、涉及 session 數、歸屬與一則單行可複貼條目（最近的標題，加最近一次的 `verify_action`），條目已去識別化。
+- 兩種匯出都在 `ledger.lock` 內用 `O_EXCL` 只建立新檔，不覆寫、不追加、不跟隨既有符號連結；沒有紀錄或沒有達標主題時不建立任何檔案或目錄，exit 0 並說明。絕不改寫目標專案的 `AGENTS.md`。
+- exit code：0 成功（含沒有資料）、1 執行失敗（資料庫損毀、匯出失敗或目標已存在）、2 用法錯誤。
+
 - 四個動作成功後都會 `Pipeline.Ack`（mood 回 Lv.0）。帳本失敗時管線狀態不動，卡片顯示失敗並保持開啟，使用者可重試。回饋在背景 goroutine 執行，不卡 UI 執行緒。
 
 ## 7. 目錄與模組邊界
 
 ```
-cmd/sideeye/            子命令路由
+cmd/sideeye/            子命令路由（emit、serve、eval、setup、tui-preview、ledger、桌寵常駐）
+cmd/sideeye-web/        公開 Web 體驗殼獨立入口，只單向引用 internal/web
+internal/web/           公開 Web 體驗殼 HTTP 伺服器：劇本回放、零工具沙盒代理、回饋 API、限流
+web/                    零打包依賴單頁前端與 embed.FS
 internal/protocol/      事件與 runtime.json 型別、SessionSource 與背景過濾
 internal/server/        本機事件伺服器：loopback／UDS、Bearer Token、請求上限
 internal/config/        config.toml 與資料目錄路徑
@@ -300,17 +320,21 @@ internal/lockfile/      runtime 與設定檔的跨程序所有權鎖
 internal/adapter/       Codex／OMP 上游輸入正規化
 internal/setup/         Codex hooks 與 OMP 擴充的冪等掛載
 internal/jsonx/          自有 schema 的嚴格 JSON 解碼：大小上限、拒絕未知欄位與尾隨內容
+internal/audit/         Layer 1 稽核日誌渲染、append-only SQLite 步驟與 JSONL checkpoint
+internal/provider/      LLM Provider 介面與 OpenAI-compatible client
+internal/pipeline/      依 session_id 串接稽核、雙階段審查、防線與 mood 狀態機
 internal/observer/      Stage 1/2 輸出契約、prompt、Layer 2 確定性閘門與 Layer 3 Critic
 internal/eval/          Layer 4 離線黃金集回測與內嵌 25 份合成案例
 internal/pet/           角色包契約、mood 狀態機、CharacterRenderer（Sprite 與極簡狀態圓標 Orb）、無頭視窗控制器與焦點守衛
-internal/ledger/        決策帳本：歸檔、我原本就知道、這是誤報、忽略四個出口與去識別化匯出
+internal/ledger/        決策帳本：四個出口、去識別化匯出、Shadow ADR 與 AGENTS.md 草稿
+internal/tui/           同源半塊字符包（tui.json）驗證與終端 ANSI 渲染
 internal/gui/           mygo 與 mygoui 綁定：桌寵視窗與 Detail Card（只有 cmd/sideeye 可引用）
 internal/spike/uiprobe/ 依賴探針，M2 落地後清理
 internal/spike/windowprobe/ 透明穿透與 Panel 焦點 Spike，M2 落地後清理
 assets/characters/      角色包
 ```
 
-依賴方向：`gui` 引用 `ledger`、`observer`、`pet`，並且是唯一引用 mygo 與 mygoui 的內部套件（`scripts/harness-lint.sh` 強制 Web 殼、`pet`、`ledger`、`observer`、`pipeline`、`eval` 的依賴樹不含它們）；`ledger` 引用 `observer`、`lockfile`；`pipeline` 引用 `audit`、`observer`、`provider`、`pet`、`protocol`、`adapter`、`jsonl`；`eval` 引用 `audit`、`observer`、`pipeline`、`pet`、`protocol`、`provider`；`observer` 引用 `pet`（mood 列舉）；`protocol`、`observer` 只引用 `jsonx`，`pet` 引用 `jsonx` 與 `assets`；`server`、`adapter` 引用 `protocol`；`jsonx` 與 `assets` 不引用其他內部套件。
+依賴方向：`cmd/sideeye-web` 引用 `internal/web`，`internal/web` 單向引用 `audit`、`observer`、`pipeline`、`provider`、`pet`、`protocol`、`jsonx`、`assets` 與 `web`，`cmd/sideeye` 不得反向引用它們；`gui` 引用 `ledger`、`observer`、`pet`，並且是唯一引用 mygo 與 mygoui 的內部套件（`scripts/harness-lint.sh` 強制 Web 殼、`pet`、`ledger`、`observer`、`pipeline`、`eval` 的依賴樹不含它們）；`ledger` 引用 `observer`、`lockfile`；`pipeline` 引用 `audit`、`observer`、`provider`、`pet`、`protocol`、`adapter`、`jsonl`；`eval` 引用 `audit`、`observer`、`pipeline`、`pet`、`protocol`、`provider`；`observer` 引用 `pet`（mood 列舉）；`protocol`、`observer` 只引用 `jsonx`，`pet` 引用 `jsonx` 與 `assets`；`server`、`adapter` 引用 `protocol`；`jsonx` 與 `assets` 不引用其他內部套件。
 
 ## 8. 里程碑
 
@@ -321,7 +345,7 @@ assets/characters/      角色包
 | M1 | 事件伺服器與 `runtime.json`、`emit` 轉發、Codex adapter 與 `setup` 合併、Stage 1/2 與閘門第 1、2 層、桌寵骨架與氣泡；透明穿透 Spike（macOS 已完成，Windows 11 待補測） | Codex 對話能在桌寵上看到一則有據的氣泡；Windows 11 的 Spike 結論寫回 `MYGO_SPIKE_NOTES.md` |
 | M1.5 | Detail Card 雙視窗、回饋列、SQLite 帳本、Critic 層、OMP adapter；焦點歸還 Spike（2.3，macOS 已完成，Windows 11 待補測） | 4 個回饋按鈕都落到資料庫；Detail Card 的鍵盤焦點歸還行為在 Windows 11 實測並寫回 `MYGO_SPIKE_NOTES.md` |
 | M1-C | Layer 4 `sideeye eval`、25 份離線黃金集與 CLI 回歸；Stage 1/2、Layer 2 Gate 與 Layer 3 Critic 的防線實測 | 三項硬門檻在 25 份黃金集上通過（已完成，數字見 `ARCHITECTURE.md` 4.3） |
-| M2 | 原生桌寵表現層與雙視窗整合（`CharacterRenderer`、`SpriteRenderer`、內嵌原創 6 差分預設＋保底、極端無圖 `OrbRenderer`、`internal/gui`）、三出口帳本匯出；Harness 反哺草稿；公開 Web Demo 體驗殼（見 `ARCHITECTURE.md`） | 無頭邏輯與接線已落地；實機有頭驗證通過，公開 Demo 網址可用 |
+| M2 | 原生桌寵表現層與雙視窗整合（`CharacterRenderer`、`SpriteRenderer`、內嵌原創 6 差分預設＋保底、極端無圖 `OrbRenderer`、`internal/gui`）、三出口帳本匯出（含 `sideeye ledger` 的 Shadow ADR 與 Harness 反哺草稿）；公開 Web Demo 體驗殼（見 `ARCHITECTURE.md`） | 無頭邏輯、CLI 與接線已落地；實機有頭驗證通過，公開 Demo 網址可用（兩者待實測） |
 | M3 | PNG 差分皮膚、Claude Code 與 Antigravity adapter、Orca 插件邊界整理 | 依 `DESIGN_SYSTEM.md` 的 6 張差分載入通過 |
 
 ## 9. 未決事項
@@ -330,10 +354,11 @@ assets/characters/      角色包
 - Critic 3 題的最終措辭。
 - 實機有頭驗證（另一台機器）：雙視窗點擊與穿透、四條關卡路徑的焦點歸還、守衛閃爍是否改善、待機 `phys_footprint` 是否仍小於 50 MB、待機 FPS 是否落在 15 至 20、游標微追隨、PNG 皮膚在 `phys_footprint` 的增量。
 - Windows 11 的待機記憶體、CPU 與 FPS 實測值。
-- `KeshinRenderer` Web 接線、動態和桌面目視驗收。分件契約與來源授權已核對。
+- `KeshinRenderer` 的瀏覽器動態與桌面目視驗收。Web 端已接線（`web/skins.js` 讀 `keshin/model.json` 第 1 版），分件契約與來源授權已核對；原生 GPU 分件路徑仍規劃中。
 - Panel 守衛閃爍與焦點交接空窗的優化，或上游 PR。
 - Provider 參數對照（推理強度、快取）向官方文件核對。
 - `emit` 的 `stdin` 轉發（上限、逾時）與各宿主對 hook stdout 的處理，M1 實測。
 - Windows 上 Codex 執行 hook 的 shell 與 `: sideeye-hook-form=1;` 標記的對應形式。
 - Codex v0.174 上游 JSONL fixture 取得。
-- `modernc.org/sqlite` 與 mygo 內建 `plugins/sqlite`（Zig 原生模組，預建二進位）二選一，見 `MYGO_SPIKE_NOTES.md`。
+- SQLite：目前稽核日誌與帳本都用 `modernc.org/sqlite`（已落地）。與 mygo 內建 `plugins/sqlite`（Zig 原生模組，預建二進位）的體積與記憶體比較尚未實測，見 `MYGO_SPIKE_NOTES.md`。
+- Windows 11 的 `sideeye ledger` 路徑處理（反斜線 `cwd`）與真實模型 `--live` 回測尚未實測。
