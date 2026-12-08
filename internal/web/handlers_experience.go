@@ -31,6 +31,7 @@ type CharacterManifest struct {
 	HoldMS map[string]int    `json:"hold_ms"`
 	Frames map[string]string `json:"frames,omitempty"`
 	Model  string            `json:"model,omitempty"`
+	TUI    string            `json:"tui,omitempty"`
 	Source string            `json:"source"` // pack 或 builtin
 }
 
@@ -97,6 +98,11 @@ func loadCharacterManifest(fsys fs.FS) CharacterManifest {
 		if data, err := fs.ReadFile(fsys, name); err == nil && json.Valid(data) {
 			m.Model = characterAssetPrefix + name
 			break
+		}
+	}
+	if info, err := fs.Stat(fsys, "tui.json"); err == nil && !info.IsDir() && info.Size() <= maxModelJSONBytes {
+		if data, err := fs.ReadFile(fsys, "tui.json"); err == nil && json.Valid(data) {
+			m.TUI = characterAssetPrefix + "tui.json"
 		}
 	}
 	return m

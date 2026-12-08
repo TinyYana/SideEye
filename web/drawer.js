@@ -4,7 +4,7 @@
   'use strict';
   var SE = (window.SE = window.SE || {});
   var $ = function (id) { return document.getElementById(id); };
-  var drawer, opener, scrim, getSession, getToken, getSessionGen, reqSeq = 0, renderedSid = '', renderedGen = -1, lastKind = 'vector';
+  var drawer, opener, scrim, getSession, getToken, getSessionGen, reqSeq = 0, renderedSid = '', renderedGen = -1, lastKind = 'orb';
   var EMPTY_MSG = '還沒有判定軌跡，完成一個任務後會出現在這裡';
 
   var GATE = { passed: '通過', dropped: '丟棄', skipped: '未觸發' };
@@ -15,8 +15,8 @@
     provider: '模型沒有回應', parse: '模型輸出格式不合', gate: '未通過閘門'
   };
   var SKIN_TEXT = {
-    block: '方塊精靈，由程式內建繪製',
-    vector: '2D 動態，內建向量繪製',
+    tui: 'TUI 字符，同源半塊字符格',
+    orb: '極簡狀態圓點（圖檔未載入）',
     frames: '2D 動態，角色包差分圖',
     parts: '2D 動態，角色包分件'
   };
@@ -147,12 +147,26 @@
       });
   }
 
+  function focusables() {
+    var sel = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    return Array.prototype.slice.call(drawer.querySelectorAll(sel)).filter(function (el) {
+      if (el.hidden || (el.closest && el.closest('[hidden]'))) return false;
+      if ((typeof el.tabIndex === 'number' && el.tabIndex < 0) || el.getAttribute('tabindex') === '-1') return false;
+      if (typeof window.getComputedStyle === 'function') {
+        var cs = window.getComputedStyle(el);
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+      }
+      return true;
+    });
+  }
+
   function open() {
     drawer.dataset.open = 'true';
     drawer.inert = false;
     scrim.hidden = false;
     opener.setAttribute('aria-expanded', 'true');
-    $('tab-trace').focus();
+    var activeTab = drawer.querySelector('[role="tab"][aria-selected="true"]') || $('tab-trace');
+    if (activeTab) activeTab.focus();
     refresh();
   }
   function close() {
@@ -175,7 +189,7 @@
 
   function setSkinKind(kind) {
     lastKind = kind || lastKind;
-    $('native-skin').textContent = '網頁版目前使用' + (SKIN_TEXT[lastKind] || SKIN_TEXT.vector);
+    $('native-skin').textContent = '網頁版目前使用' + (SKIN_TEXT[lastKind] || SKIN_TEXT.orb);
   }
 
   function init(opts) {
@@ -185,7 +199,20 @@
     opener.addEventListener('click', function () { if (drawer.dataset.open === 'true') close(); else open(); });
     $('log-close').addEventListener('click', close);
     scrim.addEventListener('click', close);
-    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && drawer.dataset.open === 'true') close(); });
+    document.addEventListener('keydown', function (e) {
+      if (drawer.dataset.open !== 'true') return;
+      if (e.key === 'Escape') { close(); return; }
+      if (e.key === 'Tab') {
+        var items = focusables();
+        if (!items.length) { e.preventDefault(); return; }
+        var first = items[0], last = items[items.length - 1], active = document.activeElement;
+        if (e.shiftKey) {
+          if (active === first || !drawer.contains(active)) { e.preventDefault(); last.focus(); }
+        } else {
+          if (active === last || !drawer.contains(active)) { e.preventDefault(); first.focus(); }
+        }
+      }
+    });
     $('tab-trace').addEventListener('click', function () { selectTab('trace'); });
     $('tab-native').addEventListener('click', function () { selectTab('native'); });
     $('tab-trace').parentNode.addEventListener('keydown', function (e) {

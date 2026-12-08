@@ -1,11 +1,16 @@
 package web
 
 import (
+	"context"
 	"io/fs"
+	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/TinyYana/SideEye/internal/pet"
 	webassets "github.com/TinyYana/SideEye/web"
 )
 
@@ -69,10 +74,16 @@ func TestMainStageHasNoBackendNarrationOrFakeLog(t *testing.T) {
 			t.Errorf(".pet container must stay frameless, found %s", prop)
 		}
 	}
-	for _, label := range []string{"體驗任務", "自由對話", "SideEye", "毒舌", "冷面", "導師", "2D 動態", "方塊精靈", "觀察者紀錄", "本次判定軌跡", "本機原生 Go 桌寵", "請主代理補修", "我原本就知道", "這是誤報", "略過", "發生什麼", "為什麼重要", "怎麼查證"} {
+	for _, label := range []string{"體驗任務", "自由對話", "SideEye", "毒舌", "冷面", "導師", "2D 動態", "TUI 字符", "觀察者紀錄", "本次判定軌跡", "本機原生 Go 桌寵", "請主代理補修", "我原本就知道", "這是誤報", "略過", "發生什麼", "為什麼重要", "怎麼查證"} {
 		if !strings.Contains(html, label) {
 			t.Errorf("index.html missing control %q", label)
 		}
+	}
+	if !strings.Contains(html, `id="pet-tui"`) {
+		t.Errorf("index.html missing #pet-tui container")
+	}
+	if strings.Contains(html, "方塊精靈") {
+		t.Errorf("index.html still mentions 方塊精靈")
 	}
 	if !strings.Contains(html, `id="drawer"`) || !strings.Contains(html, "inert") {
 		t.Errorf("observer drawer must start closed and inert")
@@ -141,44 +152,341 @@ func TestTaskPromptsAreNeutralAndMatchBrief(t *testing.T) {
 	}
 }
 
-func TestBlockSpriteUsesOnlyBlockGlyphs(t *testing.T) {
-	src := readWeb(t, "sprite.js")
-	a, b := strings.Index(src, "// sprite:begin"), strings.Index(src, "// sprite:end")
-	if a < 0 || b < a {
-		t.Fatalf("sprite markers missing")
-	}
-	blocks := "█▀▄▌▐▛▜▙▟▘▝▖▗"
-	literal := regexp.MustCompile(`'([^']*)'`)
-	rows := 0
-	for _, m := range literal.FindAllStringSubmatch(src[a:b], -1) {
-		s := m[1]
-		if !strings.ContainsAny(s, blocks) {
-			continue
-		}
-		rows++
-		for _, r := range s {
-			if r != ' ' && !strings.ContainsRune(blocks, r) {
-				t.Fatalf("sprite row %q contains %q, only solid block glyphs are allowed", s, string(r))
+func TestTUISpriteAndNoVectorFacesOrBlob(t *testing.T) {
+	sprite := readWeb(t, "sprite.js")
+	skins := readWeb(t, "skins.js")
+	petJS := readWeb(t, "pet.js")
+	drawer := readWeb(t, "drawer.js")
+
+	for name, src := range map[string]string{
+		"sprite.js": sprite, "skins.js": skins, "pet.js": petJS, "drawer.js": drawer,
+	} {
+		for _, forbidden := range []string{"FACES", "createVector", "createBlock", "方塊精靈"} {
+			if strings.Contains(src, forbidden) {
+				t.Errorf("%s contains removed legacy symbol/copy %q", name, forbidden)
 			}
 		}
 	}
-	if rows < 20 {
-		t.Fatalf("found %d sprite rows, sprite definition looks incomplete", rows)
+	for _, want := range []string{"'▀'", "'▄'", "'█'", "background-color", "parseHalfBlocks"} {
+		if !strings.Contains(sprite, want) {
+			t.Errorf("sprite.js missing %q", want)
+		}
 	}
-	for _, thin := range []string{"/", "\\", "|", "_", "`", "(", ")"} {
-		for _, m := range literal.FindAllStringSubmatch(src[a:b], -1) {
-			if strings.ContainsAny(m[1], blocks) && strings.Contains(m[1], thin) {
-				t.Fatalf("sprite row %q uses thin glyph %q", m[1], thin)
+	if !strings.Contains(skins, "createOrb") || strings.Contains(skins, "fillRect") {
+		t.Errorf("skins.js must use minimal orb fallback without geometric face rects")
+	}
+	if !strings.Contains(drawer, "Tab") || !strings.Contains(drawer, "shiftKey") {
+		t.Errorf("drawer.js missing Tab focus trap")
+	}
+}
+
+func parseCSSHex(t *testing.T, s string) pet.Color {
+	t.Helper()
+	s = strings.TrimPrefix(strings.TrimSpace(s), "#")
+	if len(s) != 6 {
+		t.Fatalf("bad hex color %q", s)
+	}
+	r, _ := strconv.ParseUint(s[0:2], 16, 8)
+	g, _ := strconv.ParseUint(s[2:4], 16, 8)
+	b, _ := strconv.ParseUint(s[4:6], 16, 8)
+	return pet.Color{R: uint8(r), G: uint8(g), B: uint8(b)}
+}
+
+func TestWebDiffContrastMeetsWCAGAA(t *testing.T) {
+	css := readWeb(t, "styles.css")
+	darkSplit := strings.Index(css, "@media (prefers-color-scheme: dark)")
+	if darkSplit < 0 {
+		t.Fatalf("styles.css missing dark color-scheme block")
+	}
+	themes := map[string]string{
+		"light": css[:darkSplit],
+		"dark":  css[darkSplit:],
+	}
+	varRe := regexp.MustCompile(`--(add-bg|add-text|del-bg|del-text):\s*(#[0-9a-fA-F]{6})`)
+	for theme, block := range themes {
+		vars := map[string]pet.Color{}
+		for _, m := range varRe.FindAllStringSubmatch(block, -1) {
+			vars[m[1]] = parseCSSHex(t, m[2])
+		}
+		for _, pair := range [][2]string{{"add-text", "add-bg"}, {"del-text", "del-bg"}} {
+			fg, ok1 := vars[pair[0]]
+			bg, ok2 := vars[pair[1]]
+			if !ok1 || !ok2 {
+				t.Fatalf("%s theme missing %s or %s", theme, pair[0], pair[1])
+			}
+			ratio := pet.Contrast(fg, bg)
+			if ratio < 4.5 {
+				t.Errorf("%s theme %s on %s contrast = %.2f:1, want >= 4.5:1", theme, pair[0], pair[1], ratio)
 			}
 		}
 	}
-	for _, mood := range []string{"calm", "blink", "side_eye", "curious", "alert", "smug", "sleep"} {
-		if !strings.Contains(src[a:b], mood+": {") {
-			t.Errorf("sprite missing %s face", mood)
-		}
+}
+
+func TestWebHeadlessDOMBehavior(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
 	}
-	if !strings.Contains(src, "Math.round(v * scale)") {
-		t.Errorf("sprite must snap edges to whole device pixels")
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	t.Cleanup(cancel)
+
+	script := `
+const fs = require('fs');
+const assert = require('assert');
+const vm = require('vm');
+
+const tuiJSON = JSON.parse(fs.readFileSync('../../assets/characters/default/tui.json', 'utf8'));
+const spriteJS = fs.readFileSync('../../web/sprite.js', 'utf8');
+const skinsJS = fs.readFileSync('../../web/skins.js', 'utf8');
+const petJS = fs.readFileSync('../../web/pet.js', 'utf8');
+const drawerJS = fs.readFileSync('../../web/drawer.js', 'utf8');
+
+function makeStyle() {
+  const m = {};
+  return {
+    _m: m,
+    setProperty(k, v) { m[k] = String(v); },
+    removeProperty(k) { delete m[k]; },
+    getPropertyValue(k) { return m[k] || ''; }
+  };
+}
+
+class El {
+  constructor(tag, id) {
+    this.tagName = tag.toUpperCase();
+    this.id = id || '';
+    this.className = '';
+    this.children = [];
+    this.parentNode = null;
+    this.dataset = {};
+    this.attrs = {};
+    this.listeners = {};
+    this.style = makeStyle();
+    this.hidden = false;
+    this.inert = false;
+    this.disabled = false;
+    this.tabIndex = 0;
+    this._text = '';
+    this.width = 0;
+    this.height = 0;
+  }
+  get textContent() {
+    if (this.children.length === 0) return this._text;
+    return this.children.map(c => c.textContent).join('');
+  }
+  set textContent(v) {
+    this.children = [];
+    this._text = String(v === undefined || v === null ? '' : v);
+  }
+  appendChild(c) {
+    c.parentNode = this;
+    this.children.push(c);
+    return c;
+  }
+  setAttribute(k, v) {
+    this.attrs[k] = String(v);
+    if (k === 'tabindex') this.tabIndex = Number(v);
+  }
+  removeAttribute(k) {
+    delete this.attrs[k];
+    if (k === 'tabindex') this.tabIndex = 0;
+  }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
+  dispatchEvent(ev) {
+    (this.listeners[ev.type] || []).forEach(fn => fn(ev));
+  }
+  focus() { doc.activeElement = this; }
+  contains(node) {
+    if (node === this) return true;
+    return this.children.some(c => c.contains(node));
+  }
+  closest(sel) {
+    let cur = this;
+    while (cur) {
+      if (sel === '[hidden]' && cur.hidden) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  querySelectorAll(sel) {
+    const out = [];
+    const walk = (n) => {
+      n.children.forEach(c => {
+        if (sel === '[role="tab"][aria-selected="true"]') {
+          if (c.getAttribute('role') === 'tab' && c.getAttribute('aria-selected') === 'true') out.push(c);
+        } else if (sel.includes('button:not([disabled])')) {
+          if (c.tagName === 'BUTTON' && !c.disabled) out.push(c);
+        }
+        walk(c);
+      });
+    };
+    walk(this);
+    return out;
+  }
+  getBoundingClientRect() { return { left: 100, top: 500, width: 140, height: 140 }; }
+  setPointerCapture() {}
+  getContext() {
+    return {
+      ops: [],
+      setTransform() {}, clearRect() {}, translate() {}, scale() {},
+      beginPath() {}, arc() { this.ops.push('arc'); },
+      fill() { this.ops.push('fill'); }, stroke() { this.ops.push('stroke'); },
+      fillRect() { throw new Error('orb fallback must not draw fillRect'); },
+      drawImage() {}
+    };
+  }
+}
+
+const byId = {};
+function reg(tag, id) { const e = new El(tag, id); byId[id] = e; return e; }
+const petRoot = reg('div', 'pet');
+const petBody = reg('button', 'pet-body');
+const petCanvas = reg('canvas', 'pet-canvas');
+const petTui = reg('div', 'pet-tui');
+const petBubble = reg('div', 'pet-bubble');
+const petBubbleText = reg('button', 'pet-bubble-text');
+const evidence = reg('section', 'evidence');
+petBody.appendChild(petCanvas);
+petBody.appendChild(petTui);
+petRoot.appendChild(petBubble);
+petRoot.appendChild(evidence);
+petRoot.appendChild(petBody);
+petBubble.appendChild(petBubbleText);
+petBubble.hidden = true;
+evidence.hidden = true;
+
+const logOpen = reg('button', 'log-open');
+const drawer = reg('aside', 'drawer');
+drawer.inert = true;
+const tabs = new El('div');
+const tabTrace = reg('button', 'tab-trace');
+tabTrace.setAttribute('role', 'tab'); tabTrace.setAttribute('aria-selected', 'true');
+const tabNative = reg('button', 'tab-native');
+tabNative.setAttribute('role', 'tab'); tabNative.setAttribute('aria-selected', 'false'); tabNative.setAttribute('tabindex', '-1');
+const logClose = reg('button', 'log-close');
+tabs.appendChild(tabTrace); tabs.appendChild(tabNative);
+drawer.appendChild(tabs); drawer.appendChild(logClose);
+const panelTrace = reg('section', 'panel-trace');
+const panelNative = reg('section', 'panel-native'); panelNative.hidden = true;
+drawer.appendChild(panelTrace); drawer.appendChild(panelNative);
+reg('p', 'trace-empty');
+reg('div', 'trace-content').hidden = true;
+reg('dl', 'trace-verdict');
+reg('ul', 'trace-evidence');
+reg('div', 'trace-backoff');
+reg('p', 'trace-suppressed');
+reg('ol', 'trace-audit');
+reg('p', 'native-skin');
+const scrim = reg('div', 'scrim'); scrim.hidden = true;
+
+const docListeners = {};
+const doc = {
+  activeElement: logOpen,
+  hidden: false,
+  getElementById: (id) => byId[id] || null,
+  createElement: (tag) => new El(tag),
+  addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); }
+};
+function dispatchDoc(ev) { (docListeners[ev.type] || []).forEach(fn => fn(ev)); }
+
+let rafCb = null;
+const sandbox = {
+  window: null,
+  document: doc,
+  performance: { now: () => 1000 },
+  requestAnimationFrame: (cb) => { rafCb = cb; return 1; },
+  setTimeout, clearTimeout,
+  fetch: async (url) => {
+    if (url === '/assets/characters/default/tui.json') return { ok: true, json: async () => tuiJSON };
+    return { ok: false };
+  },
+  Image: class { set src(_) { setTimeout(() => this.onerror && this.onerror(), 0); } },
+  Math, Array, Object, Promise, Error, Number, String, JSON
+};
+sandbox.window = sandbox;
+sandbox.window.matchMedia = () => ({ matches: false, addEventListener() {} });
+sandbox.window.addEventListener = () => {};
+sandbox.window.innerWidth = 1280;
+sandbox.window.innerHeight = 800;
+
+vm.createContext(sandbox);
+vm.runInContext(spriteJS, sandbox);
+vm.runInContext(skinsJS, sandbox);
+vm.runInContext(petJS, sandbox);
+vm.runInContext(drawerJS, sandbox);
+
+(async () => {
+  const SE = sandbox.window.SE;
+  // 1. 載入前／極端斷圖邊界：退回極簡狀態圓點（無 vector face / fillRect）
+  await SE.pet.init({ manifest: {} });
+  assert.strictEqual(SE.pet.skinKind(), 'orb');
+  if (rafCb) rafCb(1016);
+
+  // 2. 載入真實 tui.json 並切換為 TUI 字符：必須渲染 ▀ / ▄ / █ 與 fg/bg 色票
+  await SE.pet.loadManifest({ tui: '/assets/characters/default/tui.json' });
+  const kind = SE.pet.setSkin('tui');
+  assert.strictEqual(kind, 'tui');
+  assert.strictEqual(petCanvas.hidden, true);
+  assert.strictEqual(petTui.hidden, false);
+  if (rafCb) rafCb(1032);
+  const txt = petTui.textContent;
+  assert.ok(txt.includes('▀') || txt.includes('▄') || txt.includes('█'), 'TUI DOM missing half-block glyphs');
+  const cells = [];
+  (function walk(n) { if (n.className === 'tui-cell') cells.push(n); n.children.forEach(walk); })(petTui);
+  assert.strictEqual(cells.length, 28 * 16);
+  assert.ok(cells.some(c => c.style.getPropertyValue('color')), 'missing fg color');
+  assert.ok(cells.some(c => c.style.getPropertyValue('background-color')), 'missing bg color');
+
+  // 切換 alert 狀態，畫面必須與 calm 明顯不同
+  const calmSnap = cells.map(c => c.textContent + c.style.getPropertyValue('color') + c.style.getPropertyValue('background-color')).join('|');
+  SE.pet.setMood('alert');
+  if (rafCb) rafCb(1100);
+  const alertSnap = cells.map(c => c.textContent + c.style.getPropertyValue('color') + c.style.getPropertyValue('background-color')).join('|');
+  assert.notStrictEqual(calmSnap, alertSnap, 'alert pose did not update TUI DOM');
+
+  // 3. 觀察者抽屜 Tab / Shift+Tab focus trap 與 Esc 焦點復原
+  let session = 's1', gen = 0;
+  SE.drawer.init({ getSession: () => session, getToken: () => '', getSessionGen: () => gen });
+  logOpen.focus();
+  SE.drawer.open();
+  assert.strictEqual(drawer.dataset.open, 'true');
+  assert.strictEqual(drawer.inert, false);
+  assert.strictEqual(doc.activeElement, tabTrace);
+
+  // Shift+Tab from first focusable wraps to logClose
+  let prev1 = false;
+  dispatchDoc({ type: 'keydown', key: 'Tab', shiftKey: true, preventDefault() { prev1 = true; } });
+  assert.strictEqual(prev1, true);
+  assert.strictEqual(doc.activeElement, logClose);
+
+  // Tab from last focusable wraps to tabTrace
+  let prev2 = false;
+  dispatchDoc({ type: 'keydown', key: 'Tab', shiftKey: false, preventDefault() { prev2 = true; } });
+  assert.strictEqual(prev2, true);
+  assert.strictEqual(doc.activeElement, tabTrace);
+
+  // Esc closes drawer and returns focus to logOpen
+  dispatchDoc({ type: 'keydown', key: 'Escape', preventDefault() {} });
+  assert.strictEqual(drawer.dataset.open, 'false');
+  assert.strictEqual(drawer.inert, true);
+  assert.strictEqual(scrim.hidden, true);
+  assert.strictEqual(doc.activeElement, logOpen);
+
+  // Reopen, click scrim closes drawer and returns focus to logOpen; reset() clears state cleanly
+  SE.drawer.open();
+  assert.strictEqual(drawer.dataset.open, 'true');
+  scrim.dispatchEvent({ type: 'click' });
+  assert.strictEqual(drawer.dataset.open, 'false');
+  assert.strictEqual(doc.activeElement, logOpen);
+  SE.drawer.reset();
+})().catch(e => { console.error(e); process.exit(1); });
+`
+
+	cmd := exec.CommandContext(ctx, nodeBin, "-e", script)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("node headless DOM test failed: %v\n%s", err, string(out))
 	}
 }
 

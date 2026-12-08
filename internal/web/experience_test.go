@@ -15,6 +15,7 @@ import (
 	"github.com/TinyYana/SideEye/internal/ledger"
 	"github.com/TinyYana/SideEye/internal/pet"
 	"github.com/TinyYana/SideEye/internal/provider"
+	"github.com/TinyYana/SideEye/internal/tui"
 )
 
 const testSID = "visitor-abcdef12"
@@ -452,8 +453,15 @@ func TestCharacterManifestAndAssetServing(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil || rec.Code != http.StatusOK {
 		t.Fatalf("character = %d %v", rec.Code, err)
 	}
-	if m.Source != "pack" || m.Skin != pet.SkinPNG || m.Canvas != 512 || m.HoldMS["side_eye"] == 0 || m.Model != characterAssetPrefix+"keshin/model.json" {
+	if m.Source != "pack" || m.Skin != pet.SkinPNG || m.Canvas != 512 || m.HoldMS["side_eye"] == 0 || m.Model != characterAssetPrefix+"keshin/model.json" || m.TUI != characterAssetPrefix+"tui.json" {
 		t.Fatalf("manifest = %+v", m)
+	}
+	tuiRec := doJSON(t, srv, http.MethodGet, m.TUI, nil)
+	if tuiRec.Code != http.StatusOK || !strings.HasPrefix(tuiRec.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("manifest lists tui %s but it returns %d (%s)", m.TUI, tuiRec.Code, tuiRec.Header().Get("Content-Type"))
+	}
+	if _, err := tui.Parse(tuiRec.Body.Bytes()); err != nil {
+		t.Fatalf("tui.json invalid: %v", err)
 	}
 	for _, f := range m.Frames {
 		if r := doJSON(t, srv, http.MethodGet, f, nil); r.Code != http.StatusOK || !strings.HasPrefix(r.Header().Get("Content-Type"), "image/png") {
