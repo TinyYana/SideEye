@@ -90,6 +90,8 @@ func NewServer(cfg Config) (*Server, error) {
 		}
 	}
 	visitors := newVisitorStore(cfg.MaxVisitors, cfg.SessionTTL)
+	sandbox := newSandboxManager(cfg, visitors)
+	visitors.onEvict = sandbox.evictByID
 	s := &Server{
 		cfg:           cfg,
 		lightLimiter:  NewMinuteLimiter(cfg.ReplayPerMinLimit * 2),
@@ -100,7 +102,7 @@ func NewServer(cfg Config) (*Server, error) {
 		limiter:       NewDailyLimiter(cfg.IPDailyLimit, cfg.GlobalDailyLimit),
 		replayLimiter: NewMinuteLimiter(cfg.ReplayPerMinLimit),
 		replaySem:     make(chan struct{}, cfg.ReplayMaxConcurrency),
-		sandbox:       newSandboxManager(cfg, visitors),
+		sandbox:       sandbox,
 		origins:       origins,
 		feedbackCount: map[string]int64{
 			"archive":        0,
@@ -447,6 +449,10 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 			}
 			existingTok = tok
 		}
+		if exists, st := s.sandbox.verifyIfExists(sessionID, presented, now); exists && st != authOK {
+			writeSessionAuthError(w, st)
+			return
+		}
 	}
 
 	if s.cfg.LLM == nil {
@@ -502,27 +508,39 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 		return
 	}
 
-	sess, err := s.sandbox.getOrCreate(sessionID, now)
+	targetID := sessionID
+	if targetID == "" {
+		targetID = generateSessionID()
+	}
+	if exists, st := s.sandbox.verifyIfExists(targetID, presented, now); exists && st != authOK {
+		writeSessionAuthError(w, st)
+		return
+	}
+	tok, authSt := s.visitors.authorizeOrCreate(targetID, presented, now)
+	if authSt != authCreated && authSt != authOK {
+		writeSessionAuthError(w, authSt)
+		return
+	}
+	sess, err := s.sandbox.getOrCreate(targetID, tok, now)
 	if err != nil {
+		if errors.Is(err, errSessionTokenMismatch) {
+			writeSessionAuthError(w, authInvalidToken)
+			return
+		}
 		writeJSON(w, http.StatusOK, ChatTurnResponse{
 			Mode:           "degraded",
 			Degraded:       true,
 			DegradedReason: "upstream_unavailable",
 			Message:        "沙盒會話暫時無法建立，請改試免金鑰示範劇本回放",
 			SuggestReplay:  true,
-			SessionToken:   existingTok,
+			SessionID:      targetID,
+			SessionToken:   tok,
 			TurnsMax:       s.cfg.SessionMaxTurns,
 			Quota:          quota,
 		})
 		return
 	}
 	defer sess.release()
-
-	tok, authSt := s.visitors.authorizeOrCreate(sess.id, presented, now)
-	if authSt != authCreated && authSt != authOK {
-		writeSessionAuthError(w, authSt)
-		return
-	}
 	resp, err := s.sandbox.runTurn(r.Context(), sess, msg, voice, lt.observe, lt.remediation)
 	s.sandbox.touch(sess.id, s.cfg.Now().UTC())
 	if err != nil {

@@ -807,3 +807,122 @@ func TestHTTPServerWriteTimeoutMinimum75s(t *testing.T) {
 		}
 	}
 }
+
+func TestVisitorEvictionAndDesyncNeverReuseOldSandboxWithNewToken(t *testing.T) {
+	now := time.Date(2026, 12, 8, 4, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	// 1. visitorStore 淘汰或到期時，底層沙盒會話必須同步關閉清除，不可殘留給新請求沿用。
+	srv := newTestServer(t, Config{
+		LLM:               liveSignalLLM(),
+		IPDailyLimit:      20,
+		GlobalDailyLimit:  20,
+		SessionMaxTurns:   6,
+		MaxVisitors:       2,
+		MaxActiveSessions: 10,
+		SessionTTL:        5 * time.Minute,
+		LLMTimeout:        2 * time.Second,
+		Now:               clock,
+	})
+	sid := "visitor-evict-001"
+	t1 := postChat(t, srv, map[string]any{"session_id": sid, "message": "第一輪敏感任務"})
+	if t1.TurnsUsed != 1 || len(t1.SessionToken) < 64 || !srv.sandbox.hasSession(sid) {
+		t.Fatalf("initial turn = %+v hasSession=%v", t1, srv.sandbox.hasSession(sid))
+	}
+	// 新增兩個較新的訪客擠出 sid（MaxVisitors=2）。
+	now = now.Add(time.Second)
+	postReplayWithSession(t, srv, "clean-refactor-silent", "visitor-evict-002", "")
+	now = now.Add(time.Second)
+	postReplayWithSession(t, srv, "clean-refactor-silent", "visitor-evict-003", "")
+	if srv.sandbox.hasSession(sid) {
+		t.Fatalf("sandbox session %s must be evicted in sync with visitorStore", sid)
+	}
+	// 用同一個 sid 重新建立對話時，必須是全新會話（turns=1），絕不沿用舊對話輪數。
+	now = now.Add(time.Second)
+	fresh := postChat(t, srv, map[string]any{"session_id": sid, "message": "新訪客剛好同 ID"})
+	if fresh.TurnsUsed != 1 || fresh.SessionToken == t1.SessionToken {
+		t.Fatalf("expected fresh sandbox with new token after eviction, got turns=%d sameToken=%v", fresh.TurnsUsed, fresh.SessionToken == t1.SessionToken)
+	}
+
+	// 2. 即使手動刪除 visitorStore 項目製造兩邊失同步（底層沙盒仍在），也不允許陌生請求沿用舊沙盒或重發新憑證。
+	srv.visitors.mu.Lock()
+	delete(srv.visitors.m, sid)
+	srv.visitors.mu.Unlock()
+	if !srv.sandbox.hasSession(sid) {
+		t.Fatalf("expected sandbox session %s to still exist for desync test", sid)
+	}
+	noTok := doJSON(t, srv, http.MethodPost, "/api/chat", map[string]any{"session_id": sid, "message": "偷接舊沙盒"})
+	if noTok.Code != http.StatusUnauthorized {
+		t.Fatalf("desync without token = %d, want 401 (%s)", noTok.Code, noTok.Body.String())
+	}
+	badTok := doJSONWithHeaders(t, srv, http.MethodPost, "/api/chat", map[string]any{"session_id": sid, "message": "亂猜憑證"}, map[string]string{"X-SideEye-Token": strings.Repeat("c", 64)})
+	if badTok.Code != http.StatusForbidden {
+		t.Fatalf("desync with wrong token = %d, want 403 (%s)", badTok.Code, badTok.Body.String())
+	}
+	if _, err := srv.sandbox.getOrCreate(sid, strings.Repeat("d", 64), now); err == nil {
+		t.Fatalf("getOrCreate must reject reusing existing sandbox session with a different token")
+	}
+	// setTraceIfToken 在項目已淘汰後不得重建孤兒會話。
+	srv.visitors.setTraceIfToken(sid, fresh.SessionToken, now, &SessionTrace{Source: "chat"})
+	if _, ok := srv.visitors.snapshot(sid, now); ok {
+		t.Fatalf("setTraceIfToken must not recreate evicted visitor entry")
+	}
+}
+
+func TestInvalidFirstReplayLeavesNoOrphanTokenLoopback(t *testing.T) {
+	srv := newTestServer(t, Config{})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	post := func(path string, body map[string]any) (*http.Response, []byte) {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, ts.URL+path, bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		defer resp.Body.Close()
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(resp.Body)
+		return resp, buf.Bytes()
+	}
+
+	// 1. 首次以無效 scenario 打 /api/replay -> 400，且絕不殘留孤兒憑證。
+	sid := "visitor-orphan-01"
+	r1, b1 := post("/api/replay", map[string]any{"scenario_id": "no-such-scenario", "session_id": sid})
+	if r1.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid first replay = %d, want 400 (%s)", r1.StatusCode, string(b1))
+	}
+	if _, ok := srv.visitors.snapshot(sid, srv.cfg.Now()); ok {
+		t.Fatalf("invalid first replay must not leave an orphan visitor session")
+	}
+
+	// 2. 用同一個 session_id 改打有效 scenario（無 token header）必須順利通過並取得憑證。
+	r2, b2 := post("/api/replay", map[string]any{"scenario_id": "tls-verify-bypass", "session_id": sid})
+	if r2.StatusCode != http.StatusOK {
+		t.Fatalf("valid retry replay = %d, want 200 (%s)", r2.StatusCode, string(b2))
+	}
+	var out ReplayResult
+	if err := json.Unmarshal(b2, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.SessionToken) < 64 || out.Signal == nil {
+		t.Fatalf("valid retry replay missing token or signal: %+v", out)
+	}
+
+	// 3. 首次無效 feedback（knew_this 對應不到主題回 409）同樣不可殘留孤兒憑證。
+	sid2 := "visitor-orphan-02"
+	f1, fb1 := post("/api/feedback", map[string]any{"session_id": sid2, "action": "knew_this", "topic_key": "none"})
+	if f1.StatusCode != http.StatusConflict {
+		t.Fatalf("invalid first feedback = %d, want 409 (%s)", f1.StatusCode, string(fb1))
+	}
+	r3, b3 := post("/api/replay", map[string]any{"scenario_id": "migration-skip", "session_id": sid2})
+	if r3.StatusCode != http.StatusOK {
+		t.Fatalf("replay after rejected feedback = %d, want 200 (%s)", r3.StatusCode, string(b3))
+	}
+}

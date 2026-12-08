@@ -94,14 +94,24 @@ func generateSessionToken() string {
 
 // visitorStore 保存每個訪客會話的抑噪、退避與最近一次軌跡。只在記憶體，數量與存活時間都有上限。
 type visitorStore struct {
-	mu  sync.Mutex
-	m   map[string]*visitorState
-	max int
-	ttl time.Duration
+	mu      sync.Mutex
+	m       map[string]*visitorState
+	max     int
+	ttl     time.Duration
+	onEvict func(id string) // 在釋放 mu 後呼叫，通知底層沙盒同步關閉並清除對應會話
 }
 
 func newVisitorStore(max int, ttl time.Duration) *visitorStore {
 	return &visitorStore{m: make(map[string]*visitorState), max: max, ttl: ttl}
+}
+
+func (v *visitorStore) notifyEvicted(ids []string) {
+	if v.onEvict == nil {
+		return
+	}
+	for _, id := range ids {
+		v.onEvict(id)
+	}
 }
 
 func reviewEveryFor(level int) int64 {
@@ -117,23 +127,26 @@ func reviewEveryFor(level int) int64 {
 // update 取得或建立狀態並在持鎖下執行 fn。會先清掉過期項目，超過上限時驅逐最久沒用的。
 func (v *visitorStore) update(id string, now time.Time, fn func(*visitorState)) {
 	v.mu.Lock()
-	defer v.mu.Unlock()
-	st := v.lookupLocked(id, now, true)
+	st, evicted := v.lookupLocked(id, now, true)
 	st.lastSeen = now
 	fn(st)
+	v.mu.Unlock()
+	v.notifyEvicted(evicted)
 }
 
-func (v *visitorStore) lookupLocked(id string, now time.Time, create bool) *visitorState {
+func (v *visitorStore) lookupLocked(id string, now time.Time, create bool) (*visitorState, []string) {
+	var evicted []string
 	for k, s := range v.m {
 		if now.Sub(s.lastSeen) >= v.ttl {
 			delete(v.m, k)
+			evicted = append(evicted, k)
 		}
 	}
 	if st, ok := v.m[id]; ok {
-		return st
+		return st, evicted
 	}
 	if !create {
-		return nil
+		return nil, evicted
 	}
 	if len(v.m) >= v.max {
 		var oldest string
@@ -143,21 +156,27 @@ func (v *visitorStore) lookupLocked(id string, now time.Time, create bool) *visi
 				oldest, oldestAt = k, s.lastSeen
 			}
 		}
-		delete(v.m, oldest)
+		if oldest != "" {
+			delete(v.m, oldest)
+			evicted = append(evicted, oldest)
+		}
 	}
 	st := &visitorState{token: generateSessionToken(), suppressed: map[string]bool{}, feedback: map[string]int64{}}
 	v.m[id] = st
-	return st
+	return st, evicted
 }
 
 func (v *visitorStore) snapshot(id string, now time.Time) (VisitorSnapshot, bool) {
 	v.mu.Lock()
-	defer v.mu.Unlock()
-	st := v.lookupLocked(id, now, false)
-	if st == nil {
-		return VisitorSnapshot{}, false
+	st, evicted := v.lookupLocked(id, now, false)
+	var snap VisitorSnapshot
+	ok := st != nil
+	if ok {
+		snap = snapshotOf(id, st)
 	}
-	return snapshotOf(id, st), true
+	v.mu.Unlock()
+	v.notifyEvicted(evicted)
+	return snap, ok
 }
 
 func snapshotOf(id string, st *visitorState) VisitorSnapshot {
@@ -185,66 +204,94 @@ func (v *visitorStore) setTrace(id string, now time.Time, tr *SessionTrace) {
 	v.update(id, now, func(st *visitorState) { st.trace = tr })
 }
 
+// setTraceIfToken 只在會話仍存在且憑證一致時寫入軌跡；若會話已過期或被淘汰，絕不重建孤兒會話。
+func (v *visitorStore) setTraceIfToken(id, token string, now time.Time, tr *SessionTrace) {
+	v.mu.Lock()
+	st, evicted := v.lookupLocked(id, now, false)
+	if st != nil && constantTimeTokenEqual(st.token, token) {
+		st.trace = tr
+		st.lastSeen = now
+	}
+	v.mu.Unlock()
+	v.notifyEvicted(evicted)
+}
+
 // clearTrace 在 SideEye 關閉時清除既有軌跡，且不為不存在的會話建立新項目。
 func (v *visitorStore) clearTrace(id string, now time.Time) {
 	v.mu.Lock()
-	defer v.mu.Unlock()
-	if st := v.lookupLocked(id, now, false); st != nil {
+	st, evicted := v.lookupLocked(id, now, false)
+	if st != nil {
 		st.trace = nil
 		st.lastSeen = now
 	}
+	v.mu.Unlock()
+	v.notifyEvicted(evicted)
 }
 
 // verifyIfExists 在不建立新會話的前提下，若 id 已存在則以常數時間驗證 X-SideEye-Token。
 // 供所有會話端點在扣配額或變更狀態之前先行阻擋未授權存取。
 func (v *visitorStore) verifyIfExists(id, presented string, now time.Time) (bool, string, sessionAuthStatus) {
 	v.mu.Lock()
-	defer v.mu.Unlock()
-	st := v.lookupLocked(id, now, false)
-	if st == nil {
-		return false, "", authOK
+	st, evicted := v.lookupLocked(id, now, false)
+	var exists bool
+	var tok string
+	status := authOK
+	if st != nil {
+		exists = true
+		if presented == "" {
+			_ = subtle.ConstantTimeCompare(dummyTokenBytes, []byte(presented))
+			status = authMissingToken
+		} else if !constantTimeTokenEqual(st.token, presented) {
+			status = authInvalidToken
+		} else {
+			st.lastSeen = now
+			tok = st.token
+		}
 	}
-	if presented == "" {
-		_ = subtle.ConstantTimeCompare(dummyTokenBytes, []byte(presented))
-		return true, "", authMissingToken
-	}
-	if !constantTimeTokenEqual(st.token, presented) {
-		return true, "", authInvalidToken
-	}
-	st.lastSeen = now
-	return true, st.token, authOK
+	v.mu.Unlock()
+	v.notifyEvicted(evicted)
+	return exists, tok, status
 }
 
 // authorizeOrCreate 對既有會話強制常數時間憑證驗證；若會話尚未建立，則簽發一把全新 256-bit 憑證。
 // 每個 session_id 在記憶體生命週期內永遠綁定同一把憑證，絕不對未帶正確憑證的請求重發。
 func (v *visitorStore) authorizeOrCreate(id, presented string, now time.Time) (string, sessionAuthStatus) {
 	v.mu.Lock()
-	defer v.mu.Unlock()
-	if st := v.lookupLocked(id, now, false); st != nil {
+	st, evicted := v.lookupLocked(id, now, false)
+	var tok string
+	var status sessionAuthStatus
+	if st != nil {
 		if presented == "" {
 			_ = subtle.ConstantTimeCompare(dummyTokenBytes, []byte(presented))
-			return "", authMissingToken
+			status = authMissingToken
+		} else if !constantTimeTokenEqual(st.token, presented) {
+			status = authInvalidToken
+		} else {
+			st.lastSeen = now
+			tok, status = st.token, authOK
 		}
-		if !constantTimeTokenEqual(st.token, presented) {
-			return "", authInvalidToken
-		}
+	} else {
+		st, more := v.lookupLocked(id, now, true)
+		evicted = append(evicted, more...)
 		st.lastSeen = now
-		return st.token, authOK
+		tok, status = st.token, authCreated
 	}
-	st := v.lookupLocked(id, now, true)
-	st.lastSeen = now
-	return st.token, authCreated
+	v.mu.Unlock()
+	v.notifyEvicted(evicted)
+	return tok, status
 }
 
 // pendingReplaySteps 回傳該會話自上次預錄審查後累積的未審查步數。
 func (v *visitorStore) pendingReplaySteps(id string, now time.Time) int64 {
 	v.mu.Lock()
-	defer v.mu.Unlock()
-	st := v.lookupLocked(id, now, false)
-	if st == nil {
-		return 0
+	st, evicted := v.lookupLocked(id, now, false)
+	var steps int64
+	if st != nil {
+		steps = st.replayPendingSteps
 	}
-	return st.replayPendingSteps
+	v.mu.Unlock()
+	v.notifyEvicted(evicted)
+	return steps
 }
 
 // recordReplaySteps 更新預錄任務的退避累積步數：已執行審查就歸零，因退避暫緩則把本次步數加上去。
@@ -261,17 +308,18 @@ func (v *visitorStore) recordReplaySteps(id string, steps int64, reviewed bool, 
 // verifySnapshot 以常數時間比對會話憑證，通過才回傳該會話的觀察者紀錄快照。
 func (v *visitorStore) verifySnapshot(id, presented string, now time.Time) (VisitorSnapshot, bool) {
 	v.mu.Lock()
-	defer v.mu.Unlock()
-	st := v.lookupLocked(id, now, false)
+	st, evicted := v.lookupLocked(id, now, false)
+	var snap VisitorSnapshot
+	var ok bool
 	if st == nil {
 		_ = subtle.ConstantTimeCompare(dummyTokenBytes, []byte(presented))
-		return VisitorSnapshot{}, false
+	} else if constantTimeTokenEqual(st.token, presented) {
+		st.lastSeen = now
+		snap, ok = snapshotOf(id, st), true
 	}
-	if !constantTimeTokenEqual(st.token, presented) {
-		return VisitorSnapshot{}, false
-	}
-	st.lastSeen = now
-	return snapshotOf(id, st), true
+	v.mu.Unlock()
+	v.notifyEvicted(evicted)
+	return snap, ok
 }
 
 func constantTimeTokenEqual(expected, presented string) bool {
@@ -300,34 +348,57 @@ func (v *visitorStore) suppressedTopics(id string, now time.Time) []string {
 	return snap.Suppressed
 }
 
-// applyFeedback 記錄一次回饋動作並回傳更新後的狀態；錯誤碼非空代表被拒絕。
-func (v *visitorStore) applyFeedback(id, action, topic string, now time.Time) (VisitorSnapshot, string) {
+// authorizeAndApplyFeedback 在同一把鎖內先驗證既有憑證與業務前置條件，通過才建立或寫入狀態，
+// 確保被拒絕的首次請求（例如 unknown_topic）不會殘留未交付的孤兒憑證。
+func (v *visitorStore) authorizeAndApplyFeedback(id, presented, action, topic string, now time.Time) (VisitorSnapshot, string, sessionAuthStatus, string) {
+	v.mu.Lock()
+	st, evicted := v.lookupLocked(id, now, false)
 	var snap VisitorSnapshot
-	var reject string
-	v.update(id, now, func(st *visitorState) {
+	var tok, reject string
+	status := authOK
+
+	if st != nil {
+		if presented == "" {
+			_ = subtle.ConstantTimeCompare(dummyTokenBytes, []byte(presented))
+			status = authMissingToken
+		} else if !constantTimeTokenEqual(st.token, presented) {
+			status = authInvalidToken
+		}
+	}
+	if status == authOK {
 		if action == "knew_this" {
 			key := observer.NormalizeKey(topic)
 			last := ""
-			if st.trace != nil && st.trace.Signal != nil {
+			if st != nil && st.trace != nil && st.trace.Signal != nil {
 				last = observer.NormalizeKey(st.trace.Signal.TopicKey)
 			}
 			if key == "" || key != last {
 				reject = "unknown_topic"
-				return
-			}
-			if !st.suppressed[key] && len(st.suppressed) >= maxSuppressedTopics {
+			} else if !st.suppressed[key] && len(st.suppressed) >= maxSuppressedTopics {
 				reject = "too_many_topics"
-				return
+			} else {
+				st.suppressed[key] = true
 			}
-			st.suppressed[key] = true
 		}
-		if action == "dismiss" && st.dismissLevel < len(backoffSteps)-1 {
-			st.dismissLevel++
+		if reject == "" {
+			if st == nil {
+				var more []string
+				st, more = v.lookupLocked(id, now, true)
+				evicted = append(evicted, more...)
+				status = authCreated
+			}
+			if action == "dismiss" && st.dismissLevel < len(backoffSteps)-1 {
+				st.dismissLevel++
+			}
+			st.feedback[action]++
+			st.lastSeen = now
+			tok = st.token
+			snap = snapshotOf(id, st)
 		}
-		st.feedback[action]++
-		snap = snapshotOf(id, st)
-	})
-	return snap, reject
+	}
+	v.mu.Unlock()
+	v.notifyEvicted(evicted)
+	return snap, tok, status, reject
 }
 
 // buildTrace 把真實稽核日誌與管線結果整理成抽屜顯示的軌跡。

@@ -111,7 +111,7 @@ func TestInteractionCopyAndSessionId(t *testing.T) {
 	if strings.Index(boot, "SE.pet.init(") < 0 || strings.Index(boot, "SE.pet.init(") > strings.Index(boot, "wireControls()") {
 		t.Errorf("app.js must initialize pet before wiring interactive controls")
 	}
-	for _, want := range []string{"cancelObserver", "clearReveal", "revealCancel", "clearBusy", "sideeye_enabled", "lockDecisions", "再次請主代理補修", "重試補修"} {
+	for _, want := range []string{"cancelObserver", "clearReveal", "revealCancel", "clearBusy", "sessionGen", "reqGen !== sessionGen", "newSession", "res.stale", "sideeye_enabled", "lockDecisions", "再次請主代理補修", "重試補修"} {
 		if !strings.Contains(flow, want) {
 			t.Errorf("flow.js missing %q", want)
 		}

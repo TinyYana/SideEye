@@ -154,7 +154,8 @@ func writeSessionAuthError(w http.ResponseWriter, status sessionAuthStatus) {
 	writeJSONError(w, http.StatusForbidden, "invalid_token", "會話憑證無效或已過期")
 }
 
-// serveReplay 執行預錄任務或補修回合。既有會話須先通過憑證驗證，再檢查限流與並行上限。
+// serveReplay 執行預錄任務或補修回合。先完成參數與劇本驗證及既有憑證檢查，確認成功才建立新會話憑證，
+// 避免首次無效請求（4xx）殘留未交付的孤兒憑證。
 func (s *Server) serveReplay(w http.ResponseWriter, r *http.Request, scenarioID, voice, sessionID string, observe, remediate bool) {
 	if sessionID != "" && !sessionIDPattern.MatchString(sessionID) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_session", "session_id 格式不合法")
@@ -164,10 +165,23 @@ func (s *Server) serveReplay(w http.ResponseWriter, r *http.Request, scenarioID,
 		writeJSONError(w, http.StatusBadRequest, "invalid_voice", "不支援的語氣設定")
 		return
 	}
+	def, ok := findScenario(scenarioID)
+	if !ok {
+		writeJSONError(w, http.StatusBadRequest, "invalid_scenario", "找不到劇本 "+scenarioID)
+		return
+	}
+	if remediate && len(def.FixEvents) == 0 {
+		writeJSONError(w, http.StatusConflict, "nothing_to_fix", ErrNothingToFix.Error())
+		return
+	}
 	now := s.cfg.Now().UTC()
 	presented := strings.TrimSpace(r.Header.Get("X-SideEye-Token"))
 	if sessionID != "" {
 		if exists, _, st := s.visitors.verifyIfExists(sessionID, presented, now); exists && st != authOK {
+			writeSessionAuthError(w, st)
+			return
+		}
+		if exists, st := s.sandbox.verifyIfExists(sessionID, presented, now); exists && st != authOK {
 			writeSessionAuthError(w, st)
 			return
 		}
@@ -184,23 +198,14 @@ func (s *Server) serveReplay(w http.ResponseWriter, r *http.Request, scenarioID,
 		return
 	}
 	var (
-		tok         string
 		suppressed  []string
 		reviewEvery int64
 		priorSteps  int64
 	)
-	if sessionID != "" {
-		var authSt sessionAuthStatus
-		tok, authSt = s.visitors.authorizeOrCreate(sessionID, presented, now)
-		if authSt != authCreated && authSt != authOK {
-			writeSessionAuthError(w, authSt)
-			return
-		}
-		if observe {
-			suppressed = s.visitors.suppressedTopics(sessionID, now)
-			reviewEvery = s.visitors.reviewEvery(sessionID, now)
-			priorSteps = s.visitors.pendingReplaySteps(sessionID, now)
-		}
+	if sessionID != "" && observe {
+		suppressed = s.visitors.suppressedTopics(sessionID, now)
+		reviewEvery = s.visitors.reviewEvery(sessionID, now)
+		priorSteps = s.visitors.pendingReplaySteps(sessionID, now)
 	}
 	res, err := RunScenarioWith(r.Context(), RunOptions{
 		ScenarioID:   scenarioID,
@@ -221,13 +226,18 @@ func (s *Server) serveReplay(w http.ResponseWriter, r *http.Request, scenarioID,
 		return
 	}
 	if sessionID != "" {
+		tok, authSt := s.visitors.authorizeOrCreate(sessionID, presented, now)
+		if authSt != authCreated && authSt != authOK {
+			writeSessionAuthError(w, authSt)
+			return
+		}
 		res.SessionToken = tok
 		if !observe && !remediate {
 			s.visitors.clearTrace(sessionID, now)
 		} else {
 			reviewed := remediate || res.Telemetry.Stage2Calls > 0
 			s.visitors.recordReplaySteps(sessionID, res.Telemetry.StepsLocked, reviewed, now)
-			s.visitors.setTrace(sessionID, now, buildTrace("task", scenarioID, res.AuditSteps, res.Signal, res.Telemetry))
+			s.visitors.setTraceIfToken(sessionID, tok, now, buildTrace("task", scenarioID, res.AuditSteps, res.Signal, res.Telemetry))
 		}
 	}
 	if !remediate {
@@ -277,16 +287,19 @@ func (s *Server) handleFeedback(w http.ResponseWriter, r *http.Request) {
 		writeSessionAuthError(w, st)
 		return
 	}
+	if exists, st := s.sandbox.verifyIfExists(req.SessionID, presented, now); exists && st != authOK {
+		writeSessionAuthError(w, st)
+		return
+	}
 	if !s.lightLimiter.Allow(s.clientIP(r), now) {
 		writeJSONError(w, http.StatusTooManyRequests, "rate_limited", "操作過於頻繁，請稍候再試")
 		return
 	}
-	tok, authSt := s.visitors.authorizeOrCreate(req.SessionID, presented, now)
+	snap, tok, authSt, reject := s.visitors.authorizeAndApplyFeedback(req.SessionID, presented, req.Action, req.TopicKey, now)
 	if authSt != authCreated && authSt != authOK {
 		writeSessionAuthError(w, authSt)
 		return
 	}
-	snap, reject := s.visitors.applyFeedback(req.SessionID, req.Action, req.TopicKey, now)
 	if reject != "" {
 		writeJSONError(w, http.StatusConflict, reject, "找不到對應的提醒主題")
 		return
@@ -347,6 +360,10 @@ func (s *Server) handleRemediate(w http.ResponseWriter, r *http.Request) {
 	now := s.cfg.Now().UTC()
 	presented := strings.TrimSpace(r.Header.Get("X-SideEye-Token"))
 	if exists, _, st := s.visitors.verifyIfExists(req.SessionID, presented, now); exists && st != authOK {
+		writeSessionAuthError(w, st)
+		return
+	}
+	if exists, st := s.sandbox.verifyIfExists(req.SessionID, presented, now); exists && st != authOK {
 		writeSessionAuthError(w, st)
 		return
 	}

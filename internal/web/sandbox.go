@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,6 +23,8 @@ import (
 	"github.com/TinyYana/SideEye/internal/protocol"
 	"github.com/TinyYana/SideEye/internal/provider"
 )
+
+var errSessionTokenMismatch = errors.New("會話憑證與沙盒不相符")
 
 const sandboxAgentSystemPrompt = `你是受控無工具沙盒內的示範主程式代理（MainAgent），正在協助開發者處理一個虛擬程式碼庫的任務。
 你沒有檔案系統、沒有網路、也沒有真實指令執行權限，只能回傳純文字回覆與最多 3 筆模擬步驟紀錄供旁觀者審查。
@@ -79,6 +82,7 @@ type sandboxTurn struct {
 //     並確保最後一個執行中的請求離開後立即關閉底層 SQLite 資源。
 type sandboxSession struct {
 	id         string
+	token      string    // 與 visitorStore 綁定的同一把 256-bit 憑證，建立後不可變
 	lastActive time.Time // 僅由 sandboxManager.mu 讀寫
 
 	mu         sync.Mutex
@@ -231,13 +235,53 @@ func (m *sandboxManager) touch(id string, now time.Time) {
 	m.mu.Unlock()
 }
 
+// evictByID 供 visitorStore 在會話到期或淘汰時同步關閉並移除對應沙盒，杜絕兩邊生命週期脫鉤。
+func (m *sandboxManager) evictByID(id string) {
+	m.mu.Lock()
+	s := m.sessions[id]
+	if s != nil {
+		delete(m.sessions, id)
+	}
+	m.mu.Unlock()
+	if s != nil {
+		s.markEvicted()
+	}
+}
+
+// verifyIfExists 檢查底層沙盒是否仍持有未過期會話，若存在則以常數時間驗證其綁定憑證。
+func (m *sandboxManager) verifyIfExists(id, presented string, now time.Time) (bool, sessionAuthStatus) {
+	if id == "" {
+		return false, authOK
+	}
+	m.mu.Lock()
+	evicted := m.evictExpiredLocked(now)
+	s, ok := m.sessions[id]
+	status := authOK
+	if ok {
+		if presented == "" {
+			status = authMissingToken
+		} else if !constantTimeTokenEqual(s.token, presented) {
+			status = authInvalidToken
+		}
+	}
+	m.mu.Unlock()
+	closeEvicted(evicted)
+	return ok, status
+}
+
 // getOrCreate 取得或建立會話並遞增引用計數；呼叫端完成後必須 defer sess.release()。
+// 既有沙盒一律核對綁定 token，絕不允許以不同 token 沿用舊沙盒對話。
 // 所有驅逐會話的資源關閉均在釋放 m.mu 之後進行，且不等待其他正在執行的 LLM 請求。
-func (m *sandboxManager) getOrCreate(id string, now time.Time) (*sandboxSession, error) {
+func (m *sandboxManager) getOrCreate(id, token string, now time.Time) (*sandboxSession, error) {
 	m.mu.Lock()
 	evicted := m.evictExpiredLocked(now)
 	if id != "" {
 		if existing, ok := m.sessions[id]; ok {
+			if !constantTimeTokenEqual(existing.token, token) {
+				m.mu.Unlock()
+				closeEvicted(evicted)
+				return nil, errSessionTokenMismatch
+			}
 			existing.lastActive = now
 			existing.acquire()
 			m.mu.Unlock()
@@ -253,19 +297,25 @@ func (m *sandboxManager) getOrCreate(id string, now time.Time) (*sandboxSession,
 	if newID == "" {
 		newID = generateSessionID()
 	}
-	created, err := m.newSession(newID, now)
+	created, err := m.newSession(newID, token, now)
 	if err != nil {
 		return nil, err
 	}
 
 	var duplicate *sandboxSession
+	var mismatch bool
 	m.mu.Lock()
 	evicted = m.evictExpiredLocked(now)
 	if existing, ok := m.sessions[newID]; ok {
-		existing.lastActive = now
-		existing.acquire()
-		duplicate = created
-		created = existing
+		if !constantTimeTokenEqual(existing.token, token) {
+			duplicate = created
+			mismatch = true
+		} else {
+			existing.lastActive = now
+			existing.acquire()
+			duplicate = created
+			created = existing
+		}
 	} else {
 		if len(m.sessions) >= m.cfg.MaxActiveSessions {
 			if oldest := m.evictOldestLocked(); oldest != nil {
@@ -282,10 +332,13 @@ func (m *sandboxManager) getOrCreate(id string, now time.Time) (*sandboxSession,
 		duplicate.markEvicted()
 	}
 	closeEvicted(evicted)
+	if mismatch {
+		return nil, errSessionTokenMismatch
+	}
 	return created, nil
 }
 
-func (m *sandboxManager) newSession(id string, now time.Time) (*sandboxSession, error) {
+func (m *sandboxManager) newSession(id, token string, now time.Time) (*sandboxSession, error) {
 	store, err := audit.Open(":memory:")
 	if err != nil {
 		return nil, err
@@ -319,6 +372,7 @@ func (m *sandboxManager) newSession(id string, now time.Time) (*sandboxSession, 
 	}
 	return &sandboxSession{
 		id:         id,
+		token:      token,
 		store:      store,
 		pipe:       p,
 		lastActive: now,
@@ -652,5 +706,5 @@ func (m *sandboxManager) recordTrace(ctx context.Context, sess *sandboxSession, 
 	}
 	tele := PipelineTelemetry{StepsLocked: int64(len(locked))}
 	applyTelemetryVerdict(&tele, sig != nil, res.Downgraded, res.Dropped)
-	m.visitors.setTrace(sess.id, m.cfg.Now().UTC(), buildTrace("chat", "", rendered, sig, tele))
+	m.visitors.setTraceIfToken(sess.id, sess.token, m.cfg.Now().UTC(), buildTrace("chat", "", rendered, sig, tele))
 }
