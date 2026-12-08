@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/TinyYana/SideEye/internal/jsonx"
 	"github.com/TinyYana/SideEye/internal/observer"
 	"github.com/TinyYana/SideEye/internal/pet"
 )
@@ -19,6 +20,7 @@ const (
 	maxCharacterFile     = 2 << 20
 	maxCharacterFiles    = 64
 	maxModelJSONBytes    = 256 << 10
+	webFallbackSkin      = "vector_eyes"
 )
 
 // CharacterManifest 告訴前端可用的角色皮膚。前端只讀這裡列出的檔案，缺圖時不會發出會 404 的請求。
@@ -36,13 +38,14 @@ type CharacterManifest struct {
 
 func builtinCharacter() CharacterManifest {
 	return CharacterManifest{
-		ID: "default", Name: "SideEye", Voice: "dry_wit", Skin: pet.SkinVector, Canvas: 512,
+		ID: "default", Name: "SideEye", Voice: "dry_wit", Skin: webFallbackSkin, Canvas: 512,
 		HoldMS: map[string]int{"side_eye": 1500, "curious": 4000}, Source: "builtin",
 	}
 }
 
 // loadCharacterManifest 把角色包複製到暫存目錄，交給 internal/pet 驗證契約，通過才採用；
-// 任何問題都退回內建向量皮膚。keshin/model.json 與 parts 只確認存在與大小，細節由前端寬鬆讀取並自行退回。
+// 針對 Web 端僅提供 keshin/model.json（不含 6 張整圖差分）的外部角色包亦保留相容回傳，
+// 無法識別或損壞時退回與 main 相容的 builtin manifest。
 func loadCharacterManifest(fsys fs.FS) CharacterManifest {
 	fallback := builtinCharacter()
 	if fsys == nil {
@@ -75,31 +78,102 @@ func loadCharacterManifest(fsys fs.FS) CharacterManifest {
 	if err != nil {
 		return fallback
 	}
+	modelURL := findKeshinModel(fsys)
 	c, err := pet.Load(tmp)
 	if err != nil {
+		if m, ok := loadWebKeshinManifest(tmp, fsys, modelURL, fallback); ok {
+			return m
+		}
 		return fallback
 	}
-	m := CharacterManifest{ID: c.ID, Name: c.Name, Voice: c.Voice, Skin: c.Skin, Canvas: c.Canvas, HoldMS: c.HoldMS, Source: "pack"}
-	if m.HoldMS == nil {
-		m.HoldMS = fallback.HoldMS
+	return buildCharacterManifest(c, modelURL, fallback.HoldMS)
+}
+
+func buildCharacterManifest(c *pet.Character, modelURL string, defaultHold map[string]int) CharacterManifest {
+	m := CharacterManifest{
+		ID: c.ID, Name: c.Name, Voice: c.Voice, Skin: c.Skin, Canvas: c.Canvas,
+		HoldMS: c.HoldMS, Model: modelURL, Source: "pack",
 	}
-	if c.Skin == pet.SkinPNG {
+	if m.HoldMS == nil {
+		m.HoldMS = defaultHold
+	}
+	if c.Skin == pet.SkinPNG && len(c.Frames) > 0 {
 		m.Frames = make(map[string]string, len(c.Frames))
 		for name, file := range c.Frames {
 			m.Frames[name] = characterAssetPrefix + path.Clean(file)
 		}
 	}
+	return m
+}
+
+func findKeshinModel(fsys fs.FS) string {
 	for _, name := range []string{"keshin/model.json", "model.json"} {
 		info, err := fs.Stat(fsys, name)
 		if err != nil || info.Size() > maxModelJSONBytes {
 			continue
 		}
 		if data, err := fs.ReadFile(fsys, name); err == nil && json.Valid(data) {
-			m.Model = characterAssetPrefix + name
-			break
+			return characterAssetPrefix + name
 		}
 	}
-	return m
+	return ""
+}
+
+func loadWebKeshinManifest(tmp string, fsys fs.FS, modelURL string, fallback CharacterManifest) (CharacterManifest, bool) {
+	data, err := fs.ReadFile(fsys, "character.json")
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) && modelURL != "" {
+			return CharacterManifest{
+				ID: fallback.ID, Name: fallback.Name, Voice: fallback.Voice,
+				Skin: webFallbackSkin, Canvas: fallback.Canvas, HoldMS: fallback.HoldMS,
+				Model: modelURL, Source: "pack",
+			}, true
+		}
+		return CharacterManifest{}, false
+	}
+	if len(data) > pet.MaxCharacterBytes {
+		return CharacterManifest{}, false
+	}
+	var c pet.Character
+	if err := jsonx.DecodeBytes(data, &c); err != nil {
+		return CharacterManifest{}, false
+	}
+	origSkin := c.Skin
+	if origSkin != webFallbackSkin && !(origSkin == pet.SkinPNG && len(c.Frames) == 0 && modelURL != "") {
+		return CharacterManifest{}, false
+	}
+	c.Skin = pet.SkinPNG
+	if len(c.Frames) > 0 {
+		rewritten, err := json.Marshal(&c)
+		if err != nil {
+			return CharacterManifest{}, false
+		}
+		if err := os.WriteFile(filepath.Join(tmp, "character.json"), rewritten, 0o600); err != nil {
+			return CharacterManifest{}, false
+		}
+		parsed, err := pet.Load(tmp)
+		if err != nil {
+			return CharacterManifest{}, false
+		}
+		parsed.Skin = origSkin
+		return buildCharacterManifest(parsed, modelURL, fallback.HoldMS), true
+	}
+	dummyFrames := make(map[string]string, len(pet.FrameNames))
+	for _, name := range pet.FrameNames {
+		dummyFrames[name] = name + ".png"
+	}
+	c.Frames = dummyFrames
+	rewritten, err := json.Marshal(&c)
+	if err != nil {
+		return CharacterManifest{}, false
+	}
+	parsed, err := pet.Parse(rewritten)
+	if err != nil {
+		return CharacterManifest{}, false
+	}
+	parsed.Skin = origSkin
+	parsed.Frames = nil
+	return buildCharacterManifest(parsed, modelURL, fallback.HoldMS), true
 }
 
 func (s *Server) handleCharacter(w http.ResponseWriter, r *http.Request) {

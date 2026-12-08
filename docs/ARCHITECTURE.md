@@ -17,17 +17,17 @@ SideEye 採用單一純 Go 核心（`CGO_ENABLED=0`，`go 1.27.3`）搭配超薄
 | `internal/jsonx/` | SideEye 自有 schema 的嚴格 JSON 解碼器 | 強制位元組上限、拒絕未知欄位與尾隨雜訊；上游 adapter 原始輸入先寬鬆解碼再正規化，嚴格模式只套用於內部 schema | 已實作並有單元測試 |
 | `internal/observer/` | 雙階段審查輸出契約（`Stage1`、`Stage2`、`Evidence`）、四層精度防線與 Critic 審核 | 現行契約檢查 `signal` 證據筆數（>= 1）、`kind`（`transcript` 或 `git_diff`）、非空 `ref` 與 `quote`、`heads_up` 必備 `verify_action`、`hook_line` 上限 40 字 | Stage 1/2、prompt、Provider 邊界、Layer 2 逐字核對／過期／抑噪閘門與 Layer 3 Critic 已實作並有測試 |
 | `internal/eval/` | Layer 4 離線黃金集回測：內嵌 25 份合成脫敏案例，依序驅動 adapter、`audit.Store`、`pipeline` 的 Stage 1/2、Layer 2 閘門與 Layer 3 Critic | 只有模型輸出由確定性回放 Provider 提供，`--live` 才切真模型；預設資料集固定 5 類 × 5 份，CLI 與測試都斷言三項硬門檻 | 已實作並有測試；內建黃金集實測見 2.4 與 4.3 |
-| `internal/pet/` | 角色包契約（`character.json`）、6 張 `512×512` PNG 驗證、4 級 `Mood` 狀態機、`CharacterRenderer` 表現層介面與兩種 renderer（向量 Q 版保底、Sprite 差分）、無頭 `Controller`（氣泡生命週期、15 至 20 FPS 排程、輸入區域、焦點歸還）與 `FocusGuard` | 狀態機由外部傳入時間，`NextChange()` 回報 `side_eye` 與 `curious` 的下次自動降級時間（`calm` 與 `alert` 不排程自動降級；依設計規範，`calm` 待機仍保留呼吸與隨機眨眼，無動畫、視窗遮蔽或 `sleep` 才停止排程更新）；支援免圖檔 `vector_eyes` 保底皮膚；renderer 只輸出純資料繪製指令，不依賴 mygo、視窗或時鐘，所以 `pet` 可被 Web 殼與 eval 引用而不帶原生視窗依賴 | 契約、狀態機、兩種 renderer、控制器與焦點守衛已實作並有無頭測試；PNG 皮膚按需解碼（常駐至多 2 張）已實作並有無頭測試，修復後的 `phys_footprint` 與待機 CPU 待實機複測 |
+| `internal/pet/` | 角色包契約（`character.json`）、6 張 `512×512` PNG 驗證、4 級 `Mood` 狀態機、`CharacterRenderer` 表現層介面與兩種 renderer（預設／保底 `SpriteRenderer`、極端無圖邊界 `OrbRenderer`）、無頭 `Controller`（氣泡生命週期、15 至 20 FPS 排程、輸入區域、焦點歸還）與 `FocusGuard` | 狀態機由外部傳入時間，`NextChange()` 回報 `side_eye` 與 `curious` 的下次自動降級時間（`calm` 與 `alert` 不排程自動降級；依設計規範，`calm` 待機仍保留呼吸與隨機眨眼，無動畫、視窗遮蔽或 `sleep` 才停止排程更新）；開箱預設與外部失敗保底皆以 `assets.DefaultPack()` 載入內嵌原創 6 張差分 PNG，僅在極端無圖邊界退回極簡深色 Radix 狀態圓標 `OrbRenderer`；renderer 只輸出純資料繪製指令，不依賴 mygo、視窗或時鐘，所以 `pet` 可被 Web 殼與 eval 引用而不帶原生視窗依賴 | 契約、狀態機、兩種 renderer、控制器與焦點守衛已實作並有無頭測試；內嵌與外部 PNG 皮膚皆採按需解碼（常駐至多 2 張），修復後的 `phys_footprint` 與待機 CPU 待實機複測 |
 | `internal/ledger/` | Detail Card 回饋列的四個出口（歸檔、我原本就知道、這是誤報、忽略）與專案級決策帳本 | 單次操作有 context 逾時；匯出用 `O_EXCL` 加跨程序檔案鎖，不覆寫既有檔案；去識別化剝除家目錄與常見密鑰格式；資料庫失敗時移除自己剛建立的匯出檔 | 已實作並有 `t.TempDir()` 測試 |
 | `internal/gui/` | mygo 與 mygoui 綁定：透明桌寵視窗（角色加短氣泡）與 Detail Card 視窗；把視窗事件轉成 `pet.Controller` 呼叫，把 `Painter` 呼叫對應到繪製指令 | 只有 `cmd/sideeye` 可引用；UI 執行緒不做資料庫與檔案 I/O，回饋在背景 goroutine 執行後經 `RunOnMain` 回主執行緒 | 編譯與無頭邏輯測試通過（文案、色票、卡片模型）；有頭行為待實測 |
-| `assets/characters/` | 原創角色的差分、Web 分件與 `default/character.json` | 離線完成產圖與去背，執行檔不內建任何 AI 切圖模型；PNG 載入失敗自動退回向量皮膚 | PNG 差分輪廓與分件重組已納入離線測試。Web 接線與桌面目視待驗 |
+| `assets/characters/` | 原創角色的差分、Web 分件與 `default/character.json` | 離線完成產圖與去背，執行檔不內建任何 AI 切圖模型；原生 `cmd/sideeye` 僅透過 `assets.DefaultCharacter` 輕量內嵌 `character.json` 與 6 張差分 PNG（不含 `keshin/`），開箱預設與外部 `--character` 失敗保底皆載入此原創角色包 | PNG 差分輪廓與分件重組已納入離線測試；內嵌預設包與退回邏輯已有無頭回歸測試，桌面實機目視與 `phys_footprint` 待驗 |
 | `internal/spike/uiprobe/` | 第三方依賴探針（`mygo`、`mygoui`、`modernc.org/sqlite`） | 確保交叉編譯涵蓋原生視窗與 SQLite 符號，不讓 `cmd/sideeye` 骨架造成「編譯通過但相依不可用」的假象 | 已完成三平台編譯驗證；與 `internal/spike/windowprobe` 一併保留到 M2 落地後清理 |
 | `internal/spike/windowprobe/` | 透明穿透與 `Panel` 焦點 Spike（GUI，只在有桌面的環境執行） | 與 `uiprobe` 分開，不動核心套件；以守衛程式驗證鍵盤歸還，並量測 `phys_footprint`、CPU 與 FPS | macOS 實測完成（見 4.2 與 `MYGO_SPIKE_NOTES.md` 7.5），Windows 11 待補測；M2 落地後清理 |
-| `cmd/sideeye-web/`、`internal/web/` 與 `web/` | 公開 Web Demo 體驗殼（獨立 HTTP 伺服器、免金鑰劇本回放、零工具沙盒代理、每日限流與 `embed.FS` 單頁前端） | 單向引用核心審查管線，由 `scripts/harness-lint.sh` 機械確認 `cmd/sideeye` 零反向 import；對話僅於當前會話記憶體暫存並於閒置逾時清除（不寫入永久對話資料庫，僅保留匿名計數）；`SIDEEYE_WEB_TRUST_PROXY` 僅限部署於受信任反向代理之後啟用 | 無頭後端、單頁前端與 `httptest` 測試已實作；瀏覽器視覺檢視與公開部署待實測。API：`/api/replay`（劇本回放，Stage 2 只在 turn_stop 審查，讓步驟序號與證據引用穩定）、`/api/chat`（沙盒，`observe=false` 略過審查）、`/api/remediate`（補修回合，只在存在上一輪訊號時才執行，不新建會話）、`/api/feedback`（我原本就知道、這是誤報、略過，退避 6、10、16 步與 `ledger.BackoffSteps` 一致）、`/api/observer-log`（本次判定軌跡）、`/api/character` 與 `/assets/characters/default/`（角色包 manifest 與白名單資產）。前端 2D 動態讀 `keshin/model.json` 第 1 版：緊密遮擋的頭、臉底色、前後髮先在 512 畫布合成再整張變形，嚴重提醒不用開口笑嘴型，缺資產退回向量皮膚。真實分件載入只用 PR 角色包的檔案以腳本驗證過，未在瀏覽器目視 |
+| `cmd/sideeye-web/`、`internal/web/` 與 `web/` | 公開 Web Demo 體驗殼（獨立 HTTP 伺服器、免金鑰劇本回放、零工具沙盒代理、每日限流與 `embed.FS` 單頁前端） | 單向引用核心審查管線，由 `scripts/harness-lint.sh` 機械確認 `cmd/sideeye` 零反向 import；對話僅於當前會話記憶體暫存並於閒置逾時清除（不寫入永久對話資料庫，僅保留匿名計數）；`SIDEEYE_WEB_TRUST_PROXY` 僅限部署於受信任反向代理之後啟用 | 無頭後端、單頁前端與 `httptest` 測試已實作；瀏覽器視覺檢視與公開部署待實測。API：`/api/replay`（劇本回放，Stage 2 只在 turn_stop 審查，讓步驟序號與證據引用穩定）、`/api/chat`（沙盒，`observe=false` 略過審查）、`/api/remediate`（補修回合，只在存在上一輪訊號時才執行，不新建會話）、`/api/feedback`（我原本就知道、這是誤報、略過，退避 6、10、16 步與 `ledger.BackoffSteps` 一致）、`/api/observer-log`（本次判定軌跡）、`/api/character` 與 `/assets/characters/default/`（角色包 manifest 與白名單資產）。前端 2D 動態讀 `keshin/model.json` 第 1 版：緊密遮擋的頭、臉底色、前後髮先在 512 畫布合成再整張變形，嚴重提醒不用開口笑嘴型，缺資產退回備援皮膚。真實分件載入只用 PR 角色包的檔案以腳本驗證過，未在瀏覽器目視 |
 
 ### 1.2 內部依賴方向、寫入邊界與安裝規則
 
-- **內部套件依賴**：`cmd/sideeye-web` 單向引用 `internal/web`；`internal/web` 單向引用 `audit`、`observer`、`pipeline`、`provider`、`pet`、`protocol`、`jsonx`、`assets` 與 `web`，且 `scripts/harness-lint.sh` 驗證 `go list -deps ./cmd/sideeye` 不含任何 Web 套件。`observer` 單向引用 `pet`（共用 4 級 `Mood` 列舉）；`ledger` 引用 `observer` 與 `lockfile`；`gui` 引用 `ledger`、`observer`、`pet`，並且是唯一引用 mygo 與 mygoui 的內部套件，`scripts/harness-lint.sh` 驗證 `cmd/sideeye-web`、`internal/web`、`pet`、`ledger`、`observer`、`pipeline`、`eval` 的 `go list -deps` 都不含 mygo、mygoui 與 `internal/gui`；`protocol`、`observer`、`pet` 只另外引用 `jsonx`；`jsonx` 不依賴任何內部套件。核心管線完全不依賴 GUI 型別，保留長期收斂為 Orca 插件的清晰介面。
+- **內部套件依賴**：`cmd/sideeye-web` 單向引用 `internal/web`；`internal/web` 單向引用 `audit`、`observer`、`pipeline`、`provider`、`pet`、`protocol`、`jsonx`、`assets` 與 `web`，且 `scripts/harness-lint.sh` 驗證 `go list -deps ./cmd/sideeye` 不含任何 Web 套件。`observer` 單向引用 `pet`（共用 4 級 `Mood` 列舉）；`ledger` 引用 `observer` 與 `lockfile`；`gui` 引用 `ledger`、`observer`、`pet`，並且是唯一引用 mygo 與 mygoui 的內部套件，`scripts/harness-lint.sh` 驗證 `cmd/sideeye-web`、`internal/web`、`pet`、`ledger`、`observer`、`pipeline`、`eval` 的 `go list -deps` 都不含 mygo、mygoui 與 `internal/gui`；`protocol`、`observer` 僅引用 `jsonx`，`pet` 引用 `jsonx` 與 `assets`（取得不含 `keshin/` 的輕量預設角色包）；`jsonx` 與 `assets` 不依賴其他內部套件。核心管線完全不依賴 GUI 型別，保留長期收斂為 Orca 插件的清晰介面。
 - **寫入範圍與持久化**：SideEye 嚴守唯讀原則，不改寫使用者程式碼或專案內既有檔案；寫入範圍僅限三處：(1) `~/.sideeye/`（包含 `config.toml`、`runtime.json` 與 `sideeye.db`，其中 SQLite 採純 Go `modernc.org/sqlite` 儲存稽核步驟與專案級決策帳本，M1.5 實作帳本時再與 mygo 內建 `plugins/sqlite` 比較體積與記憶體）；(2) 使用者明確指定的匯出目錄（`--notes-dir` 的個人知識庫 Markdown 匯出，`--regressions-dir` 的去識別化回歸候選，預設都在 `~/.sideeye/` 底下，以及 Harness 規則反哺所產出的 `AGENTS.md` 防呆條目草稿檔，只產草稿不直接改 repo）；(3) 唯一的外部設定例外：`sideeye setup` 主動執行時寫入宿主 adapter 設定檔。模型金鑰僅存環境變數或 `~/.sideeye/`，`.env*` 一律不入版。
 - **非破壞式安裝**：只有使用者主動執行 `sideeye setup` 才會寫入 adapter 設定檔（Codex `hooks.json` 與 `~/.omp/agent/extensions/sideeye-omp.ts`），其餘任何命令與常駐模式皆不改動宿主設定。對 Codex 的 `hooks.json`（優先解析 `CODEX_HOME`）只於指定四個事件的陣列尾端 append，以專屬前綴 `: sideeye-hook-form=1;` 完全比對精確認領；若對應事件已存在 SideEye 認領項目則保持原樣（冪等），寫入前先備份並原子覆寫，不覆蓋或清空既有 Orca 或第三方 hooks。該標記採 POSIX shell 空操作語法，Windows 上 Codex 執行 hook 的 shell 與對應標記形式仍標為待實測。
 
@@ -105,7 +105,7 @@ SideEye 規劃同時服務日常本機開發與公開的零安裝試用，兩條
 | 比較維度 | 軌道 A：原生桌面桌寵（主作品） | 軌道 B：公開 Web Demo 互動殼（零安裝試用入口） |
 |---|---|---|
 | 執行檔與前端 | `cmd/sideeye`（單一純 Go 執行檔）＋ `egoist/mygo` ＋ `mygoui` | `cmd/sideeye-web`（獨立 HTTP 伺服器）＋ `web/` 單頁前端 |
-| 視窗與互動模型 | 雙視窗：無框置頂桌寵小窗（透明視窗繪製與 `SetInputRegion` 點擊穿透已在 macOS 實測通過，Windows 11 待實測）＋ 點擊氣泡才開的獨立 Detail Card 視窗（採 `Panel`；macOS 實測前景維持原 app，但桌寵視窗會短暫取得鍵盤，需要守衛把鍵盤還給原 app，代價是約 250 至 284 毫秒閃爍，Windows 11 待實測） | 瀏覽器單頁整合聊天區、網頁版向量眼睛與側邊 Detail Card |
+| 視窗與互動模型 | 雙視窗：無框置頂桌寵小窗（透明視窗繪製與 `SetInputRegion` 點擊穿透已在 macOS 實測通過，Windows 11 待實測）＋ 點擊氣泡才開的獨立 Detail Card 視窗（採 `Panel`；macOS 實測前景維持原 app，但桌寵視窗會短暫取得鍵盤，需要守衛把鍵盤還給原 app，代價是約 250 至 284 毫秒閃爍，Windows 11 待實測） | 瀏覽器單頁整合聊天區、網頁版桌寵與側邊 Detail Card |
 | 事件來源 | 真實宿主 Coding Agent（Codex CLI、OMP，後續預留 Claude Code 與 Antigravity） | 2 至 3 個預置盲點劇本（預錄主 Agent 步驟＋即時審查）＋ 受控自由對話 |
 | 工具與寫入邊界 | 永遠唯讀、no tools；寫入僅限 `~/.sideeye/`、使用者明確指定的匯出目錄（含只產草稿的 Harness 反哺），以及 `sideeye setup` 主動寫入宿主 adapter 設定檔的唯一例外 | 沙盒 Web Agent 零工具：無檔案系統、無對外網路、無程式執行能力 |
 | 持久化與隱私 | 本機 `~/.sideeye/sideeye.db` 儲存稽核步驟與專案決策帳本；知識庫 Markdown 與 Harness 草稿輸出至指定目錄 | 公開版對話僅在當前會話記憶體暫存並於閒置逾時後自動清除（不寫入永久對話資料庫），回饋按鈕結果只留在該 session 的畫面狀態；僅保留匿名計數統計，並於頁面揭露輸入送往第三方模型 |
@@ -147,7 +147,7 @@ SideEye 規劃同時服務日常本機開發與公開的零安裝試用，兩條
 
 | 量測項目 | 對應里程碑 | 設計目標 | macOS (`darwin/arm64`) 實測值 | Windows 11 (`windows/amd64`) 實測值 | 截圖／錄影證據路徑 | 狀態 |
 |---|---|---|---|---|---|---|
-| 常駐待機記憶體（`phys_footprint`） | M1 末段 Spike | `< 50 MB`，口徑為 `phys_footprint`，RSS 只供參考 | 待機 31 至 32 MB（peak 36 至 39 MB）；呼吸動畫 39 MB；開卡 34 至 39 MB | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 與 10 | macOS 向量模式達標；Sprite 模式 M2 實機 49 至 55 MB 超標，修復待複測；Windows 待實測 |
+| 常駐待機記憶體（`phys_footprint`） | M1 末段 Spike | `< 50 MB`，口徑為 `phys_footprint`，RSS 只供參考 | 待機 31 至 32 MB（peak 36 至 39 MB）；呼吸動畫 39 MB；開卡 34 至 39 MB | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 與 10 | macOS M1 Spike 達標；Sprite 模式 M2 實機 49 至 55 MB 超標，改按需解碼＋內嵌預設後待實機複測；Windows 待實測 |
 | 待機畫面更新與 CPU 佔用 | M1 末段 Spike | 事件驅動或 15 至 20 FPS；記錄 Windows 15.6 ms 輪詢成本 | 待機 CPU 0.0%（max 0.3%）、FPS 0，事件驅動成立；呼吸動畫平均 CPU 8.6%，M2 須節流到 15 至 20 FPS | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | macOS 待機達標，Windows 待實測 |
 | 動畫與拖曳互動 FPS | M1 末段 Spike | 60 FPS，結束後降回待機 | 呼吸動畫 60.0 FPS；拖曳 FPS 與結束後降回待機未量測 | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | 部分實測，其餘待實測 |
 | 透明背景與 `SetInputRegion` 穿透 | M1 末段 Spike | 區域外點擊穿透後方視窗、區域內可拖曳、移動無殘影 | 通過：背景完全透明，圓外點擊穿透到後方 app，呼吸模式同樣成立；hover 在方塊外 (410,310) 才變 false | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | macOS 通過，Windows 待實測 |
@@ -173,9 +173,9 @@ SideEye 規劃同時服務日常本機開發與公開的零安裝試用，兩條
 
 | 檢查項目 | 實測條件 | 實測結果 | 狀態 |
 |---|---|---|---|
-| 待機排程幀率 | 向量 renderer，依 `Frame.Next` 模擬 20 秒，含游標追隨與隨機眨眼 | 18.3 FPS，落在 15 至 20 FPS 預算內 | 通過（模擬值，非實機） |
-| 向量皮膚靜態座標 | calm 靜止幀 | 全部落在 4 的倍數格線與 32 單位安全邊內 | 通過 |
-| PNG 皮膚退回 | 缺失、損壞、截斷、尺寸不符、空檔、JSON 損壞、缺目錄共 8 種 | 全部退回向量皮膚並回傳原因，無 panic | 通過 |
+| 待機排程幀率 | `SpriteRenderer`，依 `Frame.Next` 模擬 20 秒，含游標追隨與隨機眨眼 | 18.3 FPS，落在 15 至 20 FPS 預算內 | 通過（模擬值，非實機） |
+| 極簡狀態圓標邊界 | `OrbRenderer` 四級 mood 與 `Sleeping` | 只輸出純深色 Radix 圓形底＋狀態外環與色點（無五官／人形），`Retain` 維持 0 | 通過 |
+| 角色包退回與極端邊界 | 缺失、損壞、截斷、尺寸不符、空檔、JSON 損壞、缺目錄、`vector_eyes` 拒收共 9 種＋無圖邊界 | 外部失敗全數退回內嵌 PR #11 原創 6 差分 PNG；極端無圖邊界退回極簡狀態圓標，無 panic | 通過 |
 | 焦點歸還路徑 | 假視窗，Esc、關閉鈕、失焦、回饋按鈕四條 | 皆 `Hide` 再 `ShowInactive`；桌寵沒有鍵盤時不閃爍 | 通過（假視窗） |
 | 四個回饋出口 | 真實 SQLite 與暫存目錄 | 歸檔匯出 Markdown 且不覆寫既有檔；誤報匯出去識別化 JSON；知識抑噪跨重啟；忽略間隔 6、10、16 | 通過 |
 | `sideeye emit` 單次延遲 | 本機無常駐實例，60 次，darwin/arm64 | p50 6.4 毫秒、p95 8.8 毫秒；main 分支基線 p50 4.7 毫秒、p95 6.1 毫秒 | 已量測（連結 mygo 後的套件初始化成本） |

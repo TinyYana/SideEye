@@ -7,11 +7,15 @@ import (
 	"image/color"
 	"image/draw"
 	"image/png"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"testing"
 	"time"
+
+	"github.com/TinyYana/SideEye/assets"
 )
 
 var defaultPackDir = filepath.Join("..", "..", "assets", "characters", "default")
@@ -85,6 +89,61 @@ func TestDefaultCharacterPack(t *testing.T) {
 	}
 	t.Logf("6 RGBA8 sprites at 512x512. Alpha matches at all %d pixels. Margins L/T/R/B: %d/%d/%d/%d px.",
 		CanvasSize*CanvasSize, bounds.Min.X, bounds.Min.Y, CanvasSize-bounds.Max.X, CanvasSize-bounds.Max.Y)
+}
+
+func TestEmbeddedDefaultPackExcludesKeshinAndMatchesDisk(t *testing.T) {
+	packFS, err := assets.DefaultPack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotFiles []string
+	err = fs.WalkDir(packFS, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p != "." {
+			gotFiles = append(gotFiles, p)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(gotFiles)
+	wantFiles := []string{"character.json", "curious.png", "idle_blink.png", "idle_open.png", "side_eye.png", "smug.png", "talk_open.png"}
+	if len(gotFiles) != len(wantFiles) {
+		t.Fatalf("DefaultPack files = %v, want %v", gotFiles, wantFiles)
+	}
+	for i := range wantFiles {
+		if gotFiles[i] != wantFiles[i] {
+			t.Fatalf("DefaultPack files = %v, want %v", gotFiles, wantFiles)
+		}
+	}
+
+	loaded := LoadRenderer("", 1)
+	r, ok := loaded.Renderer.(*SpriteRenderer)
+	if !ok || loaded.Err != nil || loaded.FellBack || loaded.Character == nil || loaded.Character.ID != "default" || loaded.Character.Skin != SkinPNG {
+		t.Fatalf("LoadRenderer(\"\") did not load embedded PR #11 SpriteRenderer: %+v", loaded)
+	}
+	if len(r.cache) != 0 {
+		t.Fatal("embedded default sprite pixels must be loaded on demand")
+	}
+	files := map[string]string{
+		"calm": "idle_open.png", "blink": "idle_blink.png", "sleep": "idle_blink.png",
+		"side_eye": "side_eye.png", "curious": "curious.png",
+		"talk": "talk_open.png", "alert": "talk_open.png", "smug": "smug.png",
+	}
+	for state, file := range files {
+		if loaded.Character.Frames[state] != file {
+			t.Fatalf("embedded character missing frame %s -> %s", state, file)
+		}
+		disk := readPackPNG(t, filepath.Join(defaultPackDir, file))
+		decoded, err := r.load(state)
+		sprite, ok := decoded.(*image.NRGBA)
+		if err != nil || !ok || !bytes.Equal(sprite.Pix, disk.Pix) {
+			t.Fatalf("embedded frame %s (%s) mismatch: err=%v ok=%v", state, file, err, ok)
+		}
+	}
 }
 
 func readPackPNG(t *testing.T, path string) *image.NRGBA {

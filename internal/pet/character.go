@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -45,7 +46,6 @@ const (
 	CanvasSize = 512
 	// MaxCharacterBytes 限制 character.json 大小。
 	MaxCharacterBytes = 64 << 10
-	SkinVector        = "vector_eyes" // 內建幾何大眼睛向量保底皮膚，不需任何 PNG
 	SkinPNG           = "png"
 	defaultHoldS      = 1500 // ms
 	defaultHoldC      = 4000 // ms
@@ -81,43 +81,60 @@ const MaxFrameBytes = 4 << 20
 
 // Load 讀取角色包目錄，驗證契約，並確認每張 PNG 存在、為 512×512 且像素資料完整。
 func Load(dir string) (*Character, error) {
-	c, _, err := loadCharacter(dir)
-	return c, err
+	fsys, err := openPackDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	return loadCharacterFS(fsys)
 }
 
-// loadCharacter 與 Load 相同，並回傳每張差分的檔案路徑（vector_eyes 沒有 frames 時為空）。
-// 驗證時一次只解碼一張並立即丟棄：啟動後不常駐任何像素，SpriteRenderer 在要畫時才按需解碼。
-func loadCharacter(dir string) (*Character, map[string]string, error) {
-	f, err := os.Open(filepath.Join(dir, "character.json"))
+func openPackDir(dir string) (fs.FS, error) {
+	if dir == "" {
+		return nil, fmt.Errorf("角色包目錄路徑為空")
+	}
+	info, err := os.Stat(dir)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%s 不是角色包目錄", dir)
+	}
+	return os.DirFS(dir), nil
+}
+
+// loadCharacterFS 從 fs.FS 讀取並驗證 character.json 與每張差分 PNG。
+// 驗證時一次只解碼一張並立即丟棄：啟動後不常駐任何像素，SpriteRenderer 在要畫時才按需解碼。
+func loadCharacterFS(fsys fs.FS) (*Character, error) {
+	if fsys == nil {
+		return nil, fmt.Errorf("角色包檔案系統為空")
+	}
+	f, err := fsys.Open("character.json")
+	if err != nil {
+		return nil, err
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, MaxCharacterBytes+1))
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	c, err := Parse(data)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	paths := make(map[string]string, len(c.Frames))
 	checked := make(map[string]bool, len(c.Frames))
 	for name, file := range c.Frames {
-		path := filepath.Join(dir, file)
-		if !checked[path] {
-			if _, err := decodeFrame(path, c.Canvas); err != nil {
-				return nil, nil, fmt.Errorf("frames.%s（%s）：%w", name, file, err)
+		if !checked[file] {
+			if _, err := decodeFrameFS(fsys, file, c.Canvas); err != nil {
+				return nil, fmt.Errorf("frames.%s（%s）：%w", name, file, err)
 			}
-			checked[path] = true
+			checked[file] = true
 		}
-		paths[name] = path
 	}
-	return c, paths, nil
+	return c, nil
 }
 
-func decodeFrame(path string, canvas int) (image.Image, error) {
-	f, err := os.Open(path)
+func decodeFrameFS(fsys fs.FS, file string, canvas int) (image.Image, error) {
+	f, err := fsys.Open(file)
 	if err != nil {
 		return nil, err
 	}
@@ -179,22 +196,20 @@ func (c *Character) validate() error {
 		return fmt.Errorf("voice %q 需為 gremlin、dry_wit 或 mentor", c.Voice)
 	case c.Canvas != CanvasSize:
 		return fmt.Errorf("canvas 需為 %d", CanvasSize)
-	case c.Skin != SkinVector && c.Skin != SkinPNG:
-		return fmt.Errorf("skin %q 需為 %s 或 %s", c.Skin, SkinVector, SkinPNG)
+	case c.Skin != SkinPNG:
+		return fmt.Errorf("skin %q 需為 %s", c.Skin, SkinPNG)
 	}
-	if c.Skin == SkinPNG || len(c.Frames) > 0 {
-		for _, name := range FrameNames {
-			if c.Frames[name] == "" {
-				return fmt.Errorf("frames.%s 缺少；PNG 皮膚需 6 張：%s", name, strings.Join(FrameNames, "、"))
-			}
+	for _, name := range FrameNames {
+		if c.Frames[name] == "" {
+			return fmt.Errorf("frames.%s 缺少；PNG 皮膚需 6 張：%s", name, strings.Join(FrameNames, "、"))
 		}
-		for name, file := range c.Frames {
-			if !validFrameName(name) {
-				return fmt.Errorf("frames.%s 不是支援的差分鍵", name)
-			}
-			if file != filepath.Base(file) || !strings.HasSuffix(file, ".png") {
-				return fmt.Errorf("frames.%s %q 需為角色包目錄內的 .png 檔名", name, file)
-			}
+	}
+	for name, file := range c.Frames {
+		if !validFrameName(name) {
+			return fmt.Errorf("frames.%s 不是支援的差分鍵", name)
+		}
+		if file != filepath.Base(file) || !strings.HasSuffix(file, ".png") {
+			return fmt.Errorf("frames.%s %q 需為角色包目錄內的 .png 檔名", name, file)
 		}
 	}
 	for name, ms := range c.HoldMS {

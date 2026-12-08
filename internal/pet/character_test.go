@@ -11,18 +11,22 @@ import (
 	"time"
 )
 
-const base = `{"schema":1,"id":"x","name":"X","voice":"mentor","canvas":512,"skin":"vector_eyes"%s}`
+const (
+	baseFrames = `"frames":{"calm":"a.png","curious":"b.png","side_eye":"c.png","alert":"d.png","blink":"e.png","sleep":"f.png"}`
+	base       = `{"schema":1,"id":"x","name":"X","voice":"mentor","canvas":512,"skin":"png",` + baseFrames + `%s}`
+)
 
 func TestParseRejects(t *testing.T) {
 	cases := map[string]string{
 		"schema":       strings.Replace(base, `"schema":1`, `"schema":2`, 1),
 		"voice":        strings.Replace(base, `mentor`, `shouty`, 1),
 		"canvas":       strings.Replace(base, `512`, `256`, 1),
-		"skin":         strings.Replace(base, `vector_eyes`, `gif`, 1),
-		"unknown key":  `{"schema":1,"id":"x","name":"X","voice":"mentor","canvas":512,"skin":"vector_eyes","oops":1}`,
-		"png no frame": strings.Replace(base, `vector_eyes`, `png`, 1),
-		"hold range":   `{"schema":1,"id":"x","name":"X","voice":"mentor","canvas":512,"skin":"vector_eyes","hold_ms":{"curious":5}}`,
-		"hold alert":   `{"schema":1,"id":"x","name":"X","voice":"mentor","canvas":512,"skin":"vector_eyes","hold_ms":{"alert":900}}`,
+		"skin":         strings.Replace(base, `"png"`, `"gif"`, 1),
+		"vector_eyes":  `{"schema":1,"id":"x","name":"X","voice":"mentor","canvas":512,"skin":"vector_eyes"}`,
+		"unknown key":  `{"schema":1,"id":"x","name":"X","voice":"mentor","canvas":512,"skin":"png",` + baseFrames + `,"oops":1}`,
+		"png no frame": `{"schema":1,"id":"x","name":"X","voice":"mentor","canvas":512,"skin":"png"}`,
+		"hold range":   `{"schema":1,"id":"x","name":"X","voice":"mentor","canvas":512,"skin":"png",` + baseFrames + `,"hold_ms":{"curious":5}}`,
+		"hold alert":   `{"schema":1,"id":"x","name":"X","voice":"mentor","canvas":512,"skin":"png",` + baseFrames + `,"hold_ms":{"alert":900}}`,
 		"frame path":   `{"schema":1,"id":"x","name":"X","voice":"mentor","canvas":512,"skin":"png","frames":{"calm":"../a.png","curious":"b.png","side_eye":"c.png","alert":"d.png","blink":"e.png","sleep":"f.png"}}`,
 	}
 	for name, body := range cases {
@@ -32,6 +36,20 @@ func TestParseRejects(t *testing.T) {
 	}
 	if _, err := Parse([]byte(strings.ReplaceAll(base, "%s", ""))); err != nil {
 		t.Fatalf("valid base rejected: %v", err)
+	}
+}
+
+func TestParseAcceptsDefaultPackCharacterJSON(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "assets", "characters", "default", "character.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := Parse(data)
+	if err != nil {
+		t.Fatalf("assets/characters/default/character.json rejected: %v", err)
+	}
+	if c.Frames["talk"] != "talk_open.png" || c.Frames["smug"] != "smug.png" {
+		t.Fatalf("talk/smug keys not preserved: %+v", c.Frames)
 	}
 }
 

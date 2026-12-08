@@ -73,7 +73,7 @@ var reclaim = func() {
 
 var reclaiming atomic.Bool
 
-// prune 丟掉本幀沒用到、renderer 也不再保留的位圖（crossfade 結束後的舊姿勢、退回向量後的全部）。
+// prune 丟掉本幀沒用到、renderer 也不再保留的位圖（crossfade 結束後的舊姿勢、無圖幀後的全部）。
 func (b bitmaps) prune(f pet.Frame) {
 	keep := make(map[string]bool, 2)
 	for _, op := range f.Ops {
@@ -108,20 +108,6 @@ func drawFrame(p *ui.Painter, ox, oy float32, f pet.Frame, dark bool, cache bitm
 			if op.Stroke != "" && op.StrokeW > 0 {
 				p.Stroke(r, uiColor(op.Stroke, dark, op.Alpha), op.Radius*scale, op.StrokeW*scale)
 			}
-		case pet.OpLine:
-			x2 := ox + pet.CharX + op.X2*scale
-			y2 := oy + pet.CharY + op.Y2*scale
-			// Painter.Line 只畫水平與垂直線；alert 的斜眉要走 StrokePolyline。
-			p.StrokePolyline([][2]float32{{r.X, r.Y}, {x2, y2}}, op.StrokeW*scale, uiColor(op.Stroke, dark, op.Alpha))
-		case pet.OpPolyline:
-			if len(op.Pts) < 2 {
-				continue
-			}
-			pts := make([][2]float32, len(op.Pts))
-			for i, pt := range op.Pts {
-				pts[i] = [2]float32{ox + pet.CharX + pt.X*scale, oy + pet.CharY + pt.Y*scale}
-			}
-			p.StrokePolyline(pts, op.StrokeW*scale, uiColor(op.Stroke, dark, op.Alpha))
 		case pet.OpSprite:
 			if op.Image == nil {
 				continue

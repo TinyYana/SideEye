@@ -14,7 +14,7 @@ type stillRenderer struct {
 
 func (*stillRenderer) Name() string { return "still" }
 func (s *stillRenderer) Render(RenderInput) Frame {
-	return Frame{Ops: []Op{{Kind: OpRect, R: Rect{s.x, 100, 40, 40}, Fill: TokInk, Alpha: 1}}, Next: s.next, Defer: s.defer_}
+	return Frame{Ops: []Op{{Kind: OpRect, R: Rect{s.x, 100, 40, 40}, Fill: TokSlate12, Alpha: 1}}, Next: s.next, Defer: s.defer_}
 }
 
 func stillController(r CharacterRenderer) *Controller {
@@ -96,6 +96,14 @@ func TestBackoffSkipsActiveFrames(t *testing.T) {
 // 實機現象的回歸：alert 含氣泡待機時，進場動畫結束後的喚醒次數要遠低於 18 FPS，且眨眼仍完整。
 func TestAlertWithBubbleIdleWakeups(t *testing.T) {
 	h := newHarness()
+	h.c = NewController(ControllerConfig{
+		Renderer: NewSpriteRenderer(newCounting().load, 1), Pet: h.pet, Card: h.card, Env: h.env,
+		Work: IRect{0, 0, 1440, 900},
+		Hooks: Hooks{
+			OpenCard: func(b Bubble) int { h.opened = append(h.opened, b); return h.cardH },
+			Ack:      func(s string) { h.acked = append(h.acked, s) },
+		},
+	})
 	h.c.Show(bubble(Alert), h.at(0))
 	now, end := h.at(0), h.at(0).Add(20*time.Second)
 	var wakeups, blinkFrames, tail int
@@ -107,7 +115,7 @@ func TestAlertWithBubbleIdleWakeups(t *testing.T) {
 				tailStart = now
 			}
 			tail++
-			if blinking(v.Frame) {
+			if len(v.Frame.Ops) > 0 && v.Frame.Ops[0].Name == "blink" {
 				blinkFrames++
 			}
 		}
