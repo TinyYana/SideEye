@@ -95,6 +95,8 @@ ul, ol { list-style: none; }
 .empty h1 { font-size: 24px; font-weight: 700; line-height: 1.3; }
 .empty[hidden] { display: none; }
 .empty-note { color: var(--text-2); }
+.empty-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.empty-actions[hidden] { display: none; }
 .tasks { border-top: var(--hair) solid var(--line); }
 .task {
   position: relative; width: 100%; text-align: left; padding: 16px 28px 16px 0;
@@ -137,12 +139,12 @@ ul, ol { list-style: none; }
 .ln.hl { background: var(--accent-bg); color: var(--text); box-shadow: inset 0 0 0 1.5px var(--accent); }
 
 .decide { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 4px; }
-.decide button, .retro button, .composer button, .pop-actions button {
+.decide button, .retro button, .composer button, .pop-actions button, .empty-actions button {
   height: 36px; padding: 0 16px; border: var(--hair) solid var(--line-strong); border-radius: 10px; background: var(--bg);
   transition: background-color 150ms var(--ease), transform 150ms var(--ease);
 }
-.decide button:hover, .retro button:hover, .pop-actions button:hover { background: var(--bg-3); }
-.decide button:active, .retro button:active, .pop-actions button:active { transform: scale(0.98); }
+.decide button:hover, .retro button:hover, .pop-actions button:hover, .empty-actions button:hover { background: var(--bg-3); }
+.decide button:active, .retro button:active, .pop-actions button:active, .empty-actions button:active { transform: scale(0.98); }
 button.primary { background: var(--text); color: var(--bg); border-color: var(--text); font-weight: 600; }
 button.primary:hover { background: var(--text); opacity: 0.88; }
 button[disabled] { opacity: 0.5; cursor: default; }
@@ -248,7 +250,7 @@ button[disabled] { opacity: 0.5; cursor: default; }
   .field select { width: 100%; }
   .stage { padding: 0 16px calc(var(--composer-h) + 96px); }
   .composer { padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); }
-  .composer button, .decide button, .retro button { height: 44px; }
+  .composer button, .decide button, .retro button, .empty-actions button { height: 44px; }
   .note { font-size: 12px; }
   .task { min-height: 56px; }
   .tool > summary { min-height: 44px; }

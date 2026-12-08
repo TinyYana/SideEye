@@ -92,3 +92,34 @@ curl -sS -X POST https://sideeye.tinyyana.com/api/chat \
 - `/api/replay` executes all three scenarios without an API key.
 - `/api/chat` returns normal `live_sandbox` JSON when enabled, or graceful `degraded` JSON (`no_api_key`, `ip_quota_exceeded`, `global_quota_exceeded`, `campaign_budget_exceeded`, `campaign_calls_exceeded`) with `suggest_replay: true` and zero 500 error pages.
 - Restarting `sudo systemctl restart sideeye-web` preserves `campaign_calls`, `campaign_spent_usd`, and same-day `global_daily_used` in `/var/lib/sideeye-web/usage.json`, and `journalctl -u sideeye-web -n 20` shows single-line JSON request logs without visitor IPs, tokens, or message text.
+
+## 6. Pure Static Offline Backup (GitHub Pages / Static Nginx Fallback)
+
+If the live backend is temporarily offline, decommissioned, or you want a zero-backend mirror on GitHub Pages (including project subpaths like `/SideEye/`), export a self-contained static bundle using `sideeye-web --export-static`:
+
+```sh
+# Target must not exist yet or must be an empty non-symlink directory.
+/usr/local/bin/sideeye-web --export-static ./dist
+# Or directly from source:
+go run ./cmd/sideeye-web --export-static ./dist
+```
+
+The exporter pre-computes all three keyless replay scenarios (SideEye on/off, remediation diff, observer trace, and `6`/`10`/`16` backoff states) via the real observer pipeline into `data/static-bundle.json`, writes relative `./` asset URLs into `index.html` with `<meta name="sideeye-static-bundle" content="./data/static-bundle.json">`, and copies `web/` plus `assets/characters/default/` (`keshin` 26 parts and `tui.json`).
+
+### Local Verification (No Backend Required)
+
+```sh
+python3 -m http.server 8081 --directory ./dist
+```
+
+### Switching GitHub Pages or Nginx to Static Fallback
+
+- **GitHub Pages**: publish the contents of `./dist` (with an empty `.nojekyll` file if serving from a branch). All 3 scenarios, `SideEye` on/off A/B comparison, remediation, observer drawer, and both `2D` and `TUI` pet skins operate from `data/static-bundle.json` with relative `./` paths, while live chat displays the static backup notice without calling `/api/chat`.
+- **Nginx static fallback**: replace the `proxy_pass http://127.0.0.1:8080;` location with a static root pointing to the exported directory:
+
+```nginx
+location / {
+    root /var/www/sideeye-static;
+    try_files $uri $uri/ /index.html;
+}
+```

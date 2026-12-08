@@ -4,7 +4,7 @@
   'use strict';
   var SE = (window.SE = window.SE || {});
   var $ = function (id) { return document.getElementById(id); };
-  var drawer, opener, scrim, getSession, getToken, getSessionGen, reqSeq = 0, renderedSid = '', renderedGen = -1, lastKind = 'orb';
+  var drawer, opener, scrim, getSession, getToken, getSessionGen, getStaticSnapshot, reqSeq = 0, renderedSid = '', renderedGen = -1, lastKind = 'orb';
   var EMPTY_MSG = '還沒有判定軌跡，完成一個任務後會出現在這裡';
 
   var GATE = { passed: '通過', dropped: '丟棄', skipped: '未觸發' };
@@ -109,6 +109,17 @@
     var gen = currentGen();
     var tok = getToken ? getToken() : '';
     var switched = sid !== renderedSid || gen !== renderedGen;
+    var staticSnap = getStaticSnapshot
+      ? getStaticSnapshot()
+      : (SE.flow && SE.flow.isStatic && SE.flow.isStatic() && SE.flow.staticSnapshot ? SE.flow.staticSnapshot() : null);
+    if (staticSnap) {
+      if (!isCurrent(seq, sid, gen)) return Promise.resolve();
+      if (staticSnap.session_id && staticSnap.session_id !== sid) return Promise.resolve();
+      renderedSid = sid;
+      renderedGen = gen;
+      render(staticSnap);
+      return Promise.resolve();
+    }
     if (!tok) {
       renderedSid = sid;
       renderedGen = gen;
@@ -194,7 +205,7 @@
 
   function init(opts) {
     drawer = $('drawer'); opener = $('log-open'); scrim = $('scrim');
-    getSession = opts.getSession; getToken = opts.getToken; getSessionGen = opts.getSessionGen;
+    getSession = opts.getSession; getToken = opts.getToken; getSessionGen = opts.getSessionGen; getStaticSnapshot = opts.getStaticSnapshot;
     drawer.dataset.open = 'false';
     opener.addEventListener('click', function () { if (drawer.dataset.open === 'true') close(); else open(); });
     $('log-close').addEventListener('click', close);
