@@ -29,14 +29,25 @@
     $('empty').hidden = has;
     $('tasks').hidden = state.mode !== 'task';
     var hint = $('chat-hint');
+    var fallback = $('chat-fallback');
     if (state.mode === 'chat' && !state.live) {
       hint.hidden = false;
-      hint.textContent = '自由對話目前沒有開放，請改用體驗任務';
+      hint.textContent = state.staticBackup
+        ? '靜態備援模式：目前提供免後端預錄示範回放，無法呼叫即時模型'
+        : '自由對話目前沒有開放，請改用體驗任務';
+      if (fallback) fallback.hidden = !state.staticBackup;
     } else {
       hint.hidden = true;
+      if (fallback) fallback.hidden = true;
     }
     $('composer-input').disabled = state.mode === 'chat' && !state.live;
     $('composer-send').disabled = $('composer-input').disabled;
+    if (state.staticBackup) {
+      $('composer-input').placeholder = '靜態備援模式：請切換至體驗任務選取預錄劇本';
+      if ($('composer-note')) {
+        $('composer-note').textContent = '靜態備援模式：目前提供免後端預錄示範回放，無法呼叫即時模型，所有資料皆於瀏覽器本機記憶體執行';
+      }
+    }
   }
 
   function renderTasks() {
@@ -82,7 +93,13 @@
     var msg = input.value.trim();
     if (!msg || state.busy) return;
     if (state.mode === 'task') {
-      if (!state.live) { $('chat-hint').hidden = false; $('chat-hint').textContent = '自由對話目前沒有開放，請從上方選一個體驗任務'; return; }
+      if (!state.live) {
+        $('chat-hint').hidden = false;
+        $('chat-hint').textContent = state.staticBackup
+          ? '靜態備援模式：目前提供免後端預錄示範回放，無法呼叫即時模型，請從上方選一個體驗任務'
+          : '自由對話目前沒有開放，請從上方選一個體驗任務';
+        return;
+      }
       SE.setMode('chat');
     }
     input.value = ''; autosize();
@@ -105,6 +122,7 @@
 
   function wireControls() {
     wireRadio($('mode'), 'mode', function (m) { if (m !== state.mode) SE.setMode(m); });
+    if ($('chat-fallback-btn')) $('chat-fallback-btn').addEventListener('click', function () { SE.setMode('task'); });
     wireRadio($('skin'), 'skin', function (k) {
       radio($('skin'), 'skin', k);
       SE.drawer.setSkinKind(SE.pet.setSkin(k));
@@ -137,13 +155,40 @@
     renderEmpty();
 
     var voice = $('voice'); state.voice = voice.value;
-    Promise.all([SE.api('/api/status'), SE.api('/api/scenarios'), SE.api('/api/character')]).then(function (r) {
-      state.live = !!(r[0].ok && r[0].data.live_chat_enabled);
-      state.scenarios = r[1].ok ? r[1].data.scenarios || [] : [];
-      var manifest = r[2].ok ? r[2].data : null;
-      renderTasks(); renderEmpty();
-      return SE.pet.loadManifest(manifest);
-    }).then(function () {
+    var staticMeta = typeof document.querySelector === 'function'
+      ? document.querySelector('meta[name="sideeye-static-bundle"]')
+      : null;
+    var bundleUrl = staticMeta && staticMeta.getAttribute('content');
+    var initPromise;
+    if (bundleUrl) {
+      state.staticBackup = true;
+      state.live = false;
+      renderEmpty();
+      initPromise = fetch(bundleUrl, { cache: 'no-cache', credentials: 'same-origin' })
+        .then(function (r) {
+          if (!r.ok) throw new Error('static bundle');
+          return r.json();
+        })
+        .then(function (bundle) {
+          SE.flow.initStaticBundle(bundle);
+          state.scenarios = (bundle && bundle.scenarios) || [];
+          renderTasks(); renderEmpty();
+          return SE.pet.loadManifest(bundle ? bundle.character : null);
+        })
+        .catch(function () {
+          state.scenarios = [];
+          renderTasks(); renderEmpty();
+        });
+    } else {
+      initPromise = Promise.all([SE.api('/api/status'), SE.api('/api/scenarios'), SE.api('/api/character')]).then(function (r) {
+        state.live = !!(r[0].ok && r[0].data.live_chat_enabled);
+        state.scenarios = r[1].ok ? r[1].data.scenarios || [] : [];
+        var manifest = r[2].ok ? r[2].data : null;
+        renderTasks(); renderEmpty();
+        return SE.pet.loadManifest(manifest);
+      });
+    }
+    initPromise.then(function () {
       SE.drawer.setSkinKind(SE.pet.skinKind());
       if (!state.observer) SE.pet.setSleeping(true);
     });

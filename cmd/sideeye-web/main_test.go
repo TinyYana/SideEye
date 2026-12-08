@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -184,5 +185,46 @@ func TestRunCheckEnvFlagsAndRedaction(t *testing.T) {
 	var badFlagOut bytes.Buffer
 	if code := runArgs([]string{"--unknown-flag"}, func(string) string { return "" }, &badFlagOut); code != 2 {
 		t.Fatalf("unknown flag exit = %d, want 2", code)
+	}
+}
+
+func TestRunExportStaticCLI(t *testing.T) {
+	root := t.TempDir()
+
+	out1 := filepath.Join(root, "dist1")
+	var errOut1 bytes.Buffer
+	if code := runArgs([]string{"--export-static", out1}, func(string) string { return "" }, &errOut1); code != 0 {
+		t.Fatalf("--export-static exit = %d, want 0, stderr:\n%s", code, errOut1.String())
+	}
+	for _, rel := range []string{"index.html", "data/static-bundle.json", "assets/characters/default/keshin/model.json", "assets/characters/default/tui.json"} {
+		if _, err := os.Stat(filepath.Join(out1, filepath.FromSlash(rel))); err != nil {
+			t.Fatalf("missing exported %s: %v", rel, err)
+		}
+	}
+
+	out2 := filepath.Join(root, "dist2")
+	var errOut2 bytes.Buffer
+	if code := runArgs([]string{"--export-static=" + out2}, func(string) string { return "" }, &errOut2); code != 0 {
+		t.Fatalf("--export-static=dir exit = %d, want 0, stderr:\n%s", code, errOut2.String())
+	}
+	if _, err := os.Stat(filepath.Join(out2, "data", "static-bundle.json")); err != nil {
+		t.Fatalf("missing static-bundle.json in --export-static=dir: %v", err)
+	}
+
+	// Non-empty directory fails with exit 1 and keeps existing content
+	if err := os.WriteFile(filepath.Join(out1, "keep.txt"), []byte("stay"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var errNonEmpty bytes.Buffer
+	if code := runArgs([]string{"--export-static", out1}, func(string) string { return "" }, &errNonEmpty); code != 1 {
+		t.Fatalf("non-empty dir exit = %d, want 1", code)
+	}
+
+	// Missing or extra args fail with exit 2
+	for _, badArgs := range [][]string{{"--export-static"}, {"--export-static", "   "}, {"--export-static="}, {"--export-static", "a", "b"}} {
+		var out bytes.Buffer
+		if code := runArgs(badArgs, func(string) string { return "" }, &out); code != 2 {
+			t.Fatalf("args %v exit = %d, want 2", badArgs, code)
+		}
 	}
 }

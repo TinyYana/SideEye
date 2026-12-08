@@ -44,6 +44,9 @@
     <h1>交給主代理一個任務</h1>
     <ul class="tasks" id="tasks"></ul>
     <p class="empty-note" id="chat-hint" hidden></p>
+    <div class="empty-actions" id="chat-fallback" hidden>
+      <button type="button" class="primary" id="chat-fallback-btn">切換至體驗任務（3 套預錄劇本）</button>
+    </div>
   </section>
   <ol class="thread" id="thread" aria-live="polite" aria-label="對話"></ol>
 </main>
@@ -121,10 +124,10 @@
       </div>
       <h3>實機基準</h3>
       <dl class="kv" data-slot="benchmarks">
-        <div><dt>常駐記憶體</dt><dd>macOS M1（darwin/arm64）實測 phys_footprint：M1.5 Spike 31–39 MB，M2 內嵌原創 6 差分 43.3–49.96 MB（PR #14 口徑一致，&lt; 50 MB），Windows 11 待實測</dd></div>
-        <div><dt>待機 CPU</dt><dd>macOS M1（darwin/arm64）M1.5 Spike 事件驅動待機 0.0%（FPS 0），Windows 11 待實測</dd></div>
-        <div><dt>雙視窗互動</dt><dd>macOS M1（darwin/arm64）M1.5 Spike 透明穿透與焦點歸還通過，M2 原創 6 差分實測通過，Windows 11 待實測</dd></div>
-        <div><dt>離線基準</dt><dd>sideeye eval 黃金集 25/25 全過（Precision 100%，無據幻覺 0%，靜默率 100%），--live 與線上壓測待實測</dd></div>
+        <div><dt>常駐記憶體</dt><dd>macOS M1（darwin/arm64）phys_footprint：M1.5 Spike 31–39 MB，M2 原創 6 差分實機待機 43.3 MB、四情緒最高 49.96 MB（&lt; 50 MB），冷啟動與 Windows 11 待實測</dd></div>
+        <div><dt>待機更新率</dt><dd>macOS M1（darwin/arm64）M1.5 Spike 事件驅動待機 CPU 0.0%（FPS 0，呼吸動畫節流 15–20 FPS），M2 實機待機與 Windows 11 待實測</dd></div>
+        <div><dt>雙視窗互動</dt><dd>macOS M1（darwin/arm64）M1.5 Spike 透明穿透與焦點歸還通過，M2 原創 6 差分實機切換通過，冷啟動與 Windows 11 待實測</dd></div>
+        <div><dt>離線基準</dt><dd>sideeye eval 黃金集 25/25 全過（Precision 100%，無據幻覺 0%，靜默率 100%），冷啟動、Windows 11 與 --live 待實測</dd></div>
       </dl>
       <h3>目前使用的角色</h3>
       <p class="muted" id="native-skin"></p>

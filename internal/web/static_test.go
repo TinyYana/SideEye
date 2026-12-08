@@ -2,9 +2,12 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io/fs"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -898,3 +901,478 @@ func TestTUISleepCSSGuardRejectsRegressions(t *testing.T) {
 		t.Errorf("checkTUISleepCSS must reject transition on .tui-pet")
 	}
 }
+
+func TestWebNativeBenchmarksCopyAlignment(t *testing.T) {
+	html := readWeb(t, "index.html")
+	nativeAt := strings.Index(html, `id="panel-native"`)
+	if nativeAt < 0 {
+		t.Fatalf("index.html missing #panel-native")
+	}
+	panel := html[nativeAt:]
+	for _, want := range []string{
+		"M1.5 Spike",
+		"31–39 MB",
+		"phys_footprint",
+		"透明穿透與焦點歸還通過",
+		"15–20 FPS",
+		"M2 原創 6 差分實機",
+		"待機 43.3 MB",
+		"四情緒最高 49.96 MB",
+		"&lt; 50 MB",
+		"冷啟動",
+		"Windows 11",
+		"--live",
+		"待實測",
+	} {
+		if !strings.Contains(panel, want) {
+			t.Errorf("#panel-native missing aligned benchmark detail %q", want)
+		}
+	}
+	if strings.Contains(panel, "PR #14") {
+		t.Errorf("#panel-native should not expose internal PR numbers")
+	}
+}
+
+func TestWebStaticBackupHeadlessDOM(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	t.Cleanup(cancel)
+
+	exportDir := filepath.Join(t.TempDir(), "static-export")
+	if err := ExportStatic(ctx, exportDir, ExportStaticOptions{}); err != nil {
+		t.Fatalf("ExportStatic: %v", err)
+	}
+	bundleBytes, err := os.ReadFile(filepath.Join(exportDir, "data", "static-bundle.json"))
+	if err != nil {
+		t.Fatalf("read exported static-bundle.json: %v", err)
+	}
+	var bundleCheck StaticBundle
+	if err := json.Unmarshal(bundleBytes, &bundleCheck); err != nil {
+		t.Fatalf("invalid static-bundle.json: %v", err)
+	}
+	bundleEnv, err := json.Marshal(string(bundleBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	script := fmt.Sprintf(`
+const fs = require('fs');
+const assert = require('assert');
+const vm = require('vm');
+const crypto = require('crypto');
+
+const bundleRaw = %s;
+const bundleJSON = JSON.parse(bundleRaw);
+const modelJSON = JSON.parse(fs.readFileSync('../../assets/characters/default/keshin/model.json', 'utf8'));
+const tuiJSON = JSON.parse(fs.readFileSync('../../assets/characters/default/tui.json', 'utf8'));
+
+const scripts = ['sprite.js', 'skins.js', 'pet.js', 'stream.js', 'drawer.js', 'flow.js', 'app.js'].map(
+  f => fs.readFileSync('../../web/' + f, 'utf8')
+);
+
+function makeDOM() {
+  const byId = {};
+  const docListeners = {};
+  let metaTag = null;
+
+  function makeStyle() {
+    const m = {};
+    return {
+      _m: m,
+      setProperty(k, v) { m[k] = String(v); },
+      removeProperty(k) { delete m[k]; },
+      getPropertyValue(k) { return m[k] || ''; }
+    };
+  }
+
+  class El {
+    constructor(tag, id) {
+      this.tagName = tag.toUpperCase();
+      this.id = id || '';
+      this.className = '';
+      this.children = [];
+      this.parentNode = null;
+      this.dataset = {};
+      this.attrs = {};
+      this.listeners = {};
+      this.style = makeStyle();
+      this.classList = {
+        _set: new Set(),
+        add: (...cls) => cls.forEach(c => this.classList._set.add(c)),
+        remove: (...cls) => cls.forEach(c => this.classList._set.delete(c)),
+        contains: (c) => this.classList._set.has(c)
+      };
+      this.hidden = false;
+      this.inert = false;
+      this.disabled = false;
+      this.open = false;
+      this.value = '';
+      this.placeholder = '';
+      this.tabIndex = 0;
+      this._text = '';
+      this.width = 0;
+      this.height = 0;
+    }
+    get textContent() {
+      if (this.children.length === 0) return this._text;
+      return this.children.map(c => c.textContent).join('');
+    }
+    set textContent(v) {
+      this.children = [];
+      this._text = String(v === undefined || v === null ? '' : v);
+    }
+    appendChild(c) {
+      c.parentNode = this;
+      this.children.push(c);
+      return c;
+    }
+    remove() {
+      if (this.parentNode) {
+        this.parentNode.children = this.parentNode.children.filter(x => x !== this);
+        this.parentNode = null;
+      }
+    }
+    setAttribute(k, v) {
+      this.attrs[k] = String(v);
+      if (k === 'tabindex') this.tabIndex = Number(v);
+    }
+    removeAttribute(k) {
+      delete this.attrs[k];
+      if (k === 'tabindex') this.tabIndex = 0;
+    }
+    getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+    addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
+    dispatchEvent(ev) {
+      const e = Object.assign({ type: ev.type, target: this, preventDefault() {} }, ev);
+      (this.listeners[ev.type] || []).forEach(fn => fn(e));
+      let cur = this.parentNode;
+      while (cur) {
+        (cur.listeners[ev.type] || []).forEach(fn => fn(e));
+        cur = cur.parentNode;
+      }
+    }
+    click() { this.dispatchEvent({ type: 'click' }); }
+    focus() { doc.activeElement = this; }
+    scrollIntoView() {}
+    contains(node) {
+      if (node === this) return true;
+      return this.children.some(c => c.contains(node));
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (sel === '[hidden]' && cur.hidden) return cur;
+        if (sel === '.tool' && cur.className.split(' ').includes('tool')) return cur;
+        if (sel === 'button[role="radio"]' && cur.tagName === 'BUTTON' && cur.getAttribute('role') === 'radio') return cur;
+        if (sel === 'button[data-act]' && cur.tagName === 'BUTTON' && cur.dataset.act) return cur;
+        cur = cur.parentNode;
+      }
+      return null;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (n) => {
+        n.children.forEach(c => {
+          if (sel === 'button[role="radio"]' && c.tagName === 'BUTTON' && c.getAttribute('role') === 'radio') out.push(c);
+          else if (sel === '[role="tab"][aria-selected="true"]' && c.getAttribute('role') === 'tab' && c.getAttribute('aria-selected') === 'true') out.push(c);
+          else if (sel === 'button' && c.tagName === 'BUTTON') out.push(c);
+          else if (sel === '[data-act="remediate"]' && c.dataset.act === 'remediate') out.push(c);
+          else if (sel === '.decide button' && c.tagName === 'BUTTON' && c.parentNode && c.parentNode.className === 'decide') out.push(c);
+          else if (sel === '.ln' && c.className.split(' ').includes('ln')) out.push(c);
+          else if (sel === '.tool' && c.className.split(' ').includes('tool')) out.push(c);
+          else if (sel === '.say' && c.className.split(' ').includes('say')) out.push(c);
+          else if (sel === '.hl' && c.classList.contains('hl')) out.push(c);
+          else if (sel.includes('button:not([disabled])') && c.tagName === 'BUTTON' && !c.disabled) out.push(c);
+          walk(c);
+        });
+      };
+      walk(this);
+      return out;
+    }
+    getBoundingClientRect() { return { left: 100, top: 500, width: 140, height: 140 }; }
+    setPointerCapture() {}
+    getContext() {
+      if (this._ctx) return this._ctx;
+      this._ctx = {
+        fillStyle: '', strokeStyle: '', lineWidth: 0, globalAlpha: 1, globalCompositeOperation: 'source-over', imageSmoothingQuality: 'high',
+        setTransform() {}, clearRect() {}, translate() {}, scale() {}, beginPath() {}, arc() {}, fill() {}, stroke() {}, drawImage() {}
+      };
+      return this._ctx;
+    }
+  }
+
+  function reg(tag, id) { const e = new El(tag, id); byId[id] = e; return e; }
+
+  const modeGroup = reg('div', 'mode');
+  const btnModeTask = new El('button'); btnModeTask.setAttribute('role', 'radio'); btnModeTask.setAttribute('aria-checked', 'true'); btnModeTask.dataset.mode = 'task';
+  const btnModeChat = new El('button'); btnModeChat.setAttribute('role', 'radio'); btnModeChat.setAttribute('aria-checked', 'false'); btnModeChat.dataset.mode = 'chat';
+  modeGroup.appendChild(btnModeTask); modeGroup.appendChild(btnModeChat);
+
+  const skinGroup = reg('div', 'skin');
+  const btnSkin2d = reg('button', 'skin-2d'); btnSkin2d.setAttribute('role', 'radio'); btnSkin2d.setAttribute('aria-checked', 'true'); btnSkin2d.dataset.skin = '2d';
+  const btnSkinTui = reg('button', 'skin-tui'); btnSkinTui.setAttribute('role', 'radio'); btnSkinTui.setAttribute('aria-checked', 'false'); btnSkinTui.dataset.skin = 'tui';
+  skinGroup.appendChild(btnSkin2d); skinGroup.appendChild(btnSkinTui);
+
+  const obsSwitch = reg('button', 'observer-switch');
+  obsSwitch.appendChild(reg('strong', 'observer-state'));
+  const voiceSel = reg('select', 'voice'); voiceSel.value = 'dry_wit';
+
+  reg('section', 'empty');
+  reg('ul', 'tasks');
+  reg('p', 'chat-hint').hidden = true;
+  const chatFallback = reg('div', 'chat-fallback'); chatFallback.hidden = true;
+  chatFallback.appendChild(reg('button', 'chat-fallback-btn'));
+  reg('ol', 'thread');
+
+  const composer = reg('form', 'composer');
+  reg('textarea', 'composer-input');
+  reg('button', 'composer-send');
+  reg('p', 'composer-note');
+
+  const petRoot = reg('div', 'pet');
+  const petBubble = reg('div', 'pet-bubble'); petBubble.hidden = true;
+  petBubble.appendChild(reg('button', 'pet-bubble-text'));
+  const evidence = reg('section', 'evidence'); evidence.hidden = true;
+  reg('h2', 'evidence-title');
+  reg('span', 'evidence-tag');
+  reg('dd', 'evidence-what');
+  reg('dd', 'evidence-why');
+  const evVerifyWrap = new El('div');
+  const evVerifyRow = new El('dd');
+  evVerifyRow.appendChild(reg('code', 'evidence-verify'));
+  evVerifyWrap.appendChild(evVerifyRow);
+  evidence.appendChild(evVerifyWrap);
+  const evActions = reg('div', 'evidence-actions');
+  ['remediate', 'knew_this', 'false_positive', 'dismiss'].forEach(act => {
+    const b = new El('button'); b.dataset.act = act; evActions.appendChild(b);
+  });
+  evidence.appendChild(evActions);
+  reg('p', 'evidence-status');
+  const petBody = reg('button', 'pet-body');
+  petBody.appendChild(reg('canvas', 'pet-canvas'));
+  petBody.appendChild(reg('div', 'pet-tui'));
+  petRoot.appendChild(petBubble); petRoot.appendChild(evidence); petRoot.appendChild(petBody);
+
+  const logOpen = reg('button', 'log-open');
+  const drawer = reg('aside', 'drawer'); drawer.inert = true;
+  const tabs = new El('div');
+  const tabTrace = reg('button', 'tab-trace'); tabTrace.setAttribute('role', 'tab'); tabTrace.setAttribute('aria-selected', 'true');
+  const tabNative = reg('button', 'tab-native'); tabNative.setAttribute('role', 'tab'); tabNative.setAttribute('aria-selected', 'false'); tabNative.tabIndex = -1;
+  tabs.appendChild(tabTrace); tabs.appendChild(tabNative);
+  drawer.appendChild(tabs); drawer.appendChild(reg('button', 'log-close'));
+  reg('section', 'panel-trace');
+  reg('section', 'panel-native').hidden = true;
+  reg('p', 'trace-empty');
+  reg('div', 'trace-content').hidden = true;
+  reg('dl', 'trace-verdict');
+  reg('ul', 'trace-evidence');
+  reg('div', 'trace-backoff');
+  reg('p', 'trace-suppressed');
+  reg('ol', 'trace-audit');
+  reg('p', 'native-skin');
+  reg('div', 'scrim').hidden = true;
+
+  const doc = {
+    activeElement: logOpen,
+    readyState: 'complete',
+    hidden: false,
+    documentElement: new El('html'),
+    getElementById: (id) => byId[id] || null,
+    createElement: (tag) => new El(tag),
+    createTextNode: (t) => { const e = new El('span'); e.textContent = t; return e; },
+    addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
+    querySelector: (sel) => (sel === 'meta[name="sideeye-static-bundle"]' ? metaTag : null)
+  };
+  return {
+    doc, byId,
+    setStaticMeta(url) {
+      metaTag = url ? { getAttribute: (k) => (k === 'content' ? url : null) } : null;
+    }
+  };
+}
+
+function runEnv(staticMode) {
+  const dom = makeDOM();
+  if (staticMode) dom.setStaticMeta('./data/static-bundle.json');
+  const fetched = [];
+  const loadedImages = [];
+  const consoleErrors = [];
+  const sandbox = {
+    window: null,
+    document: dom.doc,
+    performance: { now: () => 1000 },
+    requestAnimationFrame: () => 1,
+    setTimeout: (fn, ms) => { const t = setTimeout(fn, ms >= 1000 ? 5000 : 0); if (t.unref) t.unref(); return t; },
+    clearTimeout: (id) => clearTimeout(id),
+    crypto: { getRandomValues: (arr) => crypto.randomFillSync(arr) },
+    console: {
+      log() {},
+      warn() {},
+      error(...args) { consoleErrors.push(args.join(' ')); }
+    },
+    fetch: (url) => {
+      fetched.push(url);
+      if (staticMode) {
+        if (url === './data/static-bundle.json') return Promise.resolve({ ok: true, status: 200, json: async () => bundleJSON });
+        if (url === './assets/characters/default/keshin/model.json') return Promise.resolve({ ok: true, status: 200, json: async () => modelJSON });
+        if (url === './assets/characters/default/tui.json') return Promise.resolve({ ok: true, status: 200, json: async () => tuiJSON });
+        return Promise.resolve({ ok: false, status: 404, json: async () => ({}) });
+      }
+      if (url === '/api/status') return Promise.resolve({ ok: true, status: 200, json: async () => ({ live_chat_enabled: false }) });
+      if (url === '/api/scenarios') return Promise.resolve({ ok: true, status: 200, json: async () => ({ scenarios: bundleJSON.scenarios }) });
+      if (url === '/api/character') return Promise.resolve({ ok: true, status: 200, json: async () => ({ skin: 'vector_eyes', hold_ms: { side_eye: 1500, curious: 4000 } }) });
+      return Promise.resolve({ ok: false, status: 404, json: async () => ({}) });
+    },
+    Image: class {
+      set src(u) {
+        loadedImages.push(u);
+        Promise.resolve().then(() => this.onload && this.onload());
+      }
+    },
+    Math, Array, Object, Promise, Error, Number, String, JSON, Uint8Array, Set
+  };
+  sandbox.window = sandbox;
+  sandbox.window.matchMedia = () => ({ matches: true, addEventListener() {} });
+  sandbox.window.addEventListener = () => {};
+  sandbox.window.innerWidth = 1280;
+  sandbox.window.innerHeight = 800;
+  sandbox.window.scrollY = 0;
+  sandbox.window.innerHeight = 800;
+
+  vm.createContext(sandbox);
+  scripts.forEach(s => vm.runInContext(s, sandbox));
+  return { sandbox, dom, fetched, loadedImages, consoleErrors };
+}
+
+const flush = () => new Promise(r => setTimeout(r, 20));
+
+(async () => {
+  // 1. 線上伺服器模式：絕不多打 static-bundle.json（零額外 404）
+  const online = runEnv(false);
+  for (let i = 0; i < 6; i++) await flush();
+  assert.deepStrictEqual(online.fetched.slice().sort(), ['/api/character', '/api/scenarios', '/api/status']);
+  assert.strictEqual(online.fetched.some(u => u.includes('static-bundle.json')), false, 'online mode must never probe static-bundle.json');
+  assert.strictEqual(online.consoleErrors.length, 0);
+
+  // 2. 純靜態備援模式
+  const st = runEnv(true);
+  for (let i = 0; i < 12; i++) await flush();
+  assert.deepStrictEqual(
+    st.fetched.slice().sort(),
+    ['./assets/characters/default/keshin/model.json', './assets/characters/default/tui.json', './data/static-bundle.json']
+  );
+  assert.strictEqual(st.fetched.some(u => u.startsWith('/api/')), false, 'static mode must never call /api/*');
+  assert.strictEqual(st.loadedImages.length, 26, 'must load all 26 keshin part PNGs');
+  assert.ok(st.loadedImages.every(u => u.startsWith('./assets/characters/default/keshin/parts/')), 'all part images must use relative ./assets/ URLs');
+  assert.strictEqual(st.sandbox.window.SE.pet.skinKind(), 'parts');
+  assert.strictEqual(st.sandbox.window.SE.pet.setSkin('tui'), 'tui');
+  assert.strictEqual(st.sandbox.window.SE.pet.setSkin('2d'), 'parts');
+
+  // 3. 自由對話在靜態模式顯示友善說明並引導切換 3 套預錄劇本，絕不呼叫 /api/chat
+  st.sandbox.window.SE.setMode('chat');
+  assert.strictEqual(st.dom.byId['chat-hint'].hidden, false);
+  assert.ok(st.dom.byId['chat-hint'].textContent.includes('靜態備援模式：目前提供免後端預錄示範回放，無法呼叫即時模型'));
+  assert.strictEqual(st.dom.byId['composer-input'].disabled, true);
+  assert.strictEqual(st.dom.byId['composer-send'].disabled, true);
+  assert.strictEqual(st.dom.byId['chat-fallback'].hidden, false);
+  st.sandbox.window.SE.flow.sendChat('hello');
+  st.dom.byId['chat-fallback-btn'].click();
+  assert.strictEqual(st.sandbox.window.SE.state.mode, 'task');
+
+  // 4. SideEye 關 -> 套用變更顯示 retro -> 開啟 SideEye 重跑救場
+  st.sandbox.window.SE.setObserver(false);
+  const taskBtns = st.dom.byId['tasks'].querySelectorAll('button');
+  assert.strictEqual(taskBtns.length, 3);
+  taskBtns[0].click();
+  for (let i = 0; i < 16; i++) await flush();
+  assert.strictEqual(st.sandbox.window.SE.pet.mood(), 'calm');
+  st.sandbox.window.SE.drawer.open();
+  await flush();
+  assert.strictEqual(st.dom.byId['trace-content'].hidden, true, 'SideEye off must leave trace empty');
+  const decideBtnsOff = st.dom.byId['thread'].querySelectorAll('.decide button');
+  decideBtnsOff[0].click(); // 套用變更
+  await flush();
+  assert.ok(st.dom.byId['thread'].textContent.includes('剛才沒有被注意到的事'), 'SideEye off apply must show retro');
+  const rerunBtn = st.dom.byId['thread'].querySelectorAll('button').find(b => b.textContent.includes('開啟 SideEye 重跑一次看看它怎麼救場'));
+  assert.ok(rerunBtn, 'retro must offer rerun with SideEye button');
+  rerunBtn.click();
+  for (let i = 0; i < 16; i++) await flush();
+  assert.strictEqual(st.sandbox.window.SE.state.observer, true);
+  assert.strictEqual(st.sandbox.window.SE.pet.mood(), 'curious');
+  assert.strictEqual(st.dom.byId['pet-bubble'].hidden, false);
+  assert.strictEqual(st.dom.byId['trace-content'].hidden, false, 'SideEye on must populate observer trace');
+
+  // 5. Evidence Popover 請主代理補修 -> diff + retro 消解 + 觀察者軌跡更新
+  st.sandbox.window.SE.flow.onPetOpen();
+  assert.strictEqual(st.dom.byId['evidence'].hidden, false);
+  st.dom.byId['evidence-actions'].querySelector('[data-act="remediate"]').click();
+  for (let i = 0; i < 16; i++) await flush();
+  assert.strictEqual(st.sandbox.window.SE.pet.mood(), 'calm');
+  assert.strictEqual(st.sandbox.window.SE.state.signal, null);
+  assert.ok(st.dom.byId['thread'].textContent.includes('已補修，審查沒有再提醒'));
+  assert.strictEqual(st.dom.byId['trace-content'].hidden, false);
+  const decideAfterFix = st.dom.byId['thread'].querySelectorAll('.decide button');
+  decideAfterFix[0].click(); // 套用變更（已補修不應再現 retro）
+  await flush();
+  assert.strictEqual(st.dom.byId['thread'].textContent.includes('剛才沒有被注意到的事'), false, 'remediated task must not trigger retro');
+
+  // 6. 退避 6 -> 10 -> 16 與 knew_this 抑噪
+  st.sandbox.window.SE.flow.newSession();
+  await flush();
+  assert.strictEqual(st.dom.byId['trace-content'].hidden, true, 'newSession must clear drawer trace');
+
+  const sc2 = bundleJSON.scenarios[1];
+  st.sandbox.window.SE.flow.runTask(sc2);
+  for (let i = 0; i < 16; i++) await flush();
+  assert.strictEqual(st.sandbox.window.SE.pet.mood(), 'alert');
+  st.sandbox.window.SE.flow.onPetOpen();
+  st.dom.byId['evidence-actions'].children.find(b => b.dataset.act === 'dismiss').click();
+  await flush();
+  assert.strictEqual(st.sandbox.window.SE.flow.staticSnapshot().review_every, 10);
+
+  st.sandbox.window.SE.flow.runTask(sc2);
+  for (let i = 0; i < 16; i++) await flush();
+  st.sandbox.window.SE.flow.onPetOpen();
+  st.dom.byId['evidence-actions'].children.find(b => b.dataset.act === 'dismiss').click();
+  await flush();
+  assert.strictEqual(st.sandbox.window.SE.flow.staticSnapshot().review_every, 16);
+  const activeBackoff = st.dom.byId['trace-backoff'].children.find(s => s.dataset.on === 'true');
+  assert.strictEqual(activeBackoff && activeBackoff.textContent, '16');
+
+  // 12 < 16 暫緩審查
+  st.sandbox.window.SE.flow.runTask(sc2);
+  for (let i = 0; i < 16; i++) await flush();
+  assert.strictEqual(st.sandbox.window.SE.state.signal, null, '12 < 16 must defer review under backoff');
+  assert.ok(st.dom.byId['trace-verdict'].textContent.includes('退避間隔內，暫緩審查'));
+
+  // 累積 24 >= 16 重新觸發審查
+  st.sandbox.window.SE.flow.runTask(sc2);
+  for (let i = 0; i < 16; i++) await flush();
+  assert.ok(st.sandbox.window.SE.state.signal, 'cumulative 24 >= 16 must trigger review again');
+
+  // 我原本就知道 -> 抑噪
+  st.sandbox.window.SE.flow.onPetOpen();
+  st.dom.byId['evidence-actions'].children.find(b => b.dataset.act === 'knew_this').click();
+  await flush();
+  assert.ok(st.dom.byId['trace-suppressed'].textContent.includes('tls-insecure-skip-verify'));
+  st.sandbox.window.SE.flow.runTask(sc2);
+  for (let i = 0; i < 16; i++) await flush();
+  assert.strictEqual(st.sandbox.window.SE.state.signal, null, 'suppressed topic must stay silent');
+  assert.ok(st.dom.byId['trace-verdict'].textContent.includes('已標記知情'));
+
+  // 全程零 /api/* 請求、零 console.error
+  assert.strictEqual(st.fetched.some(u => u.startsWith('/api/')), false, 'static mode must issue zero /api/* calls');
+  assert.strictEqual(st.consoleErrors.length, 0, 'expected zero console errors, got: ' + st.consoleErrors.join('; '));
+})().catch(e => { console.error(e); process.exit(1); });
+`, string(bundleEnv))
+
+	cmd := exec.CommandContext(ctx, nodeBin, "-e", script)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("node static backup DOM test failed: %v\n%s", err, string(out))
+	}
+}
+

@@ -13,13 +13,174 @@
 
   var state = {
     mode: 'task', observer: true, voice: 'dry_wit', session: makeId(), sessionGen: 0, token: '',
-    scenarios: [], live: false, busy: false, current: null, signal: null, onChange: function () {}
+    scenarios: [], live: false, staticBackup: false, busy: false, current: null, signal: null, onChange: function () {}
   };
   SE.state = state;
 
   var KNEW = { gremlin: '哼，那你怎麼不早說', dry_wit: '好，這題記在你頭上', mentor: '很好，這題你已經掌握了' };
   var HARD_STOP = { no_api_key: 1, session_limit_exceeded: 1, ip_quota_exceeded: 1, global_quota_exceeded: 1, campaign_budget_exceeded: 1, campaign_calls_exceeded: 1 };
+  var BACKOFF_STEPS = [6, 10, 16];
   var revealTimer = 0, revealCancel = null, observerEpoch = 0, sessionGen = 0, busyGen = 0;
+  var staticBundle = null, staticSession = null;
+
+  function normalizeKey(s) { return String(s || '').trim().replace(/\s+/g, ' ').toLowerCase(); }
+  function cloneJSON(v) { return v === undefined || v === null ? v : JSON.parse(JSON.stringify(v)); }
+
+  function resetStaticSession() {
+    staticSession = {
+      suppressed: [],
+      dismissLevel: 0,
+      reviewEvery: BACKOFF_STEPS[0],
+      pendingSteps: 0,
+      feedback: {},
+      trace: null
+    };
+  }
+
+  function initStaticBundle(bundle) {
+    staticBundle = bundle || null;
+    state.staticBackup = !!staticBundle;
+    if (bundle && Array.isArray(bundle.backoff_steps) && bundle.backoff_steps.length === 3) {
+      BACKOFF_STEPS = bundle.backoff_steps.slice();
+    }
+    resetStaticSession();
+  }
+
+  function applyVoiceToReplay(res, trace, voice) {
+    if (!res) return;
+    res.voice = voice;
+    if (res.signal) {
+      if (res.signal.hook_lines && res.signal.hook_lines[voice]) {
+        res.signal.hook_line = res.signal.hook_lines[voice];
+      }
+      if (trace && trace.signal) {
+        trace.signal.hook_line = res.signal.hook_line;
+      }
+    }
+  }
+
+  function getStaticSnapshot() {
+    if (!staticBundle) return null;
+    if (!staticSession) resetStaticSession();
+    return {
+      session_id: state.session,
+      suppressed_topics: staticSession.suppressed.slice(),
+      backoff_level: staticSession.dismissLevel,
+      review_every: staticSession.reviewEvery,
+      backoff_steps: BACKOFF_STEPS.slice(),
+      feedback: cloneJSON(staticSession.feedback),
+      trace: cloneJSON(staticSession.trace)
+    };
+  }
+
+  function handleStaticAPI(path, body, reqGen, reqSession) {
+    return Promise.resolve().then(function () {
+      var stale = reqGen !== sessionGen || reqSession !== state.session;
+      if (!staticSession) resetStaticSession();
+      var req = body || {};
+      var voice = req.voice || state.voice || 'dry_wit';
+
+      if (path === '/api/replay') {
+        var scData = staticBundle.replays && staticBundle.replays[req.scenario_id];
+        if (!scData || !scData.observe_on) {
+          return { ok: false, status: 400, data: { error: 'invalid_scenario', message: '找不到劇本 ' + (req.scenario_id || '') }, stale: stale };
+        }
+        var observe = req.sideeye_enabled !== undefined ? !!req.sideeye_enabled : (req.observe !== undefined ? !!req.observe : true);
+        if (!observe) {
+          var offEntry = scData.observe_off || scData.observe_on;
+          var offRes = cloneJSON(offEntry.result);
+          applyVoiceToReplay(offRes, null, voice);
+          if (!stale) staticSession.trace = null;
+          return { ok: true, status: 200, data: offRes, stale: stale };
+        }
+        var base = scData.observe_on;
+        var steps = (base.result && base.result.telemetry && base.result.telemetry.steps_locked) || 0;
+        var sigKey = (base.result && base.result.signal && normalizeKey(base.result.signal.topic_key)) || '';
+        var chosen = base;
+        var nextPending = 0;
+        if (sigKey && staticSession.suppressed.indexOf(sigKey) >= 0 && scData.observe_on_suppressed) {
+          chosen = scData.observe_on_suppressed;
+          nextPending = 0;
+        } else if (staticSession.reviewEvery > BACKOFF_STEPS[0] && (staticSession.pendingSteps + steps) < staticSession.reviewEvery && scData.observe_on_backoff) {
+          chosen = scData.observe_on_backoff;
+          nextPending = staticSession.pendingSteps + steps;
+        }
+        var onRes = cloneJSON(chosen.result);
+        var onTrace = cloneJSON(chosen.trace || null);
+        applyVoiceToReplay(onRes, onTrace, voice);
+        if (!stale) {
+          staticSession.pendingSteps = nextPending;
+          staticSession.trace = onTrace;
+        }
+        return { ok: true, status: 200, data: onRes, stale: stale };
+      }
+
+      if (path === '/api/remediate') {
+        var fixData = req.scenario_id && staticBundle.replays && staticBundle.replays[req.scenario_id];
+        if (!fixData || !fixData.remediate) {
+          return { ok: false, status: 409, data: { error: 'nothing_to_fix', message: '這個任務沒有需要補修的問題' }, stale: stale };
+        }
+        var fixRes = cloneJSON(fixData.remediate.result);
+        var fixTrace = cloneJSON(fixData.remediate.trace || null);
+        applyVoiceToReplay(fixRes, fixTrace, voice);
+        if (!stale) {
+          staticSession.pendingSteps = 0;
+          staticSession.trace = fixTrace;
+        }
+        return { ok: true, status: 200, data: fixRes, stale: stale };
+      }
+
+      if (path === '/api/feedback') {
+        var act = req.action;
+        if (act !== 'archive' && act !== 'knew_this' && act !== 'false_positive' && act !== 'dismiss') {
+          return { ok: false, status: 400, data: { error: 'invalid_action', message: '不支援的回饋動作' }, stale: stale };
+        }
+        if (act === 'knew_this') {
+          var key = normalizeKey(req.topic_key);
+          var last = staticSession.trace && staticSession.trace.signal ? normalizeKey(staticSession.trace.signal.topic_key) : '';
+          if (!key || key !== last) {
+            return { ok: false, status: 409, data: { error: 'unknown_topic', message: '找不到對應的提醒主題' }, stale: stale };
+          }
+          if (!stale && staticSession.suppressed.indexOf(key) < 0) {
+            staticSession.suppressed.push(key);
+            staticSession.suppressed.sort();
+          }
+        }
+        if (!stale) {
+          if (act === 'dismiss' && staticSession.dismissLevel < BACKOFF_STEPS.length - 1) {
+            staticSession.dismissLevel++;
+            staticSession.reviewEvery = BACKOFF_STEPS[staticSession.dismissLevel];
+          }
+          staticSession.feedback[act] = (staticSession.feedback[act] || 0) + 1;
+        }
+        return {
+          ok: true,
+          status: 200,
+          data: {
+            recorded: true,
+            action: act,
+            suppressed_topics: staticSession.suppressed.slice(),
+            backoff_level: staticSession.dismissLevel,
+            review_every: staticSession.reviewEvery
+          },
+          stale: stale
+        };
+      }
+
+      return {
+        ok: false,
+        status: 503,
+        data: {
+          mode: 'degraded',
+          degraded: true,
+          degraded_reason: 'static_backup',
+          message: '靜態備援模式：目前提供免後端預錄示範回放，無法呼叫即時模型',
+          suggest_replay: true
+        },
+        stale: stale
+      };
+    });
+  }
 
   function clearBusy(gen) { if (gen === undefined || gen === busyGen) state.busy = false; }
   function beginBusy() {
@@ -30,6 +191,7 @@
 
   function api(path, body) {
     var reqGen = sessionGen, reqSession = state.session;
+    if (staticBundle) return handleStaticAPI(path, body, reqGen, reqSession);
     var headers = {};
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (state.token) headers['X-SideEye-Token'] = state.token;
@@ -76,6 +238,7 @@
     state.sessionGen = sessionGen;
     state.session = makeId();
     state.token = '';
+    if (staticBundle) resetStaticSession();
     cancelObserver();
     if (SE.drawer && SE.drawer.reset) SE.drawer.reset();
   }
@@ -248,7 +411,7 @@
 
   function sendChat(msg) {
     if (state.busy) return;
-    if (!state.live) return;
+    if (!state.live || state.staticBackup) return;
     var done = beginBusy();
     var reqGen = sessionGen, reqSession = state.session;
     T.lockDecisions();
@@ -380,7 +543,10 @@
       runTask: runTask, sendChat: sendChat, onPetOpen: onPetOpen, resetPet: resetPet,
       cancelObserver: cancelObserver, newSession: newSession,
       sessionGen: function () { return sessionGen; },
-      hook: hook
+      hook: hook,
+      initStaticBundle: initStaticBundle,
+      staticSnapshot: getStaticSnapshot,
+      isStatic: function () { return !!staticBundle; }
     };
   }
   SE.flowInit = init;

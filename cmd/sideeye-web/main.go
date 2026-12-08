@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -27,8 +28,8 @@ func run(getenv func(string) string, stderr io.Writer) int {
 
 func runArgs(args []string, getenv func(string) string, stderr io.Writer) int {
 	if len(args) > 0 {
-		switch args[0] {
-		case "--check-env", "check-env":
+		switch {
+		case args[0] == "--check-env" || args[0] == "check-env":
 			if len(args) > 1 {
 				fmt.Fprintf(stderr, "sideeye-web: %s 不接受額外參數\n", args[0])
 				return 1
@@ -38,8 +39,25 @@ func runArgs(args []string, getenv func(string) string, stderr io.Writer) int {
 				return 1
 			}
 			return 0
+		case args[0] == "--export-static":
+			if len(args) != 2 || strings.TrimSpace(args[1]) == "" {
+				fmt.Fprintln(stderr, "sideeye-web: --export-static 需要單一輸出目錄參數（用法：sideeye-web --export-static <dir>）")
+				return 2
+			}
+			return runExportStatic(args[1], stderr)
+		case strings.HasPrefix(args[0], "--export-static="):
+			if len(args) != 1 {
+				fmt.Fprintln(stderr, "sideeye-web: --export-static 不接受額外參數")
+				return 2
+			}
+			dir := strings.TrimPrefix(args[0], "--export-static=")
+			if strings.TrimSpace(dir) == "" {
+				fmt.Fprintln(stderr, "sideeye-web: --export-static 需要非空輸出目錄路徑")
+				return 2
+			}
+			return runExportStatic(dir, stderr)
 		default:
-			fmt.Fprintf(stderr, "sideeye-web: 不支援的參數 %q（可用旗標：--check-env）\n", args[0])
+			fmt.Fprintf(stderr, "sideeye-web: 不支援的參數 %q（可用旗標：--check-env、--export-static <dir>）\n", args[0])
 			return 2
 		}
 	}
@@ -75,6 +93,17 @@ func runArgs(args []string, getenv func(string) string, stderr io.Writer) int {
 	defer stop()
 
 	return serveUntilSignal(ctx, httpSrv, ln, stderr)
+}
+
+func runExportStatic(outDir string, stderr io.Writer) int {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := web.ExportStatic(ctx, outDir, web.ExportStaticOptions{}); err != nil {
+		fmt.Fprintf(stderr, "sideeye-web export-static: 失敗：%v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stderr, "sideeye-web export-static: 已匯出純靜態離線目錄 %s\n", outDir)
+	return 0
 }
 
 func serveUntilSignal(ctx context.Context, httpSrv *http.Server, ln net.Listener, stderr io.Writer) int {
