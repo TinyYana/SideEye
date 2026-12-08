@@ -4,7 +4,7 @@
   'use strict';
   var SE = (window.SE = window.SE || {});
   var $ = function (id) { return document.getElementById(id); };
-  var drawer, opener, scrim, getSession, getToken, lastKind = 'vector';
+  var drawer, opener, scrim, getSession, getToken, getSessionGen, reqSeq = 0, lastKind = 'vector';
 
   var GATE = { passed: '通過', dropped: '丟棄', skipped: '未觸發' };
   var REVIEW = { passed: '通過', dropped: '丟棄', downgraded: '降為側目', skipped: '未觸發' };
@@ -77,8 +77,13 @@
     });
   }
 
+  function currentGen() { return getSessionGen ? getSessionGen() : 0; }
+
   function refresh() {
     if (drawer.dataset.open !== 'true') return Promise.resolve();
+    var seq = ++reqSeq;
+    var sid = getSession ? getSession() : '';
+    var gen = currentGen();
     var tok = getToken ? getToken() : '';
     if (!tok) {
       $('trace-empty').hidden = false;
@@ -90,10 +95,16 @@
       cache: 'no-store',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', 'X-SideEye-Token': tok },
-      body: JSON.stringify({ session_id: getSession() })
+      body: JSON.stringify({ session_id: sid })
     })
       .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (snap) { if (snap) render(snap); })
+      .then(function (snap) {
+        if (!snap) return;
+        if (seq !== reqSeq || drawer.dataset.open !== 'true') return;
+        if (currentGen() !== gen || (getSession ? getSession() : '') !== sid) return;
+        if (snap.session_id && snap.session_id !== sid) return;
+        render(snap);
+      })
       .catch(function () {});
   }
 
@@ -106,6 +117,7 @@
     refresh();
   }
   function close() {
+    reqSeq++;
     drawer.dataset.open = 'false';
     drawer.inert = true;
     scrim.hidden = true;
@@ -129,7 +141,7 @@
 
   function init(opts) {
     drawer = $('drawer'); opener = $('log-open'); scrim = $('scrim');
-    getSession = opts.getSession; getToken = opts.getToken;
+    getSession = opts.getSession; getToken = opts.getToken; getSessionGen = opts.getSessionGen;
     drawer.dataset.open = 'false';
     opener.addEventListener('click', function () { if (drawer.dataset.open === 'true') close(); else open(); });
     $('log-close').addEventListener('click', close);

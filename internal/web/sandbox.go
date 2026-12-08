@@ -235,12 +235,15 @@ func (m *sandboxManager) touch(id string, now time.Time) {
 	m.mu.Unlock()
 }
 
-// evictByID 供 visitorStore 在會話到期或淘汰時同步關閉並移除對應沙盒，杜絕兩邊生命週期脫鉤。
-func (m *sandboxManager) evictByID(id string) {
+// evictByToken 供 visitorStore 在會話到期或淘汰時同步關閉對應沙盒；
+// 僅在底層沙盒與被淘汰項目的憑證世代完全相符時才刪除，避免延遲通知誤刪同 ID 重建的新沙盒。
+func (m *sandboxManager) evictByToken(id, token string) {
 	m.mu.Lock()
 	s := m.sessions[id]
-	if s != nil {
+	if s != nil && constantTimeTokenEqual(s.token, token) {
 		delete(m.sessions, id)
+	} else {
+		s = nil
 	}
 	m.mu.Unlock()
 	if s != nil {
@@ -473,7 +476,7 @@ func (m *sandboxManager) runTurn(ctx context.Context, sess *sandboxSession, user
 
 	if !observe {
 		if m.visitors != nil {
-			m.visitors.clearTrace(sess.id, now)
+			m.visitors.clearTraceIfToken(sess.id, sess.token, now)
 		}
 		return ChatTurnResponse{
 			Mode:           "live_sandbox",

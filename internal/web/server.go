@@ -91,7 +91,7 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 	visitors := newVisitorStore(cfg.MaxVisitors, cfg.SessionTTL)
 	sandbox := newSandboxManager(cfg, visitors)
-	visitors.onEvict = sandbox.evictByID
+	visitors.onEvict = sandbox.evictByToken
 	s := &Server{
 		cfg:           cfg,
 		lightLimiter:  NewMinuteLimiter(cfg.ReplayPerMinLimit * 2),

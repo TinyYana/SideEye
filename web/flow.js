@@ -12,7 +12,7 @@
   }
 
   var state = {
-    mode: 'task', observer: true, voice: 'dry_wit', session: makeId(), token: '',
+    mode: 'task', observer: true, voice: 'dry_wit', session: makeId(), sessionGen: 0, token: '',
     scenarios: [], live: false, busy: false, current: null, signal: null, onChange: function () {}
   };
   SE.state = state;
@@ -73,6 +73,7 @@
   }
   function newSession() {
     sessionGen++;
+    state.sessionGen = sessionGen;
     state.session = makeId();
     state.token = '';
     cancelObserver();
@@ -314,14 +315,14 @@
     var sig = state.signal;
     if (!sig || state.busy) return;
     var done = beginBusy();
-    var reqGen = sessionGen, reqSession = state.session, reqEpoch = observerEpoch;
+    var reqGen = sessionGen, reqSession = state.session;
     setBusy(true);
     var prevDecider = cur && cur.decider;
     T.lockDecisions();
     $('evidence-status').textContent = '主代理補修中';
     var body = state.mode === 'task' && cur ? { scenario_id: cur.sc.id, session_id: state.session, voice: state.voice } : { session_id: state.session, voice: state.voice };
     api('/api/remediate', body).then(function (res) {
-      if (res.stale || reqGen !== sessionGen || reqSession !== state.session || reqEpoch !== observerEpoch) return;
+      if (res.stale || reqGen !== sessionGen || reqSession !== state.session) return;
       if (!res.ok && !res.data.mode && !res.data.entries) {
         setBusy(false);
         if (prevDecider && prevDecider.unlock && cur && !cur.applied) prevDecider.unlock();
@@ -352,6 +353,8 @@
           } else {
             state.signal = res.data.signal || sig;
             explain(turn, '補修後還有需要留意的地方');
+            cur.checked = false;
+            showDecision(turn, token);
             return reveal(res.data.signal || null, token);
           }
         }).then(function () { if (reqGen === sessionGen && reqSession === state.session) SE.drawer.refresh(); });
@@ -370,7 +373,12 @@
       if (b.dataset.act === 'remediate') remediate(); else feedback(b.dataset.act);
     });
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && $('evidence').hidden === false) closeEvidence(); });
-    SE.flow = { runTask: runTask, sendChat: sendChat, onPetOpen: onPetOpen, resetPet: resetPet, cancelObserver: cancelObserver, newSession: newSession, hook: hook };
+    SE.flow = {
+      runTask: runTask, sendChat: sendChat, onPetOpen: onPetOpen, resetPet: resetPet,
+      cancelObserver: cancelObserver, newSession: newSession,
+      sessionGen: function () { return sessionGen; },
+      hook: hook
+    };
   }
   SE.flowInit = init;
 })();

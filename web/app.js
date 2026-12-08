@@ -128,7 +128,8 @@
     SE.pet.init({ onOpen: function () { SE.flow.onPetOpen(); } });
     SE.drawer.init({
       getSession: function () { return state.session; },
-      getToken: function () { return state.token; }
+      getToken: function () { return state.token; },
+      getSessionGen: function () { return SE.flow.sessionGen(); }
     });
     wireControls();
     trackComposerHeight();

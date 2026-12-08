@@ -92,25 +92,30 @@ func generateSessionToken() string {
 	return hex.EncodeToString(b)
 }
 
+type evictedSession struct {
+	id    string
+	token string
+}
+
 // visitorStore 保存每個訪客會話的抑噪、退避與最近一次軌跡。只在記憶體，數量與存活時間都有上限。
 type visitorStore struct {
 	mu      sync.Mutex
 	m       map[string]*visitorState
 	max     int
 	ttl     time.Duration
-	onEvict func(id string) // 在釋放 mu 後呼叫，通知底層沙盒同步關閉並清除對應會話
+	onEvict func(id, token string) // 在釋放 mu 後呼叫，僅關閉同憑證世代的對應沙盒
 }
 
 func newVisitorStore(max int, ttl time.Duration) *visitorStore {
 	return &visitorStore{m: make(map[string]*visitorState), max: max, ttl: ttl}
 }
 
-func (v *visitorStore) notifyEvicted(ids []string) {
+func (v *visitorStore) notifyEvicted(evicted []evictedSession) {
 	if v.onEvict == nil {
 		return
 	}
-	for _, id := range ids {
-		v.onEvict(id)
+	for _, e := range evicted {
+		v.onEvict(e.id, e.token)
 	}
 }
 
@@ -134,12 +139,12 @@ func (v *visitorStore) update(id string, now time.Time, fn func(*visitorState)) 
 	v.notifyEvicted(evicted)
 }
 
-func (v *visitorStore) lookupLocked(id string, now time.Time, create bool) (*visitorState, []string) {
-	var evicted []string
+func (v *visitorStore) lookupLocked(id string, now time.Time, create bool) (*visitorState, []evictedSession) {
+	var evicted []evictedSession
 	for k, s := range v.m {
 		if now.Sub(s.lastSeen) >= v.ttl {
 			delete(v.m, k)
-			evicted = append(evicted, k)
+			evicted = append(evicted, evictedSession{id: k, token: s.token})
 		}
 	}
 	if st, ok := v.m[id]; ok {
@@ -157,8 +162,8 @@ func (v *visitorStore) lookupLocked(id string, now time.Time, create bool) (*vis
 			}
 		}
 		if oldest != "" {
+			evicted = append(evicted, evictedSession{id: oldest, token: v.m[oldest].token})
 			delete(v.m, oldest)
-			evicted = append(evicted, oldest)
 		}
 	}
 	st := &visitorState{token: generateSessionToken(), suppressed: map[string]bool{}, feedback: map[string]int64{}}
@@ -210,6 +215,18 @@ func (v *visitorStore) setTraceIfToken(id, token string, now time.Time, tr *Sess
 	st, evicted := v.lookupLocked(id, now, false)
 	if st != nil && constantTimeTokenEqual(st.token, token) {
 		st.trace = tr
+		st.lastSeen = now
+	}
+	v.mu.Unlock()
+	v.notifyEvicted(evicted)
+}
+
+// clearTraceIfToken 在 SideEye 關閉時清除同憑證世代的既有軌跡，絕不跨世代寫入或重建已淘汰會話。
+func (v *visitorStore) clearTraceIfToken(id, token string, now time.Time) {
+	v.mu.Lock()
+	st, evicted := v.lookupLocked(id, now, false)
+	if st != nil && constantTimeTokenEqual(st.token, token) {
+		st.trace = nil
 		st.lastSeen = now
 	}
 	v.mu.Unlock()
@@ -294,15 +311,25 @@ func (v *visitorStore) pendingReplaySteps(id string, now time.Time) int64 {
 	return steps
 }
 
-// recordReplaySteps 更新預錄任務的退避累積步數：已執行審查就歸零，因退避暫緩則把本次步數加上去。
-func (v *visitorStore) recordReplaySteps(id string, steps int64, reviewed bool, now time.Time) {
-	v.update(id, now, func(st *visitorState) {
+// recordReplayOutcomeIfToken 在同一把鎖內以憑證核對當前世代後同步更新退避累積步數與軌跡；
+// 若會話於核發憑證後已遭淘汰或換代，絕不隱式重建未交付的孤兒憑證。
+func (v *visitorStore) recordReplayOutcomeIfToken(id, token string, steps int64, reviewed bool, tr *SessionTrace, now time.Time) bool {
+	v.mu.Lock()
+	st, evicted := v.lookupLocked(id, now, false)
+	updated := false
+	if st != nil && constantTimeTokenEqual(st.token, token) {
 		if reviewed {
 			st.replayPendingSteps = 0
 		} else if steps > 0 {
 			st.replayPendingSteps += steps
 		}
-	})
+		st.trace = tr
+		st.lastSeen = now
+		updated = true
+	}
+	v.mu.Unlock()
+	v.notifyEvicted(evicted)
+	return updated
 }
 
 // verifySnapshot 以常數時間比對會話憑證，通過才回傳該會話的觀察者紀錄快照。
@@ -382,7 +409,7 @@ func (v *visitorStore) authorizeAndApplyFeedback(id, presented, action, topic st
 		}
 		if reject == "" {
 			if st == nil {
-				var more []string
+				var more []evictedSession
 				st, more = v.lookupLocked(id, now, true)
 				evicted = append(evicted, more...)
 				status = authCreated

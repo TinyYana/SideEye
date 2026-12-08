@@ -99,6 +99,11 @@ func TestInteractionCopyAndSessionId(t *testing.T) {
 	if !strings.Contains(drawer, "/api/observer-log") || !strings.Contains(drawer, "X-SideEye-Token") || !strings.Contains(drawer, "method: 'POST'") {
 		t.Errorf("drawer must POST /api/observer-log with X-SideEye-Token header")
 	}
+	for _, want := range []string{"reqSeq", "getSessionGen", "snap.session_id !== sid"} {
+		if !strings.Contains(drawer, want) {
+			t.Errorf("drawer.js missing generation/sequence guard %q", want)
+		}
+	}
 	if strings.Contains(drawer, "?session_id=") || strings.Contains(drawer, "token=") {
 		t.Errorf("drawer must never pass session_id or token in URL query")
 	}

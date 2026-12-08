@@ -233,11 +233,11 @@ func (s *Server) serveReplay(w http.ResponseWriter, r *http.Request, scenarioID,
 		}
 		res.SessionToken = tok
 		if !observe && !remediate {
-			s.visitors.clearTrace(sessionID, now)
+			s.visitors.clearTraceIfToken(sessionID, tok, now)
 		} else {
 			reviewed := remediate || res.Telemetry.Stage2Calls > 0
-			s.visitors.recordReplaySteps(sessionID, res.Telemetry.StepsLocked, reviewed, now)
-			s.visitors.setTraceIfToken(sessionID, tok, now, buildTrace("task", scenarioID, res.AuditSteps, res.Signal, res.Telemetry))
+			tr := buildTrace("task", scenarioID, res.AuditSteps, res.Signal, res.Telemetry)
+			s.visitors.recordReplayOutcomeIfToken(sessionID, tok, res.Telemetry.StepsLocked, reviewed, tr, now)
 		}
 	}
 	if !remediate {

@@ -926,3 +926,95 @@ func TestInvalidFirstReplayLeavesNoOrphanTokenLoopback(t *testing.T) {
 		t.Fatalf("replay after rejected feedback = %d, want 200 (%s)", r3.StatusCode, string(b3))
 	}
 }
+
+func TestDelayedEvictNotificationDoesNotDeleteRebuiltSandbox(t *testing.T) {
+	now := time.Date(2026, 12, 8, 5, 0, 0, 0, time.UTC)
+	srv := newTestServer(t, Config{
+		LLM:               liveSignalLLM(),
+		IPDailyLimit:      20,
+		GlobalDailyLimit:  20,
+		SessionMaxTurns:   6,
+		MaxVisitors:       2,
+		MaxActiveSessions: 10,
+		SessionTTL:        5 * time.Minute,
+		LLMTimeout:        2 * time.Second,
+		Now:               func() time.Time { return now },
+	})
+	sid := "visitor-gen-race1"
+	t1 := postChat(t, srv, map[string]any{"session_id": sid, "message": "世代一任務"})
+	if t1.TurnsUsed != 1 || len(t1.SessionToken) < 64 {
+		t.Fatalf("gen1 turn1 = %+v", t1)
+	}
+
+	// 擠出世代一並用同 ID 重建世代二沙盒。
+	now = now.Add(time.Second)
+	postReplayWithSession(t, srv, "clean-refactor-silent", "visitor-gen-fill1", "")
+	now = now.Add(time.Second)
+	postReplayWithSession(t, srv, "clean-refactor-silent", "visitor-gen-fill2", "")
+	now = now.Add(time.Second)
+	t2 := postChat(t, srv, map[string]any{"session_id": sid, "message": "世代二任務"})
+	if t2.TurnsUsed != 1 || t2.SessionToken == t1.SessionToken || !srv.sandbox.hasSession(sid) {
+		t.Fatalf("gen2 turn1 = %+v sameTok=%v", t2, t2.SessionToken == t1.SessionToken)
+	}
+
+	// 模擬世代一的鎖外 onEvict 通知延遲抵達：因憑證不同，不得誤刪世代二剛建好的沙盒。
+	srv.sandbox.evictByToken(sid, t1.SessionToken)
+	if !srv.sandbox.hasSession(sid) {
+		t.Fatalf("delayed gen1 evict notification wrongly deleted rebuilt gen2 sandbox")
+	}
+	now = now.Add(5 * time.Second)
+	t2Next := postChatAuth(t, srv, map[string]any{"session_id": sid, "message": "世代二第二輪"}, t2.SessionToken)
+	if t2Next.TurnsUsed != 2 {
+		t.Fatalf("gen2 sandbox should remain intact at turn 2, got %+v", t2Next)
+	}
+
+	// 世代二本身的淘汰通知才應正確關閉並移除。
+	srv.sandbox.evictByToken(sid, t2.SessionToken)
+	if srv.sandbox.hasSession(sid) {
+		t.Fatalf("matching gen2 evict notification should remove gen2 sandbox")
+	}
+}
+
+func TestEvictedReplayDoesNotImplicitlyRecreateUndeliveredToken(t *testing.T) {
+	now := time.Date(2026, 12, 8, 5, 30, 0, 0, time.UTC)
+	srv := newTestServer(t, Config{
+		MaxVisitors: 2,
+		SessionTTL:  5 * time.Minute,
+		Now:         func() time.Time { return now },
+	})
+	sid := "visitor-replay-ev1"
+	tok1, st := srv.visitors.authorizeOrCreate(sid, "", now)
+	if st != authCreated || len(tok1) < 64 {
+		t.Fatalf("authorizeOrCreate = %v %q", st, tok1)
+	}
+
+	// 模擬在核發憑證後、寫回步數與軌跡之前，該會話剛好被淘汰。
+	now = now.Add(time.Second)
+	srv.visitors.authorizeOrCreate("visitor-replay-ev2", "", now)
+	now = now.Add(time.Second)
+	srv.visitors.authorizeOrCreate("visitor-replay-ev3", "", now)
+
+	updated := srv.visitors.recordReplayOutcomeIfToken(sid, tok1, 12, false, &SessionTrace{Source: "task"}, now)
+	if updated {
+		t.Fatalf("recordReplayOutcomeIfToken must return false for evicted session")
+	}
+	if _, exists := srv.visitors.snapshot(sid, now); exists {
+		t.Fatalf("evicted replay update must not implicitly recreate an undelivered token")
+	}
+
+	// 後續以同 ID 重新發起首次預錄（不帶 token）必須成功（200），而非因殘留孤兒憑證得到 401。
+	res := postReplayWithSession(t, srv, "tls-verify-bypass", sid, "")
+	if len(res.SessionToken) < 64 || res.SessionToken == tok1 || res.Signal == nil {
+		t.Fatalf("fresh replay after eviction = %+v", res)
+	}
+
+	// 舊世代 tok1 的延遲更新或清除操作不得污染新世代 res.SessionToken 的狀態。
+	if srv.visitors.recordReplayOutcomeIfToken(sid, tok1, 12, false, &SessionTrace{Source: "stale"}, now) {
+		t.Fatalf("stale tok1 must not update new generation state")
+	}
+	srv.visitors.clearTraceIfToken(sid, tok1, now)
+	snap, ok := srv.visitors.snapshot(sid, now)
+	if !ok || snap.Trace == nil || snap.Trace.Source != "task" {
+		t.Fatalf("stale tok1 mutated new generation trace: %+v", snap)
+	}
+}
