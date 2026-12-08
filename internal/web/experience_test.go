@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"image"
-	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -490,9 +488,9 @@ func TestCharacterManifestAndAssetServing(t *testing.T) {
 		}
 	}
 
-	// 角色包損壞或缺圖時退回內建保底設定，不丟錯。
+	// 角色包損壞或缺圖時退回與 main 相容的內建保底設定，不丟錯。
 	broken := loadCharacterManifest(fstest.MapFS{"character.json": {Data: []byte(`{"schema":1,"id":"x","name":"x","voice":"dry_wit","canvas":512,"skin":"png","frames":{"calm":"calm.png"}}`)}})
-	if broken.Source != "builtin" || broken.Skin != "builtin" || len(broken.Frames) != 0 {
+	if broken.Source != "builtin" || broken.Skin != webFallbackSkin || len(broken.Frames) != 0 {
 		t.Fatalf("broken pack manifest = %+v", broken)
 	}
 	if got := loadCharacterManifest(nil); got.Source != "builtin" {
@@ -522,18 +520,33 @@ func TestLiveRemediateNotConvergedWhenReviewFails(t *testing.T) {
 }
 
 func TestCharacterManifestFindsKeshinModel(t *testing.T) {
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, pet.CanvasSize, pet.CanvasSize))); err != nil {
-		t.Fatal(err)
-	}
+	// 相容 main 的 vector_eyes + keshin 外部包
 	pack := fstest.MapFS{
-		"character.json":    {Data: []byte(`{"schema":1,"id":"x","name":"x","voice":"dry_wit","canvas":512,"skin":"png","frames":{"calm":"a.png","curious":"a.png","side_eye":"a.png","alert":"a.png","blink":"a.png","sleep":"a.png"}}`)},
-		"a.png":             {Data: buf.Bytes()},
+		"character.json":    {Data: []byte(`{"schema":1,"id":"x","name":"x","voice":"dry_wit","canvas":512,"skin":"vector_eyes"}`)},
 		"keshin/model.json": {Data: []byte(`{"schema":1,"size":[512,512],"layers":[],"base":[],"expressions":{}}`)},
 	}
 	m := loadCharacterManifest(pack)
-	if m.Source != "pack" || m.Model != characterAssetPrefix+"keshin/model.json" {
-		t.Fatalf("manifest = %+v", m)
+	if m.Source != "pack" || m.Skin != webFallbackSkin || m.Model != characterAssetPrefix+"keshin/model.json" {
+		t.Fatalf("legacy keshin manifest = %+v", m)
+	}
+
+	// keshin-only 外部包（無 character.json 與 6 張 PNG 差分）仍應回傳 model。
+	keshinOnly := fstest.MapFS{
+		"keshin/model.json": {Data: []byte(`{"schema":1,"size":[512,512],"layers":[],"base":[],"expressions":{}}`)},
+	}
+	km := loadCharacterManifest(keshinOnly)
+	if km.Source != "pack" || km.Model != characterAssetPrefix+"keshin/model.json" || len(km.Frames) != 0 {
+		t.Fatalf("keshin-only manifest = %+v", km)
+	}
+
+	// keshin-only 外部包搭配無 frames 的 png character.json 亦保留 model 回傳。
+	keshinPNGMeta := fstest.MapFS{
+		"character.json":    {Data: []byte(`{"schema":1,"id":"keshin-ext","name":"KeshinExt","voice":"dry_wit","canvas":512,"skin":"png"}`)},
+		"keshin/model.json": {Data: []byte(`{"schema":1,"size":[512,512],"layers":[],"base":[],"expressions":{}}`)},
+	}
+	kpm := loadCharacterManifest(keshinPNGMeta)
+	if kpm.Source != "pack" || kpm.ID != "keshin-ext" || kpm.Model != characterAssetPrefix+"keshin/model.json" {
+		t.Fatalf("keshin png meta manifest = %+v", kpm)
 	}
 }
 

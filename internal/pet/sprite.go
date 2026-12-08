@@ -70,7 +70,7 @@ func (s *SpriteRenderer) get(name string, need map[string]bool) (image.Image, er
 
 // settle 在一幀完成後丟掉不再需要的圖：只留本幀用到的，加上空位足夠時的 companion
 // （底下的 mood、blink 或另一個嘴型）。兩張都留著可避免每次眨眼或嘴型切換都重新解碼與上傳貼圖。
-// 回傳仍常駐的名稱，供 gui 同步釋放位圖。
+// 回傳仍常駐的名稱，供 gui 同步釋放 CPU 位圖快取。
 func (s *SpriteRenderer) settle(used map[string]bool, companion string) []string {
 	if _, ok := s.cache[companion]; ok && !used[companion] && len(used) < maxResident {
 		used[companion] = true

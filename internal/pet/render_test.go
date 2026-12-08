@@ -88,6 +88,38 @@ func TestOrbRendererMinimalGeometryOnly(t *testing.T) {
 	}
 }
 
+func TestOrbBreathStaysCircular(t *testing.T) {
+	r := NewOrbRenderer(1)
+	check := func(f Frame) {
+		t.Helper()
+		for _, o := range f.Ops {
+			if o.Kind != OpRect {
+				t.Fatalf("unexpected op kind: %+v", o)
+			}
+			if math.Abs(float64(o.R.W-o.R.H)) > 1e-4 {
+				t.Fatalf("%s stretched into ellipse: W=%v H=%v", o.Name, o.R.W, o.R.H)
+			}
+			if math.Abs(float64(o.Radius-o.R.W/2)) > 1e-4 {
+				t.Fatalf("%s radius mismatch: R=%v W=%v", o.Name, o.Radius, o.R.W)
+			}
+		}
+	}
+
+	var sawScaled bool
+	for _, f := range advance(r, RenderInput{Mood: Calm}, breathPeriod) {
+		check(f)
+		if orb := named(f, "orb")[0]; orb.R.W > 256 {
+			sawScaled = true
+		}
+	}
+	if !sawScaled {
+		t.Fatal("expected breathing cycle to scale orb uniformly")
+	}
+	for _, f := range advance(r, RenderInput{Mood: Curious, Talking: true}, 500*time.Millisecond) {
+		check(f)
+	}
+}
+
 func TestOrbMoodsAreDistinct(t *testing.T) {
 	r := NewOrbRenderer(1)
 	wantDot := map[Mood]Token{

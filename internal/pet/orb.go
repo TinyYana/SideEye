@@ -40,41 +40,42 @@ func (o *OrbRenderer) Render(in RenderInput) Frame {
 	}
 
 	const (
-		orbX = float32(128)
-		orbY = float32(128)
-		orbD = float32(256)
-		mid  = float32(CanvasSize) / 2
+		orbBaseD = float32(256)
+		mid      = float32(CanvasSize) / 2
 	)
+	// 呼吸採用等比縮放（width 與 height 同步縮放），圓標在任何時刻都維持正圓，不拉成橢圓。
+	orbD := orbBaseD * st.breath
+	dotScaled := dotD * st.breath
+	cy := mid - st.bounce
 	ops := []Op{
 		{
 			Kind:    OpRect,
 			Name:    "orb",
-			R:       Rect{orbX, orbY, orbD, orbD},
+			R:       Rect{mid - orbD/2, cy - orbD/2, orbD, orbD},
 			Radius:  orbD / 2,
 			Fill:    TokBubbleBg,
 			Stroke:  TokBubbleEdge,
-			StrokeW: 6,
+			StrokeW: 6 * st.breath,
 			Alpha:   baseAlpha,
 		},
 		{
 			Kind:    OpRect,
 			Name:    "status_ring",
-			R:       Rect{orbX, orbY, orbD, orbD},
+			R:       Rect{mid - orbD/2, cy - orbD/2, orbD, orbD},
 			Radius:  orbD / 2,
 			Stroke:  tok,
-			StrokeW: ringW,
+			StrokeW: ringW * st.breath,
 			Alpha:   ringAlpha,
 		},
 		{
 			Kind:   OpRect,
 			Name:   "status_dot",
-			R:      Rect{mid - dotD/2, mid - dotD/2, dotD, dotD},
-			Radius: dotD / 2,
+			R:      Rect{mid - dotScaled/2, cy - dotScaled/2, dotScaled, dotScaled},
+			Radius: dotScaled / 2,
 			Fill:   tok,
 			Alpha:  dotAlpha,
 		},
 	}
 
-	finalize(ops, st.breath, st.bounce)
 	return Frame{Ops: ops, Next: st.next, Defer: st.until}
 }

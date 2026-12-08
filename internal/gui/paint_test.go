@@ -31,34 +31,6 @@ func painted(img *image.RGBA, x, y int) bool {
 	return a > 0x4000
 }
 
-// 斜眉：Painter.Line 只畫水平或垂直線，斜線必須走 StrokePolyline。
-// 從左上到右下的對角線，中點要有像素，偏離對角線的角落不能有。
-func TestSlantedLineIsDrawnAsDiagonal(t *testing.T) {
-	f := pet.Frame{Ops: []pet.Op{{Kind: pet.OpLine, R: pet.Rect{X: 0, Y: 0}, X2: 512, Y2: 512, Stroke: pet.TokSlate12, StrokeW: 24, Alpha: 1}}}
-	img := render(t, f, bitmaps{})
-	m := int(pet.CharX + pet.CharSize/2)
-	cy := int(pet.CharY + pet.CharSize/2)
-	if !painted(img, m, cy) {
-		t.Fatalf("對角線中點 (%d,%d) 沒有像素", m, cy)
-	}
-	// 退化成水平條時，右上角附近會有像素；真正的斜線這裡必須是空的。
-	if painted(img, int(pet.CharX+pet.CharSize)-6, int(pet.CharY)+6) {
-		t.Error("斜線右上角有像素：斜眉退化成水平或垂直條")
-	}
-	if painted(img, int(pet.CharX)+6, int(pet.CharY+pet.CharSize)-6) {
-		t.Error("斜線左下角有像素")
-	}
-}
-
-// 水平線也走 StrokePolyline，仍要有像素。
-func TestHorizontalLineStillDrawn(t *testing.T) {
-	f := pet.Frame{Ops: []pet.Op{{Kind: pet.OpLine, R: pet.Rect{X: 64, Y: 256}, X2: 448, Y2: 256, Stroke: pet.TokSlate12, StrokeW: 24, Alpha: 1}}}
-	img := render(t, f, bitmaps{})
-	if !painted(img, int(pet.CharX+pet.CharSize/2), int(pet.CharY+pet.CharSize/2)) {
-		t.Error("水平線中點沒有像素")
-	}
-}
-
 func solid(w, h int) *image.RGBA {
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	for y := 0; y < h; y++ {
@@ -168,26 +140,16 @@ func TestBitmapStillDrawsAfterReleasePixels(t *testing.T) {
 	}
 }
 
-// 折線走 StrokePolyline。
-func TestPolylineIsDrawn(t *testing.T) {
-	f := pet.Frame{Ops: []pet.Op{{Kind: pet.OpPolyline, Pts: []pet.Point{{X: 64, Y: 256}, {X: 256, Y: 192}, {X: 448, Y: 256}}, Stroke: pet.TokCyan9, StrokeW: 24, Alpha: 1}}}
-	img := render(t, f, bitmaps{})
-	if !painted(img, int(pet.CharX+pet.CharSize/2), int(pet.CharY+pet.CharSize*0.375)) {
-		t.Error("折線頂點附近沒有像素")
-	}
-	if painted(img, int(pet.CharX+pet.CharSize/2), int(pet.CharY)+4) {
-		t.Error("折線上方不該有像素")
-	}
-	render(t, pet.Frame{Ops: []pet.Op{{Kind: pet.OpPolyline, Pts: []pet.Point{{X: 1, Y: 1}}}}}, bitmaps{}) // 頂點不足不 panic
-}
-
-// OrbRenderer 四個 mood 都能無頭畫出：圓標中心有像素、四角透明，不 panic。
+// OrbRenderer 四個 mood 都能無頭畫出：圓標中心與外環有像素、四角透明，不 panic。
 func TestOrbRendererPaintsEveryMood(t *testing.T) {
 	for _, m := range []pet.Mood{pet.Calm, pet.SideEye, pet.Curious, pet.Alert} {
 		f := pet.NewOrbRenderer(1).Render(pet.RenderInput{Mood: m, ReduceMotion: true, Accent: pet.TokTomato9})
 		img := render(t, f, bitmaps{})
 		if !painted(img, int(pet.CharX+pet.CharSize/2), int(pet.CharY+pet.CharSize/2)) {
 			t.Errorf("%v 圓標中心沒有像素", m)
+		}
+		if !painted(img, pet.CharX+pet.CharSize*3/4-2, pet.CharY+pet.CharSize/2) {
+			t.Errorf("%v 圓標外環沒有像素", m)
 		}
 		if painted(img, 2, 2) || painted(img, pet.WindowW-2, 2) {
 			t.Errorf("%v 角色框外應保持透明", m)

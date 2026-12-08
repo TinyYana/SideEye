@@ -47,10 +47,8 @@ type RenderInput struct {
 type OpKind uint8
 
 const (
-	OpRect     OpKind = iota // 圓角矩形，W==H 且 Radius==W/2 即為圓
-	OpLine                   // 線段 (X,Y)→(X2,Y2)
-	OpPolyline               // 折線 Pts，圓角端點
-	OpSprite                 // 整張差分圖，鋪滿畫布
+	OpRect   OpKind = iota // 圓角矩形，W==H 且 Radius==W/2 即為圓
+	OpSprite               // 整張差分圖，鋪滿畫布
 )
 
 // Op 是一條繪製指令。Alpha 為 0 至 1。
@@ -60,9 +58,7 @@ type Op struct {
 	Radius  float32
 	Fill    Token   // OpRect 填色；空字串表示不填
 	Stroke  Token   // OpRect 外框；空字串表示無框
-	StrokeW float32 // OpRect 外框寬、OpLine 線寬
-	X2, Y2  float32 // OpLine 終點，起點是 (R.X, R.Y)
-	Pts     []Point // OpPolyline 的頂點，至少 2 個
+	StrokeW float32 // OpRect 外框寬
 	Image   image.Image
 	Name    string // OpSprite 的 frames 鍵；極簡狀態圓標的元件標籤（orb、status_ring、status_dot）
 	Alpha   float32
@@ -75,7 +71,7 @@ type Frame struct {
 	// Defer 是 Next 最多可以被拉長到多久而不錯過已排定的事件（例如眨眼起點）；0 表示沒有這類事件。
 	// 畫面連續不變時，Controller 會在這個上限內拉長排程間隔，省下無意義的重繪。
 	Defer time.Duration
-	// Retain 是 renderer 仍常駐的差分名稱（OpSprite 的 Name）；gui 只保留這些與本幀用到的位圖，其餘立刻釋放。
+	// Retain 是 renderer 仍常駐的差分名稱（OpSprite 的 Name）；gui 依此同步丟棄其餘 Bitmap 快取。
 	Retain []string
 }
 
@@ -287,7 +283,7 @@ func clamp1(v float32) float32 {
 	return v
 }
 
-// finalize 套用呼吸縮放（以畫布底緣為基準的垂直縮放）與彈跳位移。
+// finalize 套用呼吸縮放（以畫布底緣為基準的垂直縮放）與彈跳位移，供 SpriteRenderer 使用。
 func finalize(ops []Op, breath, bounce float32) {
 	if breath == 1 && bounce == 0 {
 		return
@@ -296,16 +292,9 @@ func finalize(ops []Op, breath, bounce float32) {
 	y := func(v float32) float32 { return baseline + (v-baseline)*breath - bounce }
 	for i := range ops {
 		o := &ops[i]
-		switch o.Kind {
-		case OpRect, OpSprite:
+		if o.Kind == OpRect || o.Kind == OpSprite {
 			o.R.H *= breath
 			o.R.Y = y(o.R.Y)
-		case OpLine:
-			o.R.Y, o.Y2 = y(o.R.Y), y(o.Y2)
-		case OpPolyline:
-			for j := range o.Pts {
-				o.Pts[j].Y = y(o.Pts[j].Y)
-			}
 		}
 	}
 }

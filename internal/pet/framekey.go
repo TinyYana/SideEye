@@ -13,9 +13,8 @@ type opKey struct {
 	kind                OpKind
 	name                string
 	fill, stroke        Token
-	x, y, w, h, x2, y2  int32
+	x, y, w, h          int32
 	alpha, strokeW, rad int32
-	pts                 [8]int32 // 折線前 4 個頂點
 }
 
 type bubbleKey struct {
@@ -34,11 +33,8 @@ func keyOf(f Frame, b BubbleView) frameKey {
 		bubble: bubbleKey{b.Visible, b.Text, q(b.Alpha, 1.0/32), q(b.DY, 0.5)}}
 	for i, o := range f.Ops {
 		k.ops[i] = opKey{o.Kind, o.Name, o.Fill, o.Stroke,
-			q(o.R.X, qCoord), q(o.R.Y, qCoord), q(o.R.W, qCoord), q(o.R.H, qCoord), q(o.X2, qCoord), q(o.Y2, qCoord),
-			q(o.Alpha, 1.0/32), q(o.StrokeW, 0.5), q(o.Radius, qCoord), [8]int32{}}
-		for j := 0; j < len(o.Pts) && j < 4; j++ {
-			k.ops[i].pts[2*j], k.ops[i].pts[2*j+1] = q(o.Pts[j].X, qCoord), q(o.Pts[j].Y, qCoord)
-		}
+			q(o.R.X, qCoord), q(o.R.Y, qCoord), q(o.R.W, qCoord), q(o.R.H, qCoord),
+			q(o.Alpha, 1.0/32), q(o.StrokeW, 0.5), q(o.Radius, qCoord)}
 	}
 	return k
 }

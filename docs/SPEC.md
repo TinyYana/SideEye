@@ -114,7 +114,7 @@ type CharacterRenderer interface {
 }
 ```
 
-輸入 `RenderInput`：`Mood`、`Talking`（氣泡顯示中，嘴型照節奏開合）、游標座標 `Pointer`／`HasPointer`（512 畫布座標）、`Delta`（距離上一次繪製的幀間隔）、`ReduceMotion`、`Sleeping`、`Accent`（`OrbRenderer` 在極端無圖邊界下 `alert` 狀態的語意色）。輸出 `Frame` 含純資料的繪製指令 `Ops`（整張差分圖，或極簡狀態圓標所需的圓角矩形／線段／折線）、下一次排程間隔 `Next`、靜止幀的延後上限 `Defer` 與供 GUI 同步快取的差分名稱 `Retain`。`Next` 為 0 時視窗停止排程，繪製色票由 GUI 解析。
+輸入 `RenderInput`：`Mood`、`Talking`（氣泡顯示中，嘴型照節奏開合）、游標座標 `Pointer`／`HasPointer`（512 畫布座標）、`Delta`（距離上一次繪製的幀間隔）、`ReduceMotion`、`Sleeping`、`Accent`（`OrbRenderer` 在極端無圖邊界下 `alert` 狀態的語意色）。輸出 `Frame` 含純資料的繪製指令 `Ops`（整張差分圖，或極簡狀態圓標所需的圓形填色與外框 `OpRect`）、下一次排程間隔 `Next`、靜止幀的延後上限 `Defer` 與供 GUI 同步丟棄 CPU 位圖快取的差分名稱 `Retain`。`Next` 為 0 時視窗停止排程，繪製色票由 GUI 解析。
 
 規則：
 
@@ -125,7 +125,7 @@ type CharacterRenderer interface {
 
 兩段式渲染路線：
 
-1. 現行預設與保底：`SpriteRenderer`。開箱預設（不帶 `--character`）與外部角色包載入失敗保底，皆由 `assets.DefaultPack()` 載入內嵌的原創 6 張 `512×512` 差分 PNG（含 `character.json` 的 `talk` 與 `smug` 鍵，見 `DESIGN_SYSTEM.md` 第 6 節；不含 `keshin/` 分件），mood 之間 crossfade 120 毫秒，呼吸、彈跳與游標微追隨用整張圖的位移與縮放完成。使用 `--character <dir>` 可覆寫為外部角色包。`pet.LoadRenderer` 永遠回傳可用的 renderer：外部目錄缺失、`character.json` 不合法、任一張 PNG 缺失、損壞、截斷或尺寸不符，都整套退回內嵌預設角色包並回傳原因，不 panic，也不在待機時重試。啟動驗證逐張解碼且不保留像素。繪製時按需解碼、最多同時常駐 2 張（CPU 解碼像素合計至多 2 MiB），GUI 依 `Frame.Retain` 同步釋放位圖拷貝。僅在執行中 PNG 解碼失敗或內嵌預設角色包亦不可用的極端無圖邊界，才永久退回極簡深色 Radix 狀態圓標 `OrbRenderer`（只繪製圓形底＋mood 狀態外環與色點，不繪製任何五官或人形輪廓，見 `DESIGN_SYSTEM.md` 第 8 節）。修復後的整體記憶體與待機 CPU 待實機複測。
+1. 現行預設與保底：`SpriteRenderer`。開箱預設（不帶 `--character`）與外部角色包載入失敗保底，皆由 `assets.DefaultPack()` 載入內嵌的原創 6 張 `512×512` 差分 PNG（含 `character.json` 的 `talk` 與 `smug` 鍵，見 `DESIGN_SYSTEM.md` 第 6 節；不含 `keshin/` 分件），mood 之間 crossfade 120 毫秒，呼吸、彈跳與游標微追隨用整張圖的位移與縮放完成。使用 `--character <dir>` 可覆寫為外部角色包。`pet.LoadRenderer` 永遠回傳可用的 renderer：外部目錄缺失、`character.json` 不合法、任一張 PNG 缺失、損壞、截斷或尺寸不符，都整套退回內嵌預設角色包並回傳原因，不 panic，也不在待機時重試。啟動驗證逐張解碼且不保留像素。繪製時按需解碼、最多同時常駐 2 張（以原創 8-bit RGBA8 格式計，2 畫格 CPU 解碼像素合計估算上限約 2 MiB；若外部提供更高位元深度如 RGBA16 PNG 則相應放大），GUI 依 `Frame.Retain` 同步丟棄其餘 CPU 側 `Bitmap` 快取（畫過兩次後呼叫 `ReleasePixels` 釋放 CPU 像素拷貝），底層 GPU 紋理則由 renderer 透過 `sweep`（每 120 幀掃描、超過 240 幀未繪製）或視窗閒置 `trim` 延後回收（見 `MYGO_SPIKE_NOTES.md` 第 10 節）。僅在執行中 PNG 解碼失敗或內嵌預設角色包亦不可用的極端無圖邊界，才永久退回極簡深色 Radix 狀態圓標 `OrbRenderer`（以等比縮放呼吸維持正圓比例，只繪製圓形底＋mood 狀態外環與色點，不繪製任何五官或人形輪廓，見 `DESIGN_SYSTEM.md` 第 8 節）。修復後的整體記憶體與待機 CPU 待實機複測。
 2. 分件路線：預設角色包內的 `keshin/model.json` 與 `parts/*.png` 定義共同畫布、分件座標與狀態覆寫。Web `KeshinRenderer` 可依 [角色包說明](../assets/characters/default/README.md) 接線，載入失敗可用相同表情的整圖差分。角色包契約參考 Keshin2D 的公開格式，授權見 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。原生 GPU 分件路徑仍規劃中。常駐端不得引入 WebView、攝影機追蹤或本機 AI 切圖模型。
 
 ## 3. 雙階段審查管線

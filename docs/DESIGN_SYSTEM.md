@@ -108,7 +108,7 @@ Detail Card（ELI5，零廢話，段落順序固定）：
 
 `skin` 為 `png` 時，角色包需要下列六個必要狀態鍵。檔名由 `character.json` 指定，多個狀態可共用一個檔案。`internal/pet` 逐張解碼以驗證檔案存在、為 PNG、尺寸 512×512 且像素資料完整，驗證後立即丟棄像素。
 
-`SpriteRenderer` 在要畫時才解碼，最多同時常駐 2 張。淡入時保留目前與上一個姿勢，穩態保留目前姿勢與 `blink`，播放選用嘴型時則保留開、閉兩張。`internal/gui` 依 `Frame.Retain` 同步釋放 GPU 位圖，畫過兩次後呼叫 `ReleasePixels` 丟掉 CPU 拷貝。開箱預設（不帶 `--character`）與外部角色包啟動失敗時皆自動載入內嵌原創 6 差分角色包；執行中外部 PNG 解碼失敗或內嵌角色包亦不可用時，才永久退回極簡深色 Radix 狀態圓標（`OrbRenderer`）。
+`SpriteRenderer` 在要畫時才解碼，最多同時常駐 2 張（以原創 8-bit RGBA8 格式計，2 畫格 CPU 解碼像素估算上限約 2 MiB；外部 RGBA16 畫格則相應放大）。淡入時保留目前與上一個姿勢，穩態保留目前姿勢與 `blink`，播放選用嘴型時則保留開、閉兩張。`internal/gui` 依 `Frame.Retain` 同步丟棄 CPU 側 `Bitmap` 快取，畫過兩次後呼叫 `ReleasePixels` 丟掉 CPU 拷貝；底層 GPU 紋理則由 renderer 依 `sweep`（逾 240 幀未繪製）或視窗閒置 `trim` 延後回收（見 `internal/gui/paint.go` 與 `MYGO_SPIKE_NOTES.md` 第 10 節）。開箱預設（不帶 `--character`）與外部角色包啟動失敗時皆自動載入內嵌原創 6 差分角色包；執行中外部 PNG 解碼失敗或內嵌角色包亦不可用時，才永久退回極簡深色 Radix 狀態圓標（`OrbRenderer`）。
 
 | `frames` 鍵 | SideEye 預設角色檔名 | 用途 |
 |---|---|---|
@@ -166,7 +166,7 @@ Detail Card（ELI5，零廢話，段落順序固定）：
 
 僅在極端無圖邊界（例如執行期間外部 PNG 檔案被毀損，或測試模擬圖片解碼全失敗）下，`internal/pet` 的 `OrbRenderer` 提供極簡幾何狀態圓標，座標以 `512×512` 畫布為準：
 
-- 外觀只包含三個同心圓形 `OpRect`（`orb`、`status_ring`、`status_dot`）：以 Radix 固定深石板黑 `#161A22` 為圓形底、微亮邊框 `#646F83` 打底，搭配對應 mood 的狀態外環與中心色點，不繪製任何五官或人形輪廓。
+- 外觀只包含三個同心圓形 `OpRect`（`orb`、`status_ring`、`status_dot`）：以 Radix 固定深石板黑 `#161A22` 為圓形底、微亮邊框 `#646F83` 打底，搭配對應 mood 的狀態外環與中心色點，不繪製任何五官或人形輪廓；呼吸動態採等比縮放（`W == H`），任何時刻都維持正圓比例。
 - 狀態配色對齊第 2 節語意色：`calm` 為 slate 11、`side_eye` 為 cyan 9、`curious` 為 amber 9、`alert` 依提示嚴重度使用 `Accent`（預設 tomato 9）；`sleep` 降低透明度並停止排程更新。
 - 呼吸、彈跳與幀率降頻規則沿用共用動畫核心，與 PNG 差分皮膚共享同一個 `CharacterRenderer` 介面；後續的 `KeshinRenderer` 只要實作同一個介面即可插入，見 `SPEC.md` 2.4。
 
