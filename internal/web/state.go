@@ -62,13 +62,23 @@ type VisitorSnapshot struct {
 }
 
 type visitorState struct {
-	token        string
-	suppressed   map[string]bool
-	dismissLevel int
-	feedback     map[string]int64
-	trace        *SessionTrace // 寫入後不可再修改，只整個替換
-	lastSeen     time.Time
+	token              string
+	suppressed         map[string]bool
+	dismissLevel       int
+	replayPendingSteps int64
+	feedback           map[string]int64
+	trace              *SessionTrace // 寫入後不可再修改，只整個替換
+	lastSeen           time.Time
 }
+
+type sessionAuthStatus int
+
+const (
+	authCreated sessionAuthStatus = iota
+	authOK
+	authMissingToken
+	authInvalidToken
+)
 
 const sessionTokenBytes = 32
 
@@ -185,21 +195,67 @@ func (v *visitorStore) clearTrace(id string, now time.Time) {
 	}
 }
 
-// tokenFor 在首次建立會話時核發隨機高熵憑證；若會話已存在，只在請求帶上相符憑證時才回傳，
-// 避免知道 session_id 的第三方重新取得他人會話憑證。
-func (v *visitorStore) tokenFor(id, presented string, now time.Time) (string, bool) {
+// verifyIfExists 在不建立新會話的前提下，若 id 已存在則以常數時間驗證 X-SideEye-Token。
+// 供所有會話端點在扣配額或變更狀態之前先行阻擋未授權存取。
+func (v *visitorStore) verifyIfExists(id, presented string, now time.Time) (bool, string, sessionAuthStatus) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	st := v.lookupLocked(id, now, false)
+	if st == nil {
+		return false, "", authOK
+	}
+	if presented == "" {
+		_ = subtle.ConstantTimeCompare(dummyTokenBytes, []byte(presented))
+		return true, "", authMissingToken
+	}
+	if !constantTimeTokenEqual(st.token, presented) {
+		return true, "", authInvalidToken
+	}
+	st.lastSeen = now
+	return true, st.token, authOK
+}
+
+// authorizeOrCreate 對既有會話強制常數時間憑證驗證；若會話尚未建立，則簽發一把全新 256-bit 憑證。
+// 每個 session_id 在記憶體生命週期內永遠綁定同一把憑證，絕不對未帶正確憑證的請求重發。
+func (v *visitorStore) authorizeOrCreate(id, presented string, now time.Time) (string, sessionAuthStatus) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if st := v.lookupLocked(id, now, false); st != nil {
-		st.lastSeen = now
-		if presented != "" && constantTimeTokenEqual(st.token, presented) {
-			return st.token, true
+		if presented == "" {
+			_ = subtle.ConstantTimeCompare(dummyTokenBytes, []byte(presented))
+			return "", authMissingToken
 		}
-		return "", false
+		if !constantTimeTokenEqual(st.token, presented) {
+			return "", authInvalidToken
+		}
+		st.lastSeen = now
+		return st.token, authOK
 	}
 	st := v.lookupLocked(id, now, true)
 	st.lastSeen = now
-	return st.token, true
+	return st.token, authCreated
+}
+
+// pendingReplaySteps 回傳該會話自上次預錄審查後累積的未審查步數。
+func (v *visitorStore) pendingReplaySteps(id string, now time.Time) int64 {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	st := v.lookupLocked(id, now, false)
+	if st == nil {
+		return 0
+	}
+	return st.replayPendingSteps
+}
+
+// recordReplaySteps 更新預錄任務的退避累積步數：已執行審查就歸零，因退避暫緩則把本次步數加上去。
+func (v *visitorStore) recordReplaySteps(id string, steps int64, reviewed bool, now time.Time) {
+	v.update(id, now, func(st *visitorState) {
+		if reviewed {
+			st.replayPendingSteps = 0
+		} else if steps > 0 {
+			st.replayPendingSteps += steps
+		}
+	})
 }
 
 // verifySnapshot 以常數時間比對會話憑證，通過才回傳該會話的觀察者紀錄快照。

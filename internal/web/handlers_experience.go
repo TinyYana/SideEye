@@ -146,7 +146,15 @@ func (s *Server) handleCharacterAsset(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// serveReplay 執行預錄任務或補修回合。限流與並行上限先於任何管線工作。
+func writeSessionAuthError(w http.ResponseWriter, status sessionAuthStatus) {
+	if status == authMissingToken {
+		writeJSONError(w, http.StatusUnauthorized, "missing_token", "缺少會話憑證")
+		return
+	}
+	writeJSONError(w, http.StatusForbidden, "invalid_token", "會話憑證無效或已過期")
+}
+
+// serveReplay 執行預錄任務或補修回合。既有會話須先通過憑證驗證，再檢查限流與並行上限。
 func (s *Server) serveReplay(w http.ResponseWriter, r *http.Request, scenarioID, voice, sessionID string, observe, remediate bool) {
 	if sessionID != "" && !sessionIDPattern.MatchString(sessionID) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_session", "session_id 格式不合法")
@@ -157,6 +165,13 @@ func (s *Server) serveReplay(w http.ResponseWriter, r *http.Request, scenarioID,
 		return
 	}
 	now := s.cfg.Now().UTC()
+	presented := strings.TrimSpace(r.Header.Get("X-SideEye-Token"))
+	if sessionID != "" {
+		if exists, _, st := s.visitors.verifyIfExists(sessionID, presented, now); exists && st != authOK {
+			writeSessionAuthError(w, st)
+			return
+		}
+	}
 	if !s.replayLimiter.Allow(s.clientIP(r), now) {
 		writeJSONError(w, http.StatusTooManyRequests, "replay_rate_limited", "請求過於頻繁，請稍候再試")
 		return
@@ -168,11 +183,24 @@ func (s *Server) serveReplay(w http.ResponseWriter, r *http.Request, scenarioID,
 		writeJSONError(w, http.StatusTooManyRequests, "replay_busy", "目前同時執行的人數較多，請稍候再試")
 		return
 	}
-	var suppressed []string
-	var reviewEvery int64
-	if sessionID != "" && observe {
-		suppressed = s.visitors.suppressedTopics(sessionID, now)
-		reviewEvery = s.visitors.reviewEvery(sessionID, now)
+	var (
+		tok         string
+		suppressed  []string
+		reviewEvery int64
+		priorSteps  int64
+	)
+	if sessionID != "" {
+		var authSt sessionAuthStatus
+		tok, authSt = s.visitors.authorizeOrCreate(sessionID, presented, now)
+		if authSt != authCreated && authSt != authOK {
+			writeSessionAuthError(w, authSt)
+			return
+		}
+		if observe {
+			suppressed = s.visitors.suppressedTopics(sessionID, now)
+			reviewEvery = s.visitors.reviewEvery(sessionID, now)
+			priorSteps = s.visitors.pendingReplaySteps(sessionID, now)
+		}
 	}
 	res, err := RunScenarioWith(r.Context(), RunOptions{
 		ScenarioID:   scenarioID,
@@ -180,6 +208,7 @@ func (s *Server) serveReplay(w http.ResponseWriter, r *http.Request, scenarioID,
 		Now:          s.cfg.Now,
 		Suppressed:   suppressed,
 		ReviewEvery:  reviewEvery,
+		PriorSteps:   priorSteps,
 		SkipObserver: !observe && !remediate,
 		Remediate:    remediate,
 	})
@@ -192,12 +221,12 @@ func (s *Server) serveReplay(w http.ResponseWriter, r *http.Request, scenarioID,
 		return
 	}
 	if sessionID != "" {
+		res.SessionToken = tok
 		if !observe && !remediate {
 			s.visitors.clearTrace(sessionID, now)
 		} else {
-			if tok, ok := s.visitors.tokenFor(sessionID, strings.TrimSpace(r.Header.Get("X-SideEye-Token")), now); ok {
-				res.SessionToken = tok
-			}
+			reviewed := remediate || res.Telemetry.Stage2Calls > 0
+			s.visitors.recordReplaySteps(sessionID, res.Telemetry.StepsLocked, reviewed, now)
 			s.visitors.setTrace(sessionID, now, buildTrace("task", scenarioID, res.AuditSteps, res.Signal, res.Telemetry))
 		}
 	}
@@ -243,8 +272,18 @@ func (s *Server) handleFeedback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.cfg.Now().UTC()
+	presented := strings.TrimSpace(r.Header.Get("X-SideEye-Token"))
+	if exists, _, st := s.visitors.verifyIfExists(req.SessionID, presented, now); exists && st != authOK {
+		writeSessionAuthError(w, st)
+		return
+	}
 	if !s.lightLimiter.Allow(s.clientIP(r), now) {
 		writeJSONError(w, http.StatusTooManyRequests, "rate_limited", "操作過於頻繁，請稍候再試")
+		return
+	}
+	tok, authSt := s.visitors.authorizeOrCreate(req.SessionID, presented, now)
+	if authSt != authCreated && authSt != authOK {
+		writeSessionAuthError(w, authSt)
 		return
 	}
 	snap, reject := s.visitors.applyFeedback(req.SessionID, req.Action, req.TopicKey, now)
@@ -259,6 +298,7 @@ func (s *Server) handleFeedback(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"recorded":          true,
 		"action":            req.Action,
+		"session_token":     tok,
 		"suppressed_topics": snap.Suppressed,
 		"backoff_level":     snap.BackoffLevel,
 		"review_every":      snap.ReviewEvery,
@@ -304,11 +344,17 @@ func (s *Server) handleRemediate(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_voice", "不支援的語氣設定")
 		return
 	}
+	now := s.cfg.Now().UTC()
+	presented := strings.TrimSpace(r.Header.Get("X-SideEye-Token"))
+	if exists, _, st := s.visitors.verifyIfExists(req.SessionID, presented, now); exists && st != authOK {
+		writeSessionAuthError(w, st)
+		return
+	}
 	if s.cfg.LLM == nil {
 		s.runLiveTurn(w, r, liveTurn{sessionID: req.SessionID, voice: voice, observe: true, remediation: true})
 		return
 	}
-	sig, ok := s.sandbox.lastSignal(req.SessionID, s.cfg.Now().UTC())
+	sig, ok := s.sandbox.lastSignal(req.SessionID, now)
 	if !ok {
 		writeJSONError(w, http.StatusConflict, "nothing_to_fix", "這個對話目前沒有需要補修的提醒")
 		return

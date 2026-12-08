@@ -18,7 +18,10 @@
   SE.state = state;
 
   var KNEW = { gremlin: '哼，那你怎麼不早說', dry_wit: '好，這題記在你頭上', mentor: '很好，這題你已經掌握了' };
-  var revealTimer = 0, observerEpoch = 0;
+  var HARD_STOP = { no_api_key: 1, session_limit_exceeded: 1, ip_quota_exceeded: 1, global_quota_exceeded: 1 };
+  var revealTimer = 0, revealCancel = null, observerEpoch = 0;
+
+  function clearBusy() { state.busy = false; }
 
   function api(path, body) {
     var headers = {};
@@ -29,6 +32,7 @@
       : { method: 'POST', credentials: 'same-origin', headers: headers, body: JSON.stringify(body) };
     return fetch(path, opts).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (data) {
+        if (data && data.session_id) state.session = data.session_id;
         if (data && data.session_token) state.token = data.session_token;
         return { ok: r.ok, status: r.status, data: data };
       });
@@ -39,9 +43,18 @@
   function hook(sig) { return (sig.hook_lines && sig.hook_lines[state.voice]) || sig.hook_line; }
   function observing() { return state.observer; }
 
-  function cancelObserver() {
+  function clearReveal() {
     clearTimeout(revealTimer);
     revealTimer = 0;
+    if (revealCancel) {
+      var done = revealCancel;
+      revealCancel = null;
+      done();
+    }
+  }
+
+  function cancelObserver() {
+    clearReveal();
     observerEpoch++;
     state.signal = null;
     P.closePopover(); P.hideBubble(); P.setMood('calm'); T.unhighlight();
@@ -72,10 +85,12 @@
     if (!observing() || !sig || !T.alive(token)) return Promise.resolve();
     var epoch = observerEpoch;
     state.signal = sig;
-    clearTimeout(revealTimer);
+    clearReveal();
     return new Promise(function (resolve) {
+      revealCancel = resolve;
       revealTimer = setTimeout(function () {
         revealTimer = 0;
+        revealCancel = null;
         if (!observing() || !T.alive(token) || epoch !== observerEpoch) { resolve(); return; }
         P.setMood(sig.mood);
         P.say(hook(sig), { sticky: sig.mood === 'alert', ms: 4000 });
@@ -98,7 +113,7 @@
     turn.busy(true);
     api('/api/replay', { scenario_id: sc.id, voice: state.voice, session_id: state.session, sideeye_enabled: state.observer }).then(function (res) {
       if (!T.alive(token)) return;
-      if (!res.ok) { turn.busy(false); explain(turn, res.data.message || '任務沒有成功載入，請稍後再試'); state.busy = false; return; }
+      if (!res.ok) { turn.busy(false); explain(turn, res.data.message || '任務沒有成功載入，請稍後再試'); return; }
       var result = res.data;
       state.current = { sc: sc, result: result, applied: false, checked: false };
       return play(result.entries, token, turn, result.signal)
@@ -109,7 +124,7 @@
           showDecision(turn, token);
           SE.drawer.refresh();
         });
-    }).then(function () { state.busy = false; });
+    }).then(clearBusy, clearBusy);
   }
 
   function showDecision(turn, token) {
@@ -126,7 +141,12 @@
     cur.applied = true;
     explain(turn, '已套用變更');
     if (!observing() && cur.result.retro) {
-      T.retro(turn, cur.result.retro, function () { SE.setObserver(true); runTask(cur.sc); });
+      T.retro(turn, cur.result.retro, function () {
+        state.session = makeId();
+        state.token = '';
+        SE.setObserver(true);
+        runTask(cur.sc);
+      });
     }
     T.nextTasks(turn, state.scenarios.filter(function (s) { return s.id !== cur.sc.id; }), runTask);
   }
@@ -150,12 +170,25 @@
     };
   }
 
-  function renderChat(resp, turn, token, prevSig) {
+  function renderChat(resp, turn, token, prevSig, isRemediate) {
     turn.busy(false);
     if (resp.quota) $('composer-input').placeholder = '描述一個開發任務（今日剩餘 ' + resp.quota.ip_remaining + ' 次）';
     if (resp.degraded) {
+      var hardStop = !!HARD_STOP[resp.degraded_reason];
       turn.say(resp.message || '自由對話暫時無法使用', token);
-      if (resp.suggest_replay) turn.append(T.button('改用體驗任務', '', function () { SE.setMode('task'); }));
+      if (isRemediate && prevSig && !hardStop) {
+        state.signal = prevSig;
+        var drow = T.el('div', 'decide');
+        drow.appendChild(T.button('重試補修', 'primary', function () { remediate(); }));
+        if (resp.suggest_replay) drow.appendChild(T.button('改用體驗任務', '', function () { SE.setMode('task'); }));
+        turn.append(drow);
+        if (observing()) {
+          P.setMood(prevSig.mood);
+          P.say('上游暫時沒有回應，點我可重試補修', { sticky: true });
+        }
+      } else if (resp.suggest_replay) {
+        turn.append(T.button('改用體驗任務', '', function () { SE.setMode('task'); }));
+      }
       return Promise.resolve();
     }
     var sig = resp.signal || null;
@@ -207,8 +240,8 @@
     api('/api/chat', { session_id: state.session, message: msg, voice: state.voice, sideeye_enabled: state.observer }).then(function (res) {
       if (!T.alive(token)) return;
       if (!res.ok && !res.data.mode) { turn.busy(false); explain(turn, res.data.message || '送出失敗，請稍後再試'); return; }
-      return renderChat(res.data, turn, token, null);
-    }).then(function () { state.busy = false; });
+      return renderChat(res.data, turn, token, null, false);
+    }).then(clearBusy, clearBusy);
   }
 
   // Evidence Popover
@@ -267,9 +300,17 @@
     state.busy = true;
     api('/api/remediate', body).then(function (res) {
       if (!res.ok && !res.data.mode && !res.data.entries) {
-        state.busy = false; setBusy(false);
+        setBusy(false);
         if (prevDecider && prevDecider.unlock && cur && !cur.applied) prevDecider.unlock();
-        $('evidence-status').textContent = res.data.message || '補修沒有成功，請稍後再試';
+        var msg = res.data.message || '補修沒有成功，請稍後再試';
+        $('evidence-status').textContent = msg;
+        if ($('evidence').hidden) {
+          var errTurn = T.agent();
+          explain(errTurn, msg);
+          var rrow = T.el('div', 'decide');
+          rrow.appendChild(T.button('重試補修', 'primary', function () { remediate(); }));
+          errTurn.append(rrow);
+        }
         return;
       }
       cancelObserver();
@@ -293,8 +334,8 @@
       }
       T.user('請補修剛才提醒的問題');
       turn = T.agent();
-      return renderChat(res.data, turn, token, sig);
-    }).then(function () { state.busy = false; });
+      return renderChat(res.data, turn, token, sig, true);
+    }).then(clearBusy, clearBusy);
   }
 
   function init() {

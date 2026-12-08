@@ -496,6 +496,7 @@ func TestChatLiveSandboxSignalAndRateLimits(t *testing.T) {
 
 	for i := 0; i < 2; i++ {
 		req := newJSONPost("/api/chat", `{"session_id":"`+r1.SessionID+`","message":"再幫我看一下日誌"}`)
+		req.Header.Set("X-SideEye-Token", r1.SessionToken)
 		req.RemoteAddr = "127.0.0.1:41002"
 		req.Header.Set("CF-Connecting-IP", "203.0.113.10")
 		rec := httptest.NewRecorder()
@@ -566,11 +567,13 @@ func TestTrustedProxySpoofedXFFCannotBypassLimitOrFloodMaxIPs(t *testing.T) {
 	}
 
 	// 驗證實戰限流：攻擊者輪換偽造左端 IP，仍全部歸戶到 203.0.113.50，既不能繞過單 IP 限流，也不能灌爆 maxIPs
+	fixedNow := time.Date(2026, 12, 8, 2, 0, 0, 0, time.UTC)
 	srv, err := NewServer(Config{
 		LLM:              &mockSandboxLLM{},
 		IPDailyLimit:     2,
 		GlobalDailyLimit: 50,
 		TrustProxy:       true,
+		Now:              func() time.Time { return fixedNow },
 	})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -650,7 +653,16 @@ func TestSandboxConcurrentSameSessionAndNonBlockingEviction(t *testing.T) {
 	}
 	defer srv.Close()
 
-	// 1. 高併發打同一個 session_id，在 -race 下驗證零 data race
+	// 1. 先建立共享會話取得伺服器簽發憑證，再高併發打同一個 session_id，在 -race 下驗證零 data race
+	seedReq := newJSONPost("/api/chat", `{"session_id":"shared-race-sess","message":"初始化並發會話"}`)
+	seedRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(seedRec, seedReq)
+	if seedRec.Code != http.StatusOK {
+		t.Fatalf("seed turn status = %d, body = %s", seedRec.Code, seedRec.Body.String())
+	}
+	var seedResp ChatTurnResponse
+	_ = json.Unmarshal(seedRec.Body.Bytes(), &seedResp)
+
 	const workers = 6
 	var wg sync.WaitGroup
 	wg.Add(workers)
@@ -658,6 +670,7 @@ func TestSandboxConcurrentSameSessionAndNonBlockingEviction(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			req := newJSONPost("/api/chat", fmt.Sprintf(`{"session_id":"shared-race-sess","message":"並發訊息 %d"}`, idx))
+			req.Header.Set("X-SideEye-Token", seedResp.SessionToken)
 			rec := httptest.NewRecorder()
 			srv.Handler().ServeHTTP(rec, req)
 			if rec.Code != http.StatusOK {
@@ -709,6 +722,7 @@ func TestSandboxConcurrentSameSessionAndNonBlockingEviction(t *testing.T) {
 }
 
 func TestQuotaExhaustedIPCannotSpawnOrEvictSessions(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 8, 2, 0, 0, 0, time.UTC)
 	srv, err := NewServer(Config{
 		LLM:               &mockSandboxLLM{},
 		IPDailyLimit:      1,
@@ -717,6 +731,7 @@ func TestQuotaExhaustedIPCannotSpawnOrEvictSessions(t *testing.T) {
 		MaxActiveSessions: 2,
 		TrustProxy:        true,
 		TrustCFHeader:     true,
+		Now:               func() time.Time { return fixedNow },
 	})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -804,6 +819,7 @@ func TestChatSessionTurnCapAndInputLimitsAndTimeout(t *testing.T) {
 	_ = json.Unmarshal(okRec.Body.Bytes(), &turn1)
 
 	capReq := newJSONPost("/api/chat", `{"session_id":"`+turn1.SessionID+`","message":"第二輪"}`)
+	capReq.Header.Set("X-SideEye-Token", turn1.SessionToken)
 	capRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(capRec, capReq)
 	if capRec.Code != http.StatusTooManyRequests {
@@ -848,12 +864,14 @@ func TestChatSessionTurnCapAndInputLimitsAndTimeout(t *testing.T) {
 }
 
 func TestHardeningReplayLimitAndPostContentTypeAndOrigin(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 8, 2, 15, 30, 0, time.UTC)
 	srv, err := NewServer(Config{
 		LLM:               &mockSandboxLLM{},
 		IPDailyLimit:      5,
 		GlobalDailyLimit:  10,
 		ReplayPerMinLimit: 2,
 		AllowedOrigins:    []string{"https://allowed.example"},
+		Now:               func() time.Time { return fixedNow },
 	})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -897,7 +915,7 @@ func TestHardeningReplayLimitAndPostContentTypeAndOrigin(t *testing.T) {
 	}
 
 	// 確認配額完好無損
-	snap := srv.limiter.Snapshot(ClientIP(evilReq, false), time.Now().UTC())
+	snap := srv.limiter.Snapshot(ClientIP(evilReq, false), fixedNow)
 	if snap.IPRemaining != 5 {
 		t.Fatalf("rejected requests should not consume IP quota, remaining = %d, want 5", snap.IPRemaining)
 	}
@@ -1009,11 +1027,13 @@ func TestIPv6ZoneStrippingAndSlash64Bucketing(t *testing.T) {
 }
 
 func TestNginxForwardedHostOriginValidation(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 8, 2, 30, 0, 0, time.UTC)
 	srv, err := NewServer(Config{
 		LLM:              &mockSandboxLLM{},
 		IPDailyLimit:     10,
 		GlobalDailyLimit: 50,
 		TrustProxy:       true,
+		Now:              func() time.Time { return fixedNow },
 	})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -1067,7 +1087,7 @@ func TestNginxForwardedHostOriginValidation(t *testing.T) {
 	if spoofRec.Code != http.StatusForbidden {
 		t.Fatalf("untrusted peer spoofed X-Forwarded-Host status = %d, want 403", spoofRec.Code)
 	}
-	if rem := srv.limiter.Snapshot("198.51.100.1", time.Now().UTC()).IPRemaining; rem != 10 {
+	if rem := srv.limiter.Snapshot("198.51.100.1", fixedNow).IPRemaining; rem != 10 {
 		t.Fatalf("rejected untrusted X-Forwarded-Host should not consume quota, rem = %d", rem)
 	}
 }

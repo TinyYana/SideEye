@@ -436,6 +436,18 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 	sessionID, msg, voice := lt.sessionID, lt.msg, lt.voice
 	ip := s.clientIP(r)
 	now := s.cfg.Now().UTC()
+	presented := strings.TrimSpace(r.Header.Get("X-SideEye-Token"))
+
+	var existingTok string
+	if sessionID != "" {
+		if exists, tok, st := s.visitors.verifyIfExists(sessionID, presented, now); exists {
+			if st != authOK {
+				writeSessionAuthError(w, st)
+				return
+			}
+			existingTok = tok
+		}
+	}
 
 	if s.cfg.LLM == nil {
 		writeJSON(w, http.StatusOK, ChatTurnResponse{
@@ -445,6 +457,7 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 			Message:        "目前未設定模型金鑰，自由沙盒暫不開放，請改試免金鑰示範劇本回放",
 			SuggestReplay:  true,
 			SessionID:      sessionID,
+			SessionToken:   existingTok,
 			TurnsMax:       s.cfg.SessionMaxTurns,
 			Quota:          s.limiter.Snapshot(ip, now),
 		})
@@ -460,6 +473,7 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 			Message:        "本次沙盒對話已達輪數上限，可改試免金鑰示範劇本回放或開啟新對話",
 			SuggestReplay:  true,
 			SessionID:      sessionID,
+			SessionToken:   existingTok,
 			TurnsUsed:      turnsUsed,
 			TurnsMax:       s.cfg.SessionMaxTurns,
 			Quota:          s.limiter.Snapshot(ip, now),
@@ -481,6 +495,7 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 			Message:        reasonMsg,
 			SuggestReplay:  true,
 			SessionID:      sessionID,
+			SessionToken:   existingTok,
 			TurnsMax:       s.cfg.SessionMaxTurns,
 			Quota:          quota,
 		})
@@ -495,6 +510,7 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 			DegradedReason: "upstream_unavailable",
 			Message:        "沙盒會話暫時無法建立，請改試免金鑰示範劇本回放",
 			SuggestReplay:  true,
+			SessionToken:   existingTok,
 			TurnsMax:       s.cfg.SessionMaxTurns,
 			Quota:          quota,
 		})
@@ -502,9 +518,10 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 	}
 	defer sess.release()
 
-	var tok string
-	if lt.observe {
-		tok, _ = s.visitors.tokenFor(sess.id, strings.TrimSpace(r.Header.Get("X-SideEye-Token")), now)
+	tok, authSt := s.visitors.authorizeOrCreate(sess.id, presented, now)
+	if authSt != authCreated && authSt != authOK {
+		writeSessionAuthError(w, authSt)
+		return
 	}
 	resp, err := s.sandbox.runTurn(r.Context(), sess, msg, voice, lt.observe, lt.remediation)
 	s.sandbox.touch(sess.id, s.cfg.Now().UTC())
@@ -516,15 +533,15 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 			Message:        "模型服務暫時不可用，請改試免金鑰示範劇本回放或稍後再試",
 			SuggestReplay:  true,
 			SessionID:      sess.id,
+			SessionToken:   tok,
 			TurnsUsed:      sess.turnCount(),
 			TurnsMax:       s.cfg.SessionMaxTurns,
 			Quota:          quota,
 		})
 		return
 	}
-	if tok != "" && !resp.Degraded {
-		resp.SessionToken = tok
-	}
+	// 不論正常回應或暫時性上游降級，只要已綁定會話都回傳同一把 token，避免首次失敗後前端拿不到憑證。
+	resp.SessionToken = tok
 	resp.Quota = quota
 	if lt.remediation && !resp.Degraded {
 		resp.Remediation = true

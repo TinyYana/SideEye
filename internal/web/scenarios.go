@@ -112,6 +112,7 @@ type RunOptions struct {
 	Now          func() time.Time
 	Suppressed   []string // 訪客按過「我原本就知道」的 topic_key
 	ReviewEvery  int64    // 訪客目前退避步距（6、10、16）；0 表示預設
+	PriorSteps   int64    // 同一會話自上次審查以來已累積但尚未審查的步數
 	SkipObserver bool     // SideEye 關閉時不啟動旁觀者管線，也不寫入判定軌跡
 	Remediate    bool     // 回放完整任務後再跑補修回合，只回傳補修的條目
 }
@@ -291,14 +292,14 @@ func RunScenarioWith(ctx context.Context, opt RunOptions) (*ReplayResult, error)
 		}
 		var res pipeline.Result
 		if ev.EventType == protocol.EventTurnStop && !opt.Remediate && opt.ReviewEvery > pipeline.DefaultReviewEvery {
-			// 先同步最終回覆步驟以取得真實鎖定步數；若仍在退避步距內，暫緩 Stage 2。
+			// 先同步最終回覆步驟以取得真實鎖定步數；搭配同會話既有未審查步數一併計算退避步距。
 			syncEv := pev
 			syncEv.Type = protocol.EventToolStep
 			res, err = p.Handle(ctx, syncEv)
 			if err != nil {
 				return nil, fmt.Errorf("核心審查管線失敗：%w", err)
 			}
-			if res.Steps < opt.ReviewEvery {
+			if opt.PriorSteps+res.Steps < opt.ReviewEvery {
 				res.Dropped = "backoff"
 			} else {
 				res, err = p.Handle(ctx, pev)
