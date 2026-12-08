@@ -12,7 +12,7 @@
   var skins = {};
   var skinKey = '2d';
   var skin = null;
-  var dpr = 1, size = 128;
+  var dpr = 1, size = 224;
 
   var st = { mood: 'calm', reaction: null, sleeping: false, blink: false, breath: 0, bounce: 0, mouth: 0, lookX: 0, lookY: 0, dt: 0.016 };
   var target = { x: 0, y: 0 };
@@ -30,7 +30,7 @@
       if (canvas) canvas.hidden = true;
       if (tuiEl) {
         tuiEl.hidden = false;
-        skin.mount(tuiEl);
+        skin.mount(tuiEl, narrow);
       }
       dirty = true;
       return;
@@ -38,7 +38,7 @@
     if (tuiEl) tuiEl.hidden = true;
     if (canvas) {
       canvas.hidden = false;
-      size = narrow ? 76 : 128;
+      size = narrow ? 128 : 224;
       var m = skin.metrics(size);
       canvas.width = Math.round(m.w * dpr);
       canvas.height = Math.round(m.h * dpr);
@@ -91,7 +91,7 @@
     st.lookY += (ty - st.lookY) * k;
 
     if (skin.kind === 'tui') {
-      if (tuiEl) skin.draw(tuiEl, st);
+      if (tuiEl) skin.draw(tuiEl, st, narrowMq.matches);
     } else if (ctx) {
       skin.draw(ctx, st, size, dpr);
     }
@@ -170,8 +170,8 @@
 
   function openPopover() {
     if (!root || !popover) return;
-    var rect = root.getBoundingClientRect();
-    root.dataset.flip = rect.top < 400 && !narrowMq.matches ? 'down' : 'up';
+    // 半身立繪永遠貼齊視窗底緣 bottom: 0，詳情面板一律往上展開
+    root.dataset.flip = 'up';
     popover.hidden = false;
     bubble.hidden = true;
   }
@@ -188,33 +188,42 @@
   }
 
   function wireDrag() {
-    var sx = 0, sy = 0, ox = 0, oy = 0, moved = false;
+    // 嚴格鎖定 bottom: 0，只允許沿螢幕底邊水平滑動（完全忽略 Y 軸位移）
+    var sx = 0, startRight = 28, moved = false;
+    function clampRight(val, w) {
+      var maxRight = Math.max(8, window.innerWidth - w - 8);
+      return Math.max(8, Math.min(maxRight, Math.round(val)));
+    }
     body.addEventListener('pointerdown', function (e) {
       if (e.button !== 0) return;
       var r = root.getBoundingClientRect();
-      sx = e.clientX; sy = e.clientY; ox = r.left; oy = r.top; moved = false; dragging = true;
+      sx = e.clientX;
+      startRight = Math.max(8, window.innerWidth - r.right);
+      moved = false;
+      dragging = true;
       body.setPointerCapture(e.pointerId);
     });
     body.addEventListener('pointermove', function (e) {
       if (!dragging) return;
-      if (!moved && Math.hypot(e.clientX - sx, e.clientY - sy) < 4) return;
-      if (!moved) { moved = true; root.style.setProperty('right', 'auto'); root.style.setProperty('bottom', 'auto'); }
-      var w = root.offsetWidth, h = root.offsetHeight;
-      var x = Math.max(8, Math.min(window.innerWidth - w - 8, ox + e.clientX - sx));
-      var y = Math.max(8, Math.min(window.innerHeight - h - 8, oy + e.clientY - sy));
-      root.style.setProperty('left', x + 'px');
-      root.style.setProperty('top', y + 'px');
+      var dx = e.clientX - sx;
+      if (!moved && Math.abs(dx) < 4) return;
+      moved = true;
+      var w = root.offsetWidth || root.getBoundingClientRect().width || 196;
+      root.style.setProperty('right', clampRight(startRight - dx, w) + 'px');
+      root.style.setProperty('bottom', '0px');
       schedule();
     });
     function end() { if (dragging && moved) suppressClick = true; dragging = false; setTimeout(function () { suppressClick = false; }, 0); }
     body.addEventListener('pointerup', end);
     body.addEventListener('pointercancel', end);
     window.addEventListener('resize', function () {
-      // 視窗縮小後把拖曳過的位置拉回可見範圍
-      if (!root.style.left) return;
-      var r = root.getBoundingClientRect();
-      root.style.setProperty('left', Math.max(8, Math.min(window.innerWidth - r.width - 8, r.left)) + 'px');
-      root.style.setProperty('top', Math.max(8, Math.min(window.innerHeight - r.height - 8, r.top)) + 'px');
+      if (root.style.getPropertyValue('right')) {
+        var r = root.getBoundingClientRect();
+        var curRight = parseFloat(root.style.getPropertyValue('right'));
+        var w = root.offsetWidth || r.width || 196;
+        if (!isNaN(curRight)) root.style.setProperty('right', clampRight(curRight, w) + 'px');
+      }
+      if (skin && skin.kind === 'tui') layout();
     });
   }
 

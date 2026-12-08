@@ -57,7 +57,6 @@
       <textarea id="composer-input" rows="1" maxlength="800" placeholder="描述一個開發任務" aria-label="開發任務"></textarea>
       <button type="submit" id="composer-send" class="primary">送出</button>
     </div>
-    <p class="note" id="composer-note">體驗任務是預錄的模擬環境，自由對話會把內容送往第三方模型處理，僅在當前會話記憶體暫存並於閒置逾時後自動清除，不寫入永久對話資料庫</p>
   </div>
 </form>
 
@@ -102,21 +101,28 @@
     <section id="panel-trace" role="tabpanel" aria-labelledby="tab-trace">
       <p class="muted" id="trace-empty">還沒有判定軌跡，完成一個任務後會出現在這裡</p>
       <div id="trace-content" hidden>
-        <h3>判定結果</h3>
-        <dl class="kv" id="trace-verdict"></dl>
-        <h3>逐字證據</h3>
-        <ul class="evidence-list" id="trace-evidence"></ul>
-        <h3>退避狀態</h3>
-        <div class="backoff" id="trace-backoff"></div>
-        <p class="muted" id="trace-suppressed"></p>
-        <h3>稽核日誌</h3>
-        <ol class="audit" id="trace-audit"></ol>
+        <ol class="trace-list" id="trace-timeline"></ol>
+        <p class="muted trace-quiet" id="trace-quiet" hidden>全程安靜</p>
+        <details class="trace-debug" id="trace-debug">
+          <summary>除錯資訊</summary>
+          <div class="trace-debug-body">
+            <h3>底層判定</h3>
+            <dl class="kv" id="trace-verdict"></dl>
+            <h3>逐字證據</h3>
+            <ul class="evidence-list" id="trace-evidence"></ul>
+            <h3>退避狀態</h3>
+            <div class="backoff" id="trace-backoff"></div>
+            <p class="muted" id="trace-suppressed"></p>
+            <h3>稽核日誌</h3>
+            <ol class="audit" id="trace-audit"></ol>
+          </div>
+        </details>
       </div>
     </section>
 
     <section id="panel-native" role="tabpanel" aria-labelledby="tab-native" hidden>
       <h3>雙視窗架構</h3>
-      <p>桌寵視窗透明且可穿透，Detail Card 是獨立的小面板，焦點永遠歸還給正在使用的宿主程式，整個桌面版以純 Go 編譯，使用 egoist/mygo 與 mygoui 原生繪製，沒有 Electron，也沒有常駐 WebView</p>
+      <p>桌寵視窗透明且可穿透，零阻斷旁聽 Codex、OMP 與 Claude Code，Detail Card 是獨立的小面板，焦點永遠歸還給正在使用的宿主程式，整個桌面版以純 Go 編譯，使用 egoist/mygo 與 mygoui 原生繪製，沒有 Electron，也沒有常駐 WebView</p>
       <h3>實機畫面</h3>
       <div class="slots">
         <figure class="slot" data-slot="screenshot-pet"><div class="slot-box">待補</div><figcaption>桌寵視窗</figcaption></figure>

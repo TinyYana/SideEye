@@ -1,4 +1,4 @@
-/* TUI 字符皮膚：從同源 tui.json 載入 28x32 像素格，以真實等寬半塊字元（▀ / ▄ / █）搭配 fg/bg 色票渲染 */
+/* TUI 字符皮膚：從同源 tui.json 載入 28x32 像素格，以整數像素格 <canvas> 零縫隙繪製 */
 (function () {
   'use strict';
   var SE = (window.SE = window.SE || {});
@@ -36,32 +36,6 @@
     return true;
   }
 
-  function parseHalfBlocks(grid, w, h) {
-    var rows = [];
-    for (var r = 0; r < h / 2; r++) {
-      var topRow = grid[2 * r];
-      var botRow = grid[2 * r + 1];
-      var line = [];
-      for (var x = 0; x < w; x++) {
-        var top = topRow[x] || '';
-        var bot = botRow[x] || '';
-        if (!top && !bot) {
-          line.push({ ch: ' ', fg: '', bg: '' });
-        } else if (top && top === bot) {
-          line.push({ ch: '█', fg: top, bg: '' });
-        } else if (top && !bot) {
-          line.push({ ch: '▀', fg: top, bg: '' });
-        } else if (!top && bot) {
-          line.push({ ch: '▄', fg: bot, bg: '' });
-        } else {
-          line.push({ ch: '▀', fg: top, bg: bot });
-        }
-      }
-      rows.push(line);
-    }
-    return rows;
-  }
-
   function resolvePose(pack, st) {
     var poses = pack.poses;
     var moods = pack.moods || DEFAULT_MOODS;
@@ -88,77 +62,73 @@
     });
   }
 
+  function cellSize(narrow) {
+    return narrow ? 4 : 7;
+  }
+
   function create(data) {
     if (!validPack(data)) return null;
-    var w = data.width, h = data.height, halfH = h / 2;
+    var w = data.width, h = data.height;
     var compiled = {};
     Object.keys(data.poses).forEach(function (name) {
-      compiled[name] = parseHalfBlocks(data.poses[name], w, h);
+      compiled[name] = data.poses[name];
     });
     var mouthSrc = data.poses.curious || data.poses.side_eye || data.poses.idle_open;
     if (data.poses.idle_blink && mouthSrc) {
-      compiled.serious_blink = parseHalfBlocks(mergeBlinkRows(data.poses.idle_blink, data.poses.idle_blink, mouthSrc), w, h);
+      compiled.serious_blink = mergeBlinkRows(data.poses.idle_blink, data.poses.idle_blink, mouthSrc);
     }
     if (data.poses.alert && data.poses.idle_blink) {
-      compiled.alert_blink = parseHalfBlocks(mergeBlinkRows(data.poses.alert, data.poses.idle_blink, data.poses.alert), w, h);
+      compiled.alert_blink = mergeBlinkRows(data.poses.alert, data.poses.idle_blink, data.poses.alert);
     }
 
-    var mountedHost = null, preEl = null;
-    var cells = null, prevState = null, lastPose = '', lastTransform = '';
+    var mountedHost = null, canvasEl = null, ctx = null;
+    var currentCell = 0, currentPx = 0, lastPx = 0, lastPose = '', lastTransform = '';
 
-    function ensureDom(host) {
-      if (mountedHost === host && preEl) return;
-      mountedHost = host;
-      host.textContent = '';
-      preEl = document.createElement('pre');
-      preEl.className = 'tui-grid';
-      cells = [];
-      prevState = [];
-      for (var r = 0; r < halfH; r++) {
-        var rowEl = document.createElement('div');
-        rowEl.className = 'tui-row';
-        var rowCells = [];
-        var rowPrev = [];
-        for (var x = 0; x < w; x++) {
-          var sp = document.createElement('span');
-          sp.className = 'tui-cell';
-          sp.textContent = ' ';
-          rowEl.appendChild(sp);
-          rowCells.push(sp);
-          rowPrev.push({ ch: ' ', fg: '', bg: '' });
-        }
-        preEl.appendChild(rowEl);
-        cells.push(rowCells);
-        prevState.push(rowPrev);
+    function ensureCanvas(host, narrow) {
+      if (mountedHost !== host || !canvasEl) {
+        mountedHost = host;
+        host.textContent = '';
+        canvasEl = document.createElement('canvas');
+        canvasEl.className = 'tui-canvas';
+        canvasEl.setAttribute('aria-hidden', 'true');
+        host.appendChild(canvasEl);
+        ctx = canvasEl.getContext('2d');
+        lastPose = '';
+        lastTransform = '';
+        lastPx = 0;
       }
-      host.appendChild(preEl);
-      lastPose = '';
-      lastTransform = '';
+      var cell = cellSize(!!narrow);
+      var scale = Math.max(1, Math.round(window.devicePixelRatio || 1));
+      var px = cell * scale;
+      if (cell !== currentCell || px !== currentPx) {
+        currentCell = cell;
+        currentPx = px;
+        canvasEl.width = w * px;
+        canvasEl.height = h * px;
+        canvasEl.style.setProperty('width', (w * cell) + 'px');
+        canvasEl.style.setProperty('height', (h * cell) + 'px');
+        if (ctx) ctx.imageSmoothingEnabled = false;
+      }
     }
 
     function paintPose(poseName) {
-      if (poseName === lastPose) return;
+      if (!ctx || (poseName === lastPose && currentPx === lastPx)) return;
       var grid = compiled[poseName] || compiled.idle_open;
-      for (var r = 0; r < halfH; r++) {
-        var row = grid[r];
-        var domRow = cells[r];
-        var prevRow = prevState[r];
+      ctx.imageSmoothingEnabled = false;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+      for (var y = 0; y < h; y++) {
+        var row = grid[y];
+        var py = y * currentPx;
         for (var x = 0; x < w; x++) {
-          var next = row[x];
-          var prev = prevRow[x];
-          if (next.ch === prev.ch && next.fg === prev.fg && next.bg === prev.bg) continue;
-          var el = domRow[x];
-          if (next.ch !== prev.ch) el.textContent = next.ch;
-          if (next.fg !== prev.fg) {
-            if (next.fg) el.style.setProperty('color', next.fg); else el.style.removeProperty('color');
-          }
-          if (next.bg !== prev.bg) {
-            if (next.bg) el.style.setProperty('background-color', next.bg); else el.style.removeProperty('background-color');
-          }
-          prev.ch = next.ch; prev.fg = next.fg; prev.bg = next.bg;
+          var color = row[x];
+          if (!color) continue;
+          ctx.fillStyle = color;
+          ctx.fillRect(x * currentPx, py, currentPx, currentPx);
         }
       }
       lastPose = poseName;
+      lastPx = currentPx;
     }
 
     return {
@@ -166,26 +136,26 @@
       width: w,
       height: h,
       metrics: function (narrow) {
-        var cw = narrow ? 3 : 4, ch = narrow ? 6 : 8;
-        return { w: w * cw, h: halfH * ch };
+        var c = cellSize(!!narrow);
+        return { w: w * c, h: h * c };
       },
-      mount: function (host) {
-        ensureDom(host);
+      mount: function (host, narrow) {
+        ensureCanvas(host, narrow);
         paintPose(lastPose || 'idle_open');
       },
-      draw: function (host, st) {
-        ensureDom(host);
+      draw: function (host, st, narrow) {
+        ensureCanvas(host, narrow);
         paintPose(resolvePose(data, st));
+        // 底部平切穩坐底邊，僅允許水平視線微移，絕不垂直抬離底緣或套用小數縮放
         var tx = Math.round((st.lookX || 0) * 3);
-        var ty = Math.round(-((st.bounce || 0) * 14) - (st.breath || 0) * 2);
-        var tr = 'translate(' + tx + 'px, ' + ty + 'px)';
+        var tr = 'translate(' + tx + 'px, 0px)';
         if (tr !== lastTransform) {
-          preEl.style.setProperty('transform', tr);
+          canvasEl.style.setProperty('transform', tr);
           lastTransform = tr;
         }
       }
     };
   }
 
-  SE.sprite = { create: create, parseHalfBlocks: parseHalfBlocks, resolvePose: resolvePose, validPack: validPack };
+  SE.sprite = { create: create, resolvePose: resolvePose, validPack: validPack, cellSize: cellSize };
 })();

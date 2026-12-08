@@ -1,10 +1,11 @@
-/* 觀察者紀錄抽屜：預設收合，分頁一顯示本次判定軌跡（真實稽核日誌、逐字證據、退避狀態），
+/* 觀察者紀錄抽屜：預設收合，分頁一預設只顯示人讀精簡紀錄，底層除錯資訊收進折疊 <details>；
    分頁二說明本機原生 Go 桌寵 */
 (function () {
   'use strict';
   var SE = (window.SE = window.SE || {});
   var $ = function (id) { return document.getElementById(id); };
   var drawer, opener, scrim, getSession, getToken, getSessionGen, getStaticSnapshot, reqSeq = 0, renderedSid = '', renderedGen = -1, lastKind = 'orb';
+  var timeline = [];
   var EMPTY_MSG = '還沒有判定軌跡，完成一個任務後會出現在這裡';
 
   var GATE = { passed: '通過', dropped: '丟棄', skipped: '未觸發' };
@@ -13,6 +14,11 @@
     evidence: '引文不在日誌裡', stale: '問題之後已被補上', cooldown: '同主題冷卻中', suppressed: '已標記知情',
     backoff: '退避間隔內，暫緩審查', silent: '審查後沒有要提醒的事', critic: '複核判定不值得打擾',
     provider: '模型沒有回應', parse: '模型輸出格式不合', gate: '未通過閘門'
+  };
+  var ATTRIBUTION = {
+    main_agent: '主 Agent 決定',
+    user: '使用者要求',
+    shared: '共同決定'
   };
   var SKIN_TEXT = {
     tui: 'TUI 字符，同源半塊字符格',
@@ -35,6 +41,12 @@
   }
 
   function clearTrace(msg) {
+    var tl = $('trace-timeline');
+    if (tl) { tl.textContent = ''; tl.hidden = true; }
+    var quiet = $('trace-quiet');
+    if (quiet) quiet.hidden = true;
+    var dbg = $('trace-debug');
+    if (dbg) { dbg.open = false; dbg.removeAttribute('open'); }
     $('trace-verdict').textContent = '';
     $('trace-evidence').textContent = '';
     $('trace-backoff').textContent = '';
@@ -45,12 +57,90 @@
     $('trace-empty').hidden = false;
   }
 
+  function formatTime(d) {
+    var hh = ('0' + d.getHours()).slice(-2);
+    var mm = ('0' + d.getMinutes()).slice(-2);
+    var ss = ('0' + d.getSeconds()).slice(-2);
+    return hh + ':' + mm + ':' + ss;
+  }
+
+  function record(item) {
+    if (!item) return;
+    timeline.push({
+      topic_key: item.topic_key || '',
+      title: item.title || item.hook_line || 'SideEye 提醒',
+      hook_line: item.hook_line || '',
+      attribution: item.attribution || 'main_agent',
+      status: item.status || '待確認',
+      time: item.time || formatTime(new Date())
+    });
+  }
+
+  function updateStatus(topicKey, status) {
+    if (!status) return;
+    for (var i = timeline.length - 1; i >= 0; i--) {
+      if (!topicKey || timeline[i].topic_key === topicKey || timeline[i].status === '待確認') {
+        timeline[i].status = status;
+        return;
+      }
+    }
+  }
+
+  function renderTimeline(tr) {
+    var tl = $('trace-timeline');
+    var quiet = $('trace-quiet');
+    var items = timeline.slice();
+    if (!items.length && tr && tr.signal) {
+      items.push({
+        title: tr.signal.title || tr.signal.hook_line || 'SideEye 提醒',
+        hook_line: tr.signal.title && tr.signal.hook_line ? tr.signal.hook_line : '',
+        attribution: tr.signal.attribution || 'main_agent',
+        status: '待確認',
+        time: ''
+      });
+    }
+    if (tl) tl.textContent = '';
+    if (!items.length) {
+      if (tl) tl.hidden = true;
+      if (quiet) { quiet.textContent = '全程安靜'; quiet.hidden = false; }
+      return;
+    }
+    if (quiet) quiet.hidden = true;
+    if (!tl) return;
+    tl.hidden = false;
+    items.forEach(function (it) {
+      var li = document.createElement('li');
+      li.className = 'trace-item';
+
+      var head = document.createElement('div');
+      head.className = 'trace-item-head';
+      head.appendChild(node('strong', it.title, 'trace-item-title'));
+      head.appendChild(node('span', it.status, 'trace-item-status'));
+      li.appendChild(head);
+
+      if (it.hook_line && it.hook_line !== it.title) {
+        li.appendChild(node('p', it.hook_line, 'trace-item-hook'));
+      }
+
+      var meta = document.createElement('div');
+      meta.className = 'trace-item-meta';
+      meta.appendChild(node('span', '歸屬：' + (ATTRIBUTION[it.attribution] || it.attribution || '主 Agent 決定')));
+      if (it.time) meta.appendChild(node('span', it.time));
+      li.appendChild(meta);
+
+      tl.appendChild(li);
+    });
+  }
+
   function render(snap) {
     var tr = snap && snap.trace;
     if (!tr) { clearTrace(EMPTY_MSG); return; }
     $('trace-empty').hidden = true;
     $('trace-content').hidden = false;
     var tele = tr.telemetry || {};
+
+    // 預設展開只呈現人一眼看得懂的精簡紀錄（或全程安靜），工程細節收進折疊 <details>
+    renderTimeline(tr);
 
     var verdict = $('trace-verdict'); verdict.textContent = '';
     row(verdict, '來源', tr.source === 'task' ? '預錄任務' : '自由對話');
@@ -98,6 +188,7 @@
     reqSeq++;
     renderedSid = '';
     renderedGen = -1;
+    timeline = [];
     if (!drawer) return;
     clearTrace(EMPTY_MSG);
   }
@@ -159,7 +250,7 @@
   }
 
   function focusables() {
-    var sel = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    var sel = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
     return Array.prototype.slice.call(drawer.querySelectorAll(sel)).filter(function (el) {
       if (el.hidden || (el.closest && el.closest('[hidden]'))) return false;
       if ((typeof el.tabIndex === 'number' && el.tabIndex < 0) || el.getAttribute('tabindex') === '-1') return false;
@@ -234,5 +325,8 @@
     setSkinKind(lastKind);
   }
 
-  SE.drawer = { init: init, open: open, close: close, refresh: refresh, reset: reset, setSkinKind: setSkinKind };
+  SE.drawer = {
+    init: init, open: open, close: close, refresh: refresh, reset: reset,
+    setSkinKind: setSkinKind, record: record, updateStatus: updateStatus
+  };
 })();

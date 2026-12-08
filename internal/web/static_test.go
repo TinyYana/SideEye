@@ -73,18 +73,29 @@ func TestMainStageHasNoBackendNarrationOrFakeLog(t *testing.T) {
 	if petRule == nil || !strings.Contains(petRule[1], "position: fixed") {
 		t.Fatalf(".pet must be position: fixed")
 	}
+	if !strings.Contains(petRule[1], "bottom: 0") {
+		t.Errorf(".pet must stay grounded at bottom: 0, got %s", petRule[1])
+	}
 	for _, prop := range []string{"background", "border", "box-shadow"} {
 		if strings.Contains(petRule[1], prop) {
 			t.Errorf(".pet container must stay frameless, found %s", prop)
 		}
 	}
-	for _, label := range []string{"體驗任務", "自由對話", "SideEye", "毒舌", "冷面", "導師", "2D 動態", "TUI 字符", "觀察者紀錄", "本次判定軌跡", "本機原生 Go 桌寵", "請主代理補修", "我原本就知道", "這是誤報", "略過", "發生什麼", "為什麼重要", "怎麼查證"} {
+	for _, label := range []string{"體驗任務", "自由對話", "SideEye", "毒舌", "冷面", "導師", "2D 動態", "TUI 字符", "觀察者紀錄", "本次判定軌跡", "本機原生 Go 桌寵", "請主代理補修", "我原本就知道", "這是誤報", "略過", "發生什麼", "為什麼重要", "怎麼查證", "除錯資訊", "全程安靜"} {
 		if !strings.Contains(html, label) {
 			t.Errorf("index.html missing control %q", label)
 		}
 	}
-	if !strings.Contains(html, `id="pet-tui"`) {
-		t.Errorf("index.html missing #pet-tui container")
+	for _, disclaimer := range []string{"體驗任務是預錄的模擬環境", "送往第三方模型", "不寫入永久對話資料庫", "id=\"composer-note\"", "所有資料皆於瀏覽器本機記憶體執行"} {
+		if strings.Contains(html, disclaimer) || strings.Contains(readWeb(t, "app.js"), disclaimer) {
+			t.Errorf("web UI must not display disclaimer %q", disclaimer)
+		}
+	}
+	if !strings.Contains(html, `id="pet-tui"`) || !strings.Contains(html, `id="trace-debug"`) || !strings.Contains(html, `id="trace-timeline"`) {
+		t.Errorf("index.html missing #pet-tui, #trace-debug, or #trace-timeline")
+	}
+	if strings.Contains(html, `<details class="trace-debug" id="trace-debug" open`) {
+		t.Errorf("#trace-debug must be collapsed by default (no open attribute)")
 	}
 	if strings.Contains(html, "方塊精靈") {
 		t.Errorf("index.html still mentions 方塊精靈")
@@ -165,15 +176,20 @@ func TestTUISpriteAndNoVectorFacesOrBlob(t *testing.T) {
 	for name, src := range map[string]string{
 		"sprite.js": sprite, "skins.js": skins, "pet.js": petJS, "drawer.js": drawer,
 	} {
-		for _, forbidden := range []string{"FACES", "createVector", "createBlock", "方塊精靈"} {
+		for _, forbidden := range []string{"FACES", "createVector", "createBlock", "方塊精靈", "<svg", "createElementNS"} {
 			if strings.Contains(src, forbidden) {
-				t.Errorf("%s contains removed legacy symbol/copy %q", name, forbidden)
+				t.Errorf("%s contains removed legacy/vector symbol %q", name, forbidden)
 			}
 		}
 	}
-	for _, want := range []string{"'▀'", "'▄'", "'█'", "background-color", "parseHalfBlocks"} {
+	for _, want := range []string{"canvas", "fillRect", "imageSmoothingEnabled = false", "resolvePose", "validPack", "cellSize"} {
 		if !strings.Contains(sprite, want) {
 			t.Errorf("sprite.js missing %q", want)
+		}
+	}
+	for _, legacy := range []string{"'▀'", "'▄'", "'█'", "parseHalfBlocks"} {
+		if strings.Contains(sprite, legacy) {
+			t.Errorf("sprite.js still contains legacy half-block text glyph logic %q", legacy)
 		}
 	}
 	if !strings.Contains(skins, "createOrb") || strings.Contains(skins, "fillRect") {
@@ -329,7 +345,10 @@ class El {
     walk(this);
     return out;
   }
-  getBoundingClientRect() { return { left: 100, top: 500, width: 140, height: 140 }; }
+  getBoundingClientRect() {
+    if (this.id === 'pet') return { left: 1056, right: 1252, top: 576, bottom: 800, width: 196, height: 224 };
+    return { left: 100, right: 240, top: 500, bottom: 640, width: 140, height: 140 };
+  }
   setPointerCapture() {}
   getContext() {
     if (this._ctx) return this._ctx;
@@ -340,6 +359,7 @@ class El {
       strokeStyle: '',
       lineWidth: 0,
       globalAlpha: 1,
+      imageSmoothingEnabled: true,
       setTransform() {},
       clearRect() { ops.push({ op: 'clearRect' }); },
       translate() {},
@@ -348,10 +368,10 @@ class El {
       arc(x, y, r) { ops.push({ op: 'arc', x, y, r }); },
       fill() { ops.push({ op: 'fill', style: this.fillStyle }); },
       stroke() { ops.push({ op: 'stroke', style: this.strokeStyle, lw: this.lineWidth }); },
-      moveTo() { throw new Error('orb fallback must not draw vector moveTo'); },
-      lineTo() { throw new Error('orb fallback must not draw vector lineTo'); },
-      fillRect() { throw new Error('orb fallback must not draw fillRect'); },
-      drawImage() { throw new Error('orb fallback must not drawImage'); }
+      fillRect(x, y, w, h) { ops.push({ op: 'fillRect', x, y, w, h, style: this.fillStyle }); },
+      moveTo() { throw new Error('must not draw vector moveTo'); },
+      lineTo() { throw new Error('must not draw vector lineTo'); },
+      drawImage() { throw new Error('must not drawImage'); }
     };
     return this._ctx;
   }
@@ -390,7 +410,16 @@ const panelTrace = reg('section', 'panel-trace');
 const panelNative = reg('section', 'panel-native'); panelNative.hidden = true;
 drawer.appendChild(panelTrace); drawer.appendChild(panelNative);
 reg('p', 'trace-empty');
-reg('div', 'trace-content').hidden = true;
+const traceContent = reg('div', 'trace-content'); traceContent.hidden = true;
+const traceTimeline = reg('ol', 'trace-timeline'); traceTimeline.hidden = true;
+const traceQuiet = reg('p', 'trace-quiet'); traceQuiet.hidden = true;
+const traceDebug = reg('details', 'trace-debug'); traceDebug.open = false;
+const traceDebugSummary = new El('summary');
+traceDebug.appendChild(traceDebugSummary);
+traceContent.appendChild(traceTimeline);
+traceContent.appendChild(traceQuiet);
+traceContent.appendChild(traceDebug);
+panelTrace.appendChild(traceContent);
 reg('dl', 'trace-verdict');
 reg('ul', 'trace-evidence');
 reg('div', 'trace-backoff');
@@ -442,6 +471,7 @@ const sandbox = {
   Math, Array, Object, Promise, Error, Number, String, JSON
 };
 sandbox.window = sandbox;
+sandbox.window.devicePixelRatio = 2;
 sandbox.window.matchMedia = () => ({ matches: false, addEventListener() {} });
 sandbox.window.addEventListener = () => {};
 sandbox.window.innerWidth = 1280;
@@ -483,6 +513,7 @@ vm.runInContext(drawerJS, sandbox);
   const arcs = orbCtx.ops.filter(o => o.op === 'arc');
   const fills = orbCtx.ops.filter(o => o.op === 'fill');
   const strokes = orbCtx.ops.filter(o => o.op === 'stroke');
+  assert.strictEqual(orbCtx.ops.filter(o => o.op === 'fillRect').length, 0, 'orb must not draw fillRect');
   assert.strictEqual(arcs.length, 3, 'orb must draw exactly 3 concentric circles');
   arcs.forEach(a => { assert.strictEqual(a.x, 256); assert.strictEqual(a.y, 256); });
   assert.strictEqual(fills[0].style, '#161a22');
@@ -495,7 +526,7 @@ vm.runInContext(drawerJS, sandbox);
   assert.strictEqual(orbCtx.ops.filter(o => o.op === 'fill')[1].style, '#e54d2e');
   SE.pet.setMood('calm');
 
-  // 2. 恢復 tui.json 並切換為 TUI 字符：逐格嚴格對照 tuiJSON 驗證 ▀ / ▄ / █ 與非空 fg/bg 色票
+  // 2. 恢復 tui.json 並切換為 TUI 字符：<canvas> 整數像素格繪製（桌機 196x224px、Retina 2x backing buffer、零 SVG）
   failAssets = false;
   await SE.pet.loadManifest(fullManifest);
   const kind = SE.pet.setSkin('tui');
@@ -503,72 +534,64 @@ vm.runInContext(drawerJS, sandbox);
   assert.strictEqual(petCanvas.hidden, true);
   assert.strictEqual(petTui.hidden, false);
   if (rafCb) rafCb((nowMs = 1048));
-  const txt = petTui.textContent;
-  assert.ok(txt.includes('▀') && txt.includes('▄') && txt.includes('█'), 'TUI DOM must contain all three half-block glyphs ▀/▄/█');
-  const cells = [];
-  (function walk(n) { if (n.className === 'tui-cell') cells.push(n); n.children.forEach(walk); })(petTui);
-  assert.strictEqual(cells.length, 28 * 16);
-  const snapCells = () => cells.map(c => c.textContent + '|' + c.style.getPropertyValue('color') + '|' + c.style.getPropertyValue('background-color')).join(';');
-  const idleGrid = tuiJSON.poses.idle_open;
-  let dualColorCount = 0;
-  for (let r = 0; r < 16; r++) {
-    for (let x = 0; x < 28; x++) {
-      const cell = cells[r * 28 + x];
-      const top = idleGrid[2 * r][x];
-      const bot = idleGrid[2 * r + 1][x];
-      const fg = cell.style.getPropertyValue('color');
-      const bg = cell.style.getPropertyValue('background-color');
-      if (!top && !bot) {
-        assert.strictEqual(cell.textContent, ' ');
-        assert.strictEqual(fg, '');
-        assert.strictEqual(bg, '');
-      } else if (top && top === bot) {
-        assert.strictEqual(cell.textContent, '█');
-        assert.strictEqual(fg, top);
-        assert.strictEqual(bg, '');
-      } else if (top && !bot) {
-        assert.strictEqual(cell.textContent, '▀');
-        assert.strictEqual(fg, top);
-        assert.strictEqual(bg, '');
-      } else if (!top && bot) {
-        assert.strictEqual(cell.textContent, '▄');
-        assert.strictEqual(fg, bot);
-        assert.strictEqual(bg, '');
-      } else {
-        dualColorCount++;
-        assert.strictEqual(cell.textContent, '▀');
-        assert.strictEqual(fg, top);
-        assert.strictEqual(bg, bot, 'dual-pixel cell must write exact non-empty bg color');
+  const tuiCanvas = petTui.children.find(c => c.tagName === 'CANVAS' && c.className === 'tui-canvas');
+  assert.ok(tuiCanvas, 'TUI DOM must mount <canvas class="tui-canvas">');
+  assert.strictEqual(petTui.children.some(c => c.tagName === 'SVG'), false, 'TUI DOM must contain 0 <svg> elements');
+  assert.strictEqual(tuiCanvas.style.getPropertyValue('width'), '196px');
+  assert.strictEqual(tuiCanvas.style.getPropertyValue('height'), '224px');
+  const cssH = parseInt(tuiCanvas.style.getPropertyValue('height'), 10);
+  assert.ok(cssH >= 200 && cssH <= 240, 'desktop TUI canvas height must sit in 200-240px, got ' + cssH);
+  assert.strictEqual(tuiCanvas.width, 28 * 14, '2x DPR integer backing width = 28 * 14');
+  assert.strictEqual(tuiCanvas.height, 32 * 14, '2x DPR integer backing height = 32 * 14');
+  const tuiCtx = tuiCanvas.getContext('2d');
+  assert.strictEqual(tuiCtx.imageSmoothingEnabled, false, 'pixel canvas must disable imageSmoothingEnabled');
+
+  const snapshotCanvas = () => {
+    const map = Array.from({ length: 32 }, () => Array(28).fill(''));
+    for (const op of tuiCtx.ops) {
+      if (op.op === 'clearRect') {
+        for (let y = 0; y < 32; y++) map[y].fill('');
+      } else if (op.op === 'fillRect') {
+        assert.strictEqual(op.w, 14, 'cell width must be integer 14');
+        assert.strictEqual(op.h, 14, 'cell height must be integer 14');
+        assert.strictEqual(op.x % 14, 0, 'x must align to integer grid');
+        assert.strictEqual(op.y % 14, 0, 'y must align to integer grid');
+        map[op.y / 14][op.x / 14] = op.style;
       }
+    }
+    return map;
+  };
+  const idleMap = snapshotCanvas();
+  const idleGrid = tuiJSON.poses.idle_open;
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 28; x++) {
+      assert.strictEqual(idleMap[y][x], idleGrid[y][x], 'pixel (' + x + ',' + y + ') mismatch');
     }
   }
-  assert.ok(dualColorCount > 100, 'expected >100 dual-pixel cells with both fg and bg, got ' + dualColorCount);
+  const snapAll = (m) => m.map(r => r.join(',')).join(';');
+  const regionSnap = (m, y0, y1, x0, x1) => {
+    const out = [];
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) out.push(m[y][x]);
+    }
+    return out.join(',');
+  };
 
   // 驗證 calm 說話會切到 talk_open，而 curious / alert 提醒期間說話與眨眼皆不切回笑嘴
-  const calmSnap = snapCells();
+  const calmSnap = snapAll(idleMap);
   SE.pet.say('這是測試句子');
   if (rafCb) rafCb((nowMs = 1200)); // floor(1200/160)=7 -> st.mouth = 1
-  const calmTalkSnap = snapCells();
+  const calmTalkSnap = snapAll(snapshotCanvas());
   assert.notStrictEqual(calmSnap, calmTalkSnap, 'calm talk should animate mouth to talk_open');
   SE.pet.hideBubble();
-
-  const regionSnap = (r0, r1, c0, c1) => {
-    const out = [];
-    for (let r = r0; r <= r1; r++) {
-      for (let c = c0; c <= c1; c++) {
-        const el = cells[r * 28 + c];
-        out.push(el.textContent + '|' + el.style.getPropertyValue('color') + '|' + el.style.getPropertyValue('background-color'));
-      }
-    }
-    return out.join(';');
-  };
 
   for (const seriousMood of ['curious', 'alert']) {
     SE.pet.setMood(seriousMood);
     if (rafCb) rafCb((nowMs += 100));
-    const quietSnap = snapCells();
-    const openEyeSnap = regionSnap(8, 8, 8, 11);
-    const seriousMouthSnap = regionSnap(9, 10, 12, 15);
+    const quietMap = snapshotCanvas();
+    const quietSnap = snapAll(quietMap);
+    const openEyeSnap = regionSnap(quietMap, 16, 17, 8, 11);
+    const seriousMouthSnap = regionSnap(quietMap, 18, 20, 12, 15);
     assert.notStrictEqual(calmSnap, quietSnap, seriousMood + ' pose must differ from calm');
     SE.pet.say('這個測試被跳過了');
     let sawBlink = false;
@@ -576,19 +599,41 @@ vm.runInContext(drawerJS, sandbox);
     for (let step = 0; step < 170; step++) {
       nowMs += 50;
       if (rafCb) rafCb(nowMs);
-      assert.strictEqual(regionSnap(9, 10, 12, 15), seriousMouthSnap, seriousMood + ' mouth must stay serious across speech and blink');
-      if (regionSnap(8, 8, 8, 11) !== openEyeSnap) {
+      const curMap = snapshotCanvas();
+      assert.strictEqual(regionSnap(curMap, 18, 20, 12, 15), seriousMouthSnap, seriousMood + ' mouth must stay serious across speech and blink');
+      if (regionSnap(curMap, 16, 17, 8, 11) !== openEyeSnap) {
         sawBlink = true;
         if (seriousMood === 'alert') {
-          const badgeCell = cells[1 * 28 + 25];
-          assert.strictEqual(badgeCell.textContent, '▄');
-          assert.strictEqual(badgeCell.style.getPropertyValue('color'), '#e54d2e', 'alert blink must keep ! badge');
+          assert.strictEqual(curMap[3][25], '#e54d2e', 'alert blink must keep ! badge top');
+          assert.strictEqual(curMap[4][25], '#e54d2e', 'alert blink must keep ! badge mid');
+          assert.strictEqual(curMap[6][25], '#e54d2e', 'alert blink must keep ! badge dot');
         }
       }
     }
     assert.ok(sawBlink, seriousMood + ' should blink naturally while keeping serious mouth');
     SE.pet.hideBubble();
   }
+
+  // 驗證拖動僅允許沿 bottom: 0 水平滑動，完全忽略 Y 軸位移，且 popover 恆往上展開
+  petBody.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 1, clientX: 1100, clientY: 700 });
+  petBody.dispatchEvent({ type: 'pointermove', button: 0, pointerId: 1, clientX: 920, clientY: 120 });
+  petBody.dispatchEvent({ type: 'pointerup', button: 0, pointerId: 1, clientX: 920, clientY: 120 });
+  assert.strictEqual(petRoot.style.getPropertyValue('top'), '', 'drag must never set top');
+  assert.strictEqual(petRoot.style.getPropertyValue('left'), '', 'drag must never set left');
+  assert.notStrictEqual(petRoot.style.getPropertyValue('bottom'), 'auto', 'drag must never lift bottom off 0');
+  assert.strictEqual(petRoot.style.getPropertyValue('right'), '208px', 'horizontal drag must move right cleanly');
+  SE.pet.openPopover();
+  assert.strictEqual(petRoot.dataset.flip, 'up', 'grounded pet popover must always open upward');
+  SE.pet.closePopover();
+
+  // 驗證手機窄版 (<= 640px) TUI <canvas> 採整數 4px/格 (112x128px)
+  const prevMatchMedia = sandbox.window.matchMedia;
+  sandbox.window.matchMedia = (q) => ({ matches: String(q || '').includes('max-width: 640px'), addEventListener() {} });
+  // 重新呼叫 setSkin('tui') 檢查手機端不需重新初始化即可取得 112x128 尺寸
+  const narrowMetrics = SE.sprite.create(tuiJSON).metrics(true);
+  assert.strictEqual(narrowMetrics.w, 112);
+  assert.strictEqual(narrowMetrics.h, 128);
+  sandbox.window.matchMedia = prevMatchMedia;
 
   // 3. 觀察者抽屜 Tab / Shift+Tab focus trap、Esc 復原與 reset() 丟棄舊會話遲到回應
   let session = 's1', gen = 0, tok = 'tok-s1';
@@ -640,6 +685,10 @@ vm.runInContext(drawerJS, sandbox);
   });
   await new Promise(r => setTimeout(r, 0));
   assert.strictEqual(byId['trace-content'].hidden, false);
+  assert.strictEqual(traceDebug.open, false, 'trace-debug <details> must stay collapsed by default');
+  assert.strictEqual(traceQuiet.hidden, false, 'quiet trace without signal must show 全程安靜');
+  assert.strictEqual(traceQuiet.textContent, '全程安靜');
+  assert.ok(!traceQuiet.textContent.includes('[STEP') && !traceQuiet.textContent.includes('Stage') && !traceQuiet.textContent.includes('Layer'), 'default summary must never expose raw telemetry');
   assert.ok(byId['trace-audit'].textContent.includes('FRESH_S2_STEP'));
 
   SE.drawer.refresh();
@@ -679,10 +728,8 @@ vm.runInContext(drawerJS, sandbox);
 
 func TestStylesFollowDesignRules(t *testing.T) {
 	css := readWeb(t, "styles.css")
-	// 像素格點陣圖（.tui-grid）採純整數 8px/6px 避免 Retina DSF 2 細縫；其餘排版字級維持 12/14/16/24 規範。
-	typographicCSS := regexp.MustCompile(`\.tui-grid\s*\{[^}]*\}`).ReplaceAllString(css, "")
 	sizes := map[string]bool{}
-	for _, m := range regexp.MustCompile(`font(?:-size)?:[^;{}]*?(\d+)px`).FindAllStringSubmatch(typographicCSS, -1) {
+	for _, m := range regexp.MustCompile(`font(?:-size)?:[^;{}]*?(\d+)px`).FindAllStringSubmatch(css, -1) {
 		sizes[m[1]] = true
 	}
 	allowed := map[string]bool{"12": true, "14": true, "16": true, "24": true}
@@ -692,7 +739,23 @@ func TestStylesFollowDesignRules(t *testing.T) {
 		}
 	}
 	if strings.Contains(css, "tui-stage") || regexp.MustCompile(`\.tui-[^{]*\{[^}]*transform:\s*scale`).MatchString(css) {
-		t.Errorf("TUI grid must use pure integer pixel sizes without fractional transform: scale()")
+		t.Errorf("TUI canvas must use pure integer pixel sizes without fractional transform: scale()")
+	}
+	for _, want := range []string{"image-rendering: crisp-edges; image-rendering: pixelated;", "--pet-contour-filter:", "filter: var(--pet-contour-filter)", "@media (min-width: 641px) and (max-width: 1288px)"} {
+		if !strings.Contains(css, want) {
+			t.Errorf("styles.css missing %q", want)
+		}
+	}
+	darkBlock := regexp.MustCompile(`(?s)@media \(prefers-color-scheme: dark\)\s*\{(.*?)\n\}`).FindStringSubmatch(css)
+	if darkBlock == nil || !strings.Contains(darkBlock[1], "--pet-contour-filter:") {
+		t.Errorf("dark color-scheme block must override --pet-contour-filter")
+	}
+	if regexp.MustCompile(`#pet-canvas,\s*\.tui-canvas\s*\{\s*filter:\s*drop-shadow`).MatchString(css) {
+		t.Errorf("#pet-canvas, .tui-canvas must use var(--pet-contour-filter) instead of literal filter that overrides dark mode")
+	}
+	midDesktopRule := regexp.MustCompile(`(?s)@media \(min-width: 641px\) and \(max-width: 1288px\)\s*\{(.*?)\n\}`).FindStringSubmatch(css)
+	if midDesktopRule == nil || !strings.Contains(midDesktopRule[1], ".composer { padding-right: 268px; }") {
+		t.Errorf("mid-width desktop media query must reserve 268px right padding on .composer for grounded 224px pet")
 	}
 	tuiPetRule := regexp.MustCompile(`\.tui-pet\s*\{([^}]*)\}`).FindStringSubmatch(css)
 	if tuiPetRule == nil || !strings.Contains(tuiPetRule[1], "overflow: visible") {
@@ -703,6 +766,9 @@ func TestStylesFollowDesignRules(t *testing.T) {
 	}
 	if !strings.Contains(css, `.tui-pet { padding: 16px 3px 0; }`) {
 		t.Errorf("narrow mobile .tui-pet top padding must be >= 16px to clear -16px bounce")
+	}
+	if !strings.Contains(css, `.pet { right: 12px; bottom: 0; }`) {
+		t.Errorf("narrow mobile .pet must also stay grounded at bottom: 0")
 	}
 	if regexp.MustCompile(`border-left:\s*[0-9]`).MatchString(css) {
 		t.Errorf("no colored left edge lines on panels")
@@ -1015,6 +1081,7 @@ function makeDOM() {
       this._text = '';
       this.width = 0;
       this.height = 0;
+      this.open = false;
     }
     get textContent() {
       if (this.children.length === 0) return this._text;
@@ -1098,8 +1165,8 @@ function makeDOM() {
     getContext() {
       if (this._ctx) return this._ctx;
       this._ctx = {
-        fillStyle: '', strokeStyle: '', lineWidth: 0, globalAlpha: 1, globalCompositeOperation: 'source-over', imageSmoothingQuality: 'high',
-        setTransform() {}, clearRect() {}, translate() {}, scale() {}, beginPath() {}, arc() {}, fill() {}, stroke() {}, drawImage() {}
+        fillStyle: '', strokeStyle: '', lineWidth: 0, globalAlpha: 1, globalCompositeOperation: 'source-over', imageSmoothingQuality: 'high', imageSmoothingEnabled: true,
+        setTransform() {}, clearRect() {}, translate() {}, scale() {}, beginPath() {}, arc() {}, fill() {}, stroke() {}, fillRect() {}, drawImage() {}
       };
       return this._ctx;
     }
@@ -1128,10 +1195,9 @@ function makeDOM() {
   chatFallback.appendChild(reg('button', 'chat-fallback-btn'));
   reg('ol', 'thread');
 
-  const composer = reg('form', 'composer');
+  reg('form', 'composer');
   reg('textarea', 'composer-input');
   reg('button', 'composer-send');
-  reg('p', 'composer-note');
 
   const petRoot = reg('div', 'pet');
   const petBubble = reg('div', 'pet-bubble'); petBubble.hidden = true;
@@ -1167,7 +1233,14 @@ function makeDOM() {
   reg('section', 'panel-trace');
   reg('section', 'panel-native').hidden = true;
   reg('p', 'trace-empty');
-  reg('div', 'trace-content').hidden = true;
+  const traceContent = reg('div', 'trace-content'); traceContent.hidden = true;
+  const traceTimeline = reg('ol', 'trace-timeline'); traceTimeline.hidden = true;
+  const traceQuiet = reg('p', 'trace-quiet'); traceQuiet.hidden = true;
+  const traceDebug = reg('details', 'trace-debug'); traceDebug.open = false;
+  traceDebug.appendChild(new El('summary'));
+  traceContent.appendChild(traceTimeline);
+  traceContent.appendChild(traceQuiet);
+  traceContent.appendChild(traceDebug);
   reg('dl', 'trace-verdict');
   reg('ul', 'trace-evidence');
   reg('div', 'trace-backoff');
@@ -1236,7 +1309,8 @@ function runEnv(staticMode) {
     Math, Array, Object, Promise, Error, Number, String, JSON, Uint8Array, Set
   };
   sandbox.window = sandbox;
-  sandbox.window.matchMedia = () => ({ matches: true, addEventListener() {} });
+  sandbox.window.devicePixelRatio = 1;
+  sandbox.window.matchMedia = (q) => ({ matches: String(q || '').includes('reduced-motion'), addEventListener() {} });
   sandbox.window.addEventListener = () => {};
   sandbox.window.innerWidth = 1280;
   sandbox.window.innerHeight = 800;
@@ -1258,7 +1332,7 @@ const flush = () => new Promise(r => setTimeout(r, 20));
   assert.strictEqual(online.fetched.some(u => u.includes('static-bundle.json')), false, 'online mode must never probe static-bundle.json');
   assert.strictEqual(online.consoleErrors.length, 0);
 
-  // 2. 純靜態備援模式
+  // 2. 純靜態備援模式＋進站開場氣泡＋TUI 整數格 Canvas 尺寸檢查
   const st = runEnv(true);
   for (let i = 0; i < 12; i++) await flush();
   assert.deepStrictEqual(
@@ -1268,8 +1342,14 @@ const flush = () => new Promise(r => setTimeout(r, 20));
   assert.strictEqual(st.fetched.some(u => u.startsWith('/api/')), false, 'static mode must never call /api/*');
   assert.strictEqual(st.loadedImages.length, 26, 'must load all 26 keshin part PNGs');
   assert.ok(st.loadedImages.every(u => u.startsWith('./assets/characters/default/keshin/parts/')), 'all part images must use relative ./assets/ URLs');
+  assert.strictEqual(st.dom.byId['pet-bubble'].hidden, false, 'opening presence bubble must appear on boot');
+  assert.ok(st.dom.byId['pet-bubble-text'].textContent.includes('右下角'), 'opening greeting should ground presence in bottom-right');
   assert.strictEqual(st.sandbox.window.SE.pet.skinKind(), 'parts');
   assert.strictEqual(st.sandbox.window.SE.pet.setSkin('tui'), 'tui');
+  const stTuiCanvas = st.dom.byId['pet-tui'].children.find(c => c.tagName === 'CANVAS');
+  assert.ok(stTuiCanvas, 'static mode TUI skin must render <canvas>');
+  assert.strictEqual(stTuiCanvas.style.getPropertyValue('width'), '196px');
+  assert.strictEqual(stTuiCanvas.style.getPropertyValue('height'), '224px');
   assert.strictEqual(st.sandbox.window.SE.pet.setSkin('2d'), 'parts');
 
   // 3. 自由對話在靜態模式顯示友善說明並引導切換 3 套預錄劇本，絕不呼叫 /api/chat
@@ -1305,6 +1385,10 @@ const flush = () => new Promise(r => setTimeout(r, 20));
   assert.strictEqual(st.sandbox.window.SE.pet.mood(), 'curious');
   assert.strictEqual(st.dom.byId['pet-bubble'].hidden, false);
   assert.strictEqual(st.dom.byId['trace-content'].hidden, false, 'SideEye on must populate observer trace');
+  assert.strictEqual(st.dom.byId['trace-debug'].open, false, 'debug <details> must remain collapsed by default');
+  const tlText1 = st.dom.byId['trace-timeline'].textContent;
+  assert.ok(tlText1.includes('歸屬：主 Agent 決定') && tlText1.includes('待確認'), 'default timeline must show human-readable attribution and pending status');
+  assert.ok(!tlText1.includes('[STEP') && !tlText1.includes('Stage') && !tlText1.includes('Layer') && !tlText1.includes('topic_key'), 'default timeline must not leak raw debug terms');
 
   // 5. Evidence Popover 請主代理補修 -> diff + retro 消解 + 觀察者軌跡更新
   st.sandbox.window.SE.flow.onPetOpen();
@@ -1315,6 +1399,7 @@ const flush = () => new Promise(r => setTimeout(r, 20));
   assert.strictEqual(st.sandbox.window.SE.state.signal, null);
   assert.ok(st.dom.byId['thread'].textContent.includes('已補修，審查沒有再提醒'));
   assert.strictEqual(st.dom.byId['trace-content'].hidden, false);
+  assert.ok(st.dom.byId['trace-timeline'].textContent.includes('已修正'), 'remediated timeline item must update status to 已修正');
   const decideAfterFix = st.dom.byId['thread'].querySelectorAll('.decide button');
   decideAfterFix[0].click(); // 套用變更（已補修不應再現 retro）
   await flush();
@@ -1358,11 +1443,13 @@ const flush = () => new Promise(r => setTimeout(r, 20));
   st.sandbox.window.SE.flow.onPetOpen();
   st.dom.byId['evidence-actions'].children.find(b => b.dataset.act === 'knew_this').click();
   await flush();
+  assert.ok(st.dom.byId['trace-timeline'].textContent.includes('原本就知道'), 'knew_this must update timeline item status');
   assert.ok(st.dom.byId['trace-suppressed'].textContent.includes('tls-insecure-skip-verify'));
   st.sandbox.window.SE.flow.runTask(sc2);
   for (let i = 0; i < 16; i++) await flush();
   assert.strictEqual(st.sandbox.window.SE.state.signal, null, 'suppressed topic must stay silent');
   assert.ok(st.dom.byId['trace-verdict'].textContent.includes('已標記知情'));
+  assert.ok(!st.dom.byId['trace-timeline'].textContent.includes('tls-insecure-skip-verify'), 'topic_key must remain inside collapsed debug section');
 
   // 全程零 /api/* 請求、零 console.error
   assert.strictEqual(st.fetched.some(u => u.startsWith('/api/')), false, 'static mode must issue zero /api/* calls');

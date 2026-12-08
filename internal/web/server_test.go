@@ -115,8 +115,8 @@ func TestStaticEmbeddedAssetsAndHygiene(t *testing.T) {
 			if !strings.Contains(text, `<link rel="icon" type="image/svg+xml" href="/favicon.svg">`) {
 				t.Fatalf("index.html must link same-origin /favicon.svg")
 			}
-			if !strings.Contains(text, "僅在當前會話記憶體暫存並於閒置逾時後自動清除") {
-				t.Fatalf("index.html privacy disclosure should accurately describe in-memory session TTL retention")
+			if strings.Contains(text, "僅在當前會話記憶體暫存並於閒置逾時後自動清除") || strings.Contains(text, "送往第三方模型") || strings.Contains(text, "體驗任務是預錄的模擬環境") {
+				t.Fatalf("index.html must not display removed disclaimer copy")
 			}
 		}
 	}
