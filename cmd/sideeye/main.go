@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 )
 
 const version = "0.2.1-dev"
@@ -31,9 +32,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "eval":
 		return evalCmd(args[1:], stdout, stderr)
 	case "":
-		fmt.Fprintf(stderr, "sideeye: 桌寵 GUI 尚未實作（M1 之後）\n")
-		return 1
+		return desktop(args, stderr)
 	default:
+		if strings.HasPrefix(cmd, "-") { // 裸 sideeye 加旗標，例如 sideeye --no-gui
+			return desktop(args, stderr)
+		}
 		fmt.Fprintf(stderr, "sideeye: 未知子命令 %q。可用：version、emit、serve、eval、setup，不帶參數啟動桌寵\n", cmd)
 		return 2
 	}

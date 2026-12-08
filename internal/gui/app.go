@@ -1,0 +1,317 @@
+package gui
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/TinyYana/SideEye/internal/ledger"
+	"github.com/TinyYana/SideEye/internal/pet"
+)
+
+// Options 是桌寵 GUI 的依賴。
+type Options struct {
+	// Loaded 是 pet.LoadRenderer 的結果；Renderer 永遠可用。
+	Loaded pet.Loaded
+	// Feedback 處理 Detail Card 的四顆按鈕。它在背景 goroutine 執行，不會卡住 UI 執行緒；
+	// 成功就關卡片並歸還焦點，失敗就把錯誤顯示在卡片底部並保持開啟。
+	Feedback func(ctx context.Context, card ledger.Card, act ledger.Action) error
+	// Ack 通知審查管線使用者看過這個 session 的提示。
+	Ack func(sessionID string)
+	Log io.Writer
+}
+
+// App 是原生桌寵：一個透明桌寵視窗（角色加短氣泡）與一個 Detail Card 視窗。
+// Run 必須在 main goroutine 呼叫；Present 與 Observe 可從任何 goroutine 呼叫。
+type App struct {
+	opts Options
+
+	mu      sync.Mutex
+	ready   bool
+	queued  []func()
+	ctrl    *pet.Controller
+	cards   map[string]ledger.Card // 每個 session 最新一則訊號，點擊氣泡時對應到卡片內容
+	cur     ledger.Card
+	hasCur  bool
+	busy    bool
+	errMsg  string
+	quit    bool
+	cardGen uint64 // 每開一次卡片加一；舊回饋完成時靠它辨認自己已過期
+	closing bool
+	petWin  *mygo.Window
+	cardWin *mygo.Window
+	cache   bitmaps // 只在桌寵視窗的 UI 執行緒使用
+
+	// 進行中的回饋 goroutine：離開事件迴圈時先取消再等它們收尾，帳本才能安全關閉。
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+
+	// 測試縫：預設綁真實視窗，無頭測試換成假的。
+	runMain   func(func())
+	refresh   func()
+	closeCard func()
+}
+
+// New 建立 App。視窗要等原生事件迴圈就緒後才會建立。
+func New(opts Options) *App {
+	if opts.Log == nil {
+		opts.Log = io.Discard
+	}
+	a := &App{opts: opts, cards: map[string]ledger.Card{}, cache: bitmaps{}, runMain: mygo.RunOnMain}
+	a.ctx, a.cancel = context.WithCancel(context.Background())
+	a.refresh = func() { a.cardWin.Update(func() {}) }
+	a.closeCard = func() { a.ctrl.CardClosed(pet.CloseFeedback) }
+	return a
+}
+
+// shutdown 取消進行中的回饋並等它們結束；之後的回饋一律不再啟動。
+func (a *App) shutdown() {
+	a.mu.Lock()
+	a.closing = true
+	a.mu.Unlock()
+	a.cancel()
+	a.wg.Wait()
+}
+
+// Run 啟動原生事件迴圈並阻塞到結束。mygo 會自行處理 SIGINT 與 SIGTERM，等同呼叫 Quit。
+func (a *App) Run() error {
+	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory) // 無 Dock 圖示
+	mygo.App.OnWindowAllClosed(func() {})
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { a.mu.Lock(); a.quit = true; a.mu.Unlock() })
+	mygo.App.OnQuitCanceled(func() { a.mu.Lock(); a.quit = false; a.mu.Unlock() })
+	mygo.App.WhenReady(a.build)
+	err := mygo.App.Run()
+	a.shutdown()
+	return err
+}
+
+// Quit 要求結束事件迴圈。
+func (a *App) Quit() { mygo.App.Quit() }
+
+// Present 顯示一則通過全部防線、mood 達 Lv.2 以上的訊號。
+func (a *App) Present(c ledger.Card) {
+	now := time.Now()
+	a.do(func() {
+		a.mu.Lock()
+		a.cards[c.SessionID] = c
+		a.mu.Unlock()
+		a.ctrl.Show(BubbleFor(c), now)
+	})
+}
+
+// Observe 鏡像審查管線回報的 mood（含 Stage 1 的 side_eye 微表情與自動降級）。
+func (a *App) Observe(session string, mood pet.Mood) {
+	now := time.Now()
+	a.do(func() { a.ctrl.Observe(session, mood, now) })
+}
+
+// do 在視窗就緒後執行 fn；就緒前的呼叫排隊，不丟事件。
+func (a *App) do(fn func()) {
+	a.mu.Lock()
+	if !a.ready {
+		a.queued = append(a.queued, fn)
+		a.mu.Unlock()
+		return
+	}
+	a.mu.Unlock()
+	fn()
+}
+
+// winAdapter 讓 *mygo.Window 符合 pet.Window。
+type winAdapter struct{ w *mygo.Window }
+
+func (w winAdapter) Show()                { w.w.Show() }
+func (w winAdapter) ShowInactive()        { w.w.ShowInactive() }
+func (w winAdapter) Hide()                { w.w.Hide() }
+func (w winAdapter) IsVisible() bool      { return w.w.IsVisible() }
+func (w winAdapter) IsFocused() bool      { return w.w.IsFocused() }
+func (w winAdapter) Position() (int, int) { return w.w.Position() }
+func (w winAdapter) SetPosition(x, y int) { w.w.SetPosition(x, y) }
+func (w winAdapter) Update(fn func())     { w.w.Update(fn) }
+
+type env struct{}
+
+func (env) After(d time.Duration, fn func()) { time.AfterFunc(d, fn) }
+func (env) Main(fn func())                   { mygo.RunOnMain(fn) }
+
+// build 在原生事件迴圈就緒後建立兩個視窗與控制器，對齊 internal/spike/windowprobe 已驗證的模式。
+func (a *App) build() {
+	work := mygo.Screen.PrimaryDisplay().WorkArea
+	wa := pet.IRect{X: work.X, Y: work.Y, W: work.Width, H: work.Height}
+	px, py := pet.DefaultPosition(wa)
+
+	a.petWin = mygo.NewWindow(mygo.WindowOptions{
+		Title: "SideEye", X: px, Y: py, Width: pet.WindowW, Height: pet.WindowH,
+		Transparent: true, Frameless: true, AlwaysOnTop: true, SkipTaskbar: true, DisableShadow: true,
+		DisableResize: true, Panel: true, Hidden: true, Content: ui.View(a.petView),
+	})
+	a.cardWin = mygo.NewWindow(mygo.WindowOptions{
+		Title: "SideEye", Panel: true, Hidden: true, Width: pet.CardW, Height: pet.CardH,
+		DisableResize: true, Content: ui.View(a.cardView),
+	})
+	a.ctrl = pet.NewController(pet.ControllerConfig{
+		Renderer: a.opts.Loaded.Renderer, Character: a.opts.Loaded.Character,
+		Pet: winAdapter{a.petWin}, Card: winAdapter{a.cardWin}, Env: env{}, Work: wa,
+		Hooks: pet.Hooks{OpenCard: a.openCard, Ack: a.opts.Ack},
+	})
+	a.petWin.OnFocus(a.ctrl.PetFocused)
+	a.petWin.OnBlur(a.ctrl.PetBlurred)
+	// 關閉改為隱藏，失去焦點也關閉並歸還鍵盤。退出中不攔截，否則 App.Quit 與 SIGTERM 會被取消。
+	a.cardWin.OnClose(func(e *mygo.CloseEvent) {
+		a.mu.Lock()
+		quitting := a.quit
+		a.mu.Unlock()
+		if quitting {
+			return
+		}
+		e.PreventDefault()
+		a.ctrl.CardClosed(pet.CloseEsc)
+	})
+	a.cardWin.OnBlur(func() { a.ctrl.CardClosed(pet.CloseBlur) })
+
+	a.petWin.ShowInactive() // 事件都註冊完才顯示，且不取焦點
+	if l := a.opts.Loaded; l.FellBack {
+		fmt.Fprintf(a.opts.Log, "sideeye: 角色包載入失敗，改用向量保底皮膚：%v\n", l.Err)
+	}
+
+	a.drain()
+}
+
+// drain 依序執行就緒前排隊的事件，直到佇列真的空了才標記就緒。
+// 執行期間進來的事件（ready 仍是 false）會接在佇列尾端，不會插到舊事件前面。
+func (a *App) drain() {
+	a.mu.Lock()
+	for len(a.queued) > 0 {
+		q := a.queued
+		a.queued = nil
+		a.mu.Unlock()
+		for _, fn := range q {
+			fn()
+		}
+		a.mu.Lock()
+	}
+	a.ready = true
+	a.mu.Unlock()
+}
+
+func (a *App) openCard(b pet.Bubble) {
+	a.mu.Lock()
+	a.cur, a.hasCur = a.cards[b.SessionID], true
+	a.busy, a.errMsg = false, ""
+	a.cardGen++
+	a.mu.Unlock()
+	a.refresh()
+}
+
+// petView 建置桌寵視窗：透明背景，角色與氣泡都畫在視窗內，輸入區域只涵蓋它們。
+func (a *App) petView(c *ui.Context) {
+	c.Root().Background(ui.Transparent)
+	now := time.Now()
+	a.ctrl.SetReduceMotion(c.Preferences().ReduceMotion)
+	dark := c.Theme().Dark
+
+	cur := mygo.Screen.CursorScreenPoint()
+	wx, wy := a.petWin.Position()
+	v := a.ctrl.Paint(now, float32(cur.X-wx), float32(cur.Y-wy), true)
+
+	if rects, changed := a.ctrl.Region(); changed {
+		out := make([]mygo.Rectangle, len(rects))
+		for i, r := range rects {
+			out[i] = mygo.Rectangle{X: r.X, Y: r.Y, Width: r.W, Height: r.H}
+		}
+		a.petWin.SetInputRegion(out)
+	}
+
+	clicked, held := false, false
+	ui.Column(c).Fill().Children(func() {
+		ch := ui.Column(c).Absolute().Left(pet.CharX).Top(pet.CharY).Size(pet.CharSize, pet.CharSize).Cursor(ui.CursorPointer)
+		ch.ObserveInput(func(ev ui.InputEvent) {
+			if ev.Kind == ui.InputPointerDown {
+				a.ctrl.PointerDown()
+			}
+		})
+		_, h := ch.PressedButton() // 不用 Pressed()：指標移出元素它就變 false
+		held = held || h
+		frame := v.Frame
+		ch.Draw(func(p *ui.Painter, r ui.Rect) { drawFrame(p, r.X-pet.CharX, r.Y-pet.CharY, frame, dark, a.cache) })
+		clicked = clicked || ch.Clicked()
+
+		if b := v.Bubble; b.Visible {
+			box := ui.Row(c).Absolute().Left(float32(b.Rect.X)).Top(float32(b.Rect.Y)+b.DY).Size(float32(b.Rect.W), float32(b.Rect.H)).
+				Background(uiColor(pet.TokSlate2, dark, 1)).Radius(12).Border(0.5, uiColor(pet.TokSlate6, dark, 1)).
+				Padding(0, 16).Gap(10).AlignItems(ui.Center).Opacity(b.Alpha).Cursor(ui.CursorPointer)
+			box.ObserveInput(func(ev ui.InputEvent) {
+				if ev.Kind == ui.InputPointerDown {
+					a.ctrl.PointerDown() // 比 FocusGuard 的焦點事件早到，避免點擊氣泡被當成搶焦點
+				}
+			})
+			_, h := box.PressedButton()
+			held = held || h
+			box.Children(func() {
+				ui.Box(c).Size(8, 8).Background(uiColor(b.Accent, dark, 1)).Radius(4)
+				ui.Text(c, b.Text).FontSize(sizeBody).TextColor(uiColor(pet.TokSlate12, dark, 1)).Grow(1).MaxLines(1).Ellipsis("…")
+			})
+			clicked = clicked || box.Clicked()
+		}
+	})
+	a.ctrl.PetBuilt(held)
+	if clicked {
+		a.ctrl.Click(now)
+	}
+	if v.Next > 0 && !c.WindowHidden() {
+		c.After(v.Next)
+	}
+}
+
+// feedback 在背景 goroutine 處理按鈕：SQLite 與檔案寫入不卡 UI 執行緒，結果透過 runMain 回到主執行緒。
+func (a *App) feedback(act ledger.Action) {
+	a.mu.Lock()
+	if a.busy || !a.hasCur || a.opts.Feedback == nil || a.closing {
+		a.mu.Unlock()
+		return
+	}
+	a.busy, a.errMsg = true, ""
+	card, gen := a.cur, a.cardGen
+	a.wg.Add(1)
+	a.mu.Unlock()
+	go func() {
+		defer a.wg.Done()
+		ctx, cancel := context.WithTimeout(a.ctx, ledger.DefaultTimeout+time.Second)
+		defer cancel()
+		err := a.opts.Feedback(ctx, card, act)
+		if a.ctx.Err() != nil { // 正在結束：事件迴圈可能已停，不再回主執行緒
+			return
+		}
+		a.runMain(func() { a.finish(gen, act, err) })
+	}()
+}
+
+// finish 在主執行緒套用回饋結果。卡片世代不符代表使用者在回饋期間已換開新卡片，
+// 這個結果不能關掉新卡片，也不能把錯誤寫到新卡片上。
+func (a *App) finish(gen uint64, act ledger.Action, err error) {
+	a.mu.Lock()
+	if gen != a.cardGen {
+		a.mu.Unlock()
+		if err != nil {
+			fmt.Fprintf(a.opts.Log, "sideeye: 回饋 %s 失敗：%v\n", act, err)
+		}
+		return
+	}
+	a.busy = false
+	if err != nil {
+		a.errMsg = "寫入失敗，請稍後再試"
+	}
+	a.mu.Unlock()
+	if err != nil {
+		fmt.Fprintf(a.opts.Log, "sideeye: 回饋 %s 失敗：%v\n", act, err)
+		a.refresh()
+		return
+	}
+	a.closeCard()
+}

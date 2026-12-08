@@ -249,6 +249,7 @@ func TestEmitSIDEEYEIgnoreZeroOverridesIgnoreEnv(t *testing.T) {
 }
 
 func TestRunRouting(t *testing.T) {
+	isolate(t) // 裸 sideeye 會走桌寵路徑；TestMain 已把 GUI 換成立即失敗的假實作
 	for args, want := range map[string]int{"version": 0, "bogus": 2, "eval": 0, "": 1} {
 		var a []string
 		if args != "" {

@@ -7,7 +7,7 @@
 
 SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognitive Observer）。對標 Claude Code 官方外掛 `cc-plugin-you-should-know`，並加上原生桌寵（Neuro-sama 式微表情與吐槽節奏）作為周邊視覺通道。同一份程式另規劃公開 Web Demo 體驗殼，架構見 `ARCHITECTURE.md`。
 
-目前進度：`sideeye version`、`emit`（含有上限的 stdin 與 HTTP 轉發）、`serve`（M1 過渡的無 GUI 事件伺服器）與 `setup`（Codex hooks 與 OMP 擴充的非破壞式冪等掛載）、本機事件協定與伺服器、JSONL 增量讀取、Codex 與 OMP 上游輸入的正規化、`internal/jsonx`、`internal/audit`、`internal/pipeline`、`internal/provider`、`internal/observer`（Stage 1/2、Layer 2 Gate、Layer 3 Critic）、`internal/eval` 與 `sideeye eval`（Layer 4 離線黃金集回測）、`internal/pet` 的契約型別與測試、依賴探針 `internal/spike/uiprobe` 與 macOS 視窗 Spike `internal/spike/windowprobe`（實測結果見 `MYGO_SPIKE_NOTES.md` 7.5）已實作。本文其餘內容（桌寵 GUI、Web Demo、三出口匯出與 Harness 反哺）都是規劃，尚未實作，依第 8 節里程碑推進。
+目前進度：`sideeye version`、`emit`（含有上限的 stdin 與 HTTP 轉發）、`serve`（M1 過渡的無 GUI 事件伺服器）與 `setup`（Codex hooks 與 OMP 擴充的非破壞式冪等掛載）、本機事件協定與伺服器、JSONL 增量讀取、Codex 與 OMP 上游輸入的正規化、`internal/jsonx`、`internal/audit`、`internal/pipeline`、`internal/provider`、`internal/observer`（Stage 1/2、Layer 2 Gate、Layer 3 Critic）、`internal/eval` 與 `sideeye eval`（Layer 4 離線黃金集回測）、`internal/pet` 的契約型別、`CharacterRenderer` 表現層（向量與 Sprite 兩種 renderer）、無頭視窗控制器與焦點守衛、`internal/gui`（mygo 與 mygoui 綁定的桌寵視窗與 Detail Card）、`internal/ledger`（四個回饋出口的決策帳本）、依賴探針 `internal/spike/uiprobe` 與 macOS 視窗 Spike `internal/spike/windowprobe`（實測結果見 `MYGO_SPIKE_NOTES.md` 7.5）已實作。桌寵與 Detail Card 的邏輯都有無頭單元測試，有頭的實機驗證（雙視窗、焦點歸還、截圖、記憶體與 FPS）尚未執行，一律標為待實測。Harness 反哺草稿與 `KeshinRenderer` 是規劃，依第 8 節里程碑推進。
 
 ### 1.1 雙訊號
 
@@ -32,7 +32,7 @@ SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognit
 | 待機記憶體 | 小於 50 MB，口徑為 Activity Monitor 的 `phys_footprint`（`ps` 的 RSS 含 Metal、AppKit 的共享映射頁，只供參考） | macOS 已實測：待機 31 至 32 MB（peak 36 至 39 MB）、呼吸動畫 39 MB、開卡 34 至 39 MB，達標；Windows 11 待實測 |
 | 待機畫面更新 | 事件驅動，或 15 至 20 FPS | macOS 待機已實測為事件驅動（CPU 0.0%、FPS 0）；呼吸動畫實測 60 FPS、平均 CPU 8.6%，M2 須把 `AnimationFrame()` 節流到 15 至 20 FPS；Windows 11 待實測 |
 | 動畫與互動 | 60 FPS，結束後降回待機 | macOS 呼吸動畫已實測 60 FPS；拖曳 FPS 與結束後降回待機待實測 |
-| `sideeye emit` 單次耗時 | 數毫秒，無 GUI 初始化 | 待實測 |
+| `sideeye emit` 單次耗時 | 數毫秒，無 GUI 初始化 | 本機無常駐實例時 p50 6.4 毫秒、p95 8.8 毫秒（60 次，main 分支基線 4.7 與 6.1 毫秒；差異來自連結 mygo 後的套件初始化，GUI 未啟動）；Windows 與有常駐實例的情況待實測 |
 
 ## 2. 單一純 Go 執行檔與超薄 Adapters
 
@@ -40,12 +40,25 @@ SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognit
 
 | 命令 | 作用 |
 |---|---|
-| `sideeye` | GUI 常駐模式：本機事件伺服器、審查管線、桌寵 |
+| `sideeye` | GUI 常駐模式：本機事件伺服器、審查管線、桌寵與 Detail Card。`--no-gui` 退回純伺服器 |
 | `sideeye emit --source <name> --event <type>` | 無 GUI，數毫秒內結束。事件由旗標識別，不等待 `stdin` EOF；M1 起再有上限地讀 `stdin` 轉發給本機常駐實例 |
-| `sideeye serve` | M1 過渡的無 GUI 常駐實例：只啟動本機事件伺服器，GUI 接上後移除 |
+| `sideeye serve` | 預設無 GUI 的常駐實例（CI、遠端與測試用）。加 `--pet` 等同裸 `sideeye` |
 | `sideeye eval` | 離線黃金集回測 |
 | `sideeye setup` | 安裝掛載。使用者主動執行才寫 adapter 設定（1.2 的唯一寫入例外），冪等且非破壞式 |
 | `sideeye version` | 版本 |
+
+常駐旗標（`sideeye` 與 `sideeye serve` 共用）：
+
+| 旗標 | 作用 |
+|---|---|
+| `--pet` | 啟動桌寵 GUI。裸 `sideeye` 預設已開 |
+| `--no-gui` | 只跑事件伺服器與審查管線。`serve` 預設如此 |
+| `--character <dir>` | 角色包目錄。缺省用內建向量皮膚；PNG 皮膚載入失敗會退回向量皮膚並在 stderr 說明原因 |
+| `--notes-dir <dir>` | 「歸檔」匯出 Markdown 的目錄，預設 `SIDEEYE_HOME/notes` |
+| `--regressions-dir <dir>` | 「這是誤報」匯出回歸候選的目錄，預設 `SIDEEYE_HOME/regressions` |
+| `--runtime`、`--socket`、`--db`、`--review-every` | 同 M1：runtime.json 路徑、UDS 路徑、資料庫路徑、Stage 2 預設步數 |
+
+`--pet` 與 `--no-gui` 並用是用法錯誤，exit 2。GUI 模式的 `app.Run` 佔用 main goroutine，事件伺服器與審查管線在背景 goroutine；結束訊號由 mygo 處理，收尾順序為停止事件迴圈、關閉伺服器、關閉資料庫與帳本。
 
 `emit` 的硬性契約：
 
@@ -80,7 +93,40 @@ SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognit
 2. 桌寵視窗保持小尺寸，輸入區域只需覆蓋角色與氣泡，Detail Card 的大面積內容不會參與穿透計算。
 3. 最初的設計假設是「單視窗動態改 `SetInputRegion` 在 Windows 11 與 macOS 會有 DWM 殘影與焦點問題」。此假設與 mygo 文件相左：macOS 實測未見殘影（背景完全透明、圓外點擊穿透、呼吸模式同樣成立，見 `MYGO_SPIKE_NOTES.md` 7.5），Windows 11 的 DWM 殘影仍待實測。`SetInputRegion` 文件明確以桌寵為使用情境，並說明 macOS 與 Windows 不裁切輸入形狀，而是在指標進出區域時整窗切換接收或穿透滑鼠（Windows 以 15.6 ms 時脈輪詢）。因此雙視窗的主因改為上面第 1、2 點，Windows 11 的 DWM 殘影是否存在待補測確認。
 
+M2 的接線（無頭邏輯已有單元測試，有頭行為待實測）：
+
+- 氣泡畫在桌寵視窗內，不另開第三個視窗：視窗是 `320×256` DIP，角色在右下 `160×160`，氣泡在上方。輸入區域是角色輪廓（頭部橢圓以 4 DIP 橫條近似，加身體矩形）聯集氣泡矩形（只在氣泡可見時），氣泡出現或消失才重設 `SetInputRegion`。
+- 游標微追隨取 `mygo.Screen.CursorScreenPoint()`，因為穿透區外收不到指標事件。取樣頻率跟隨待機幀率；Windows 11 的游標座標與 DPI 換算待實測。
+- 點擊角色或氣泡開卡，並視為「看過」：桌寵本地與審查管線的 mood 一起回到 Lv.0（`Pipeline.Ack`）。
+- 焦點歸還統一走 `Controller.CardClosed`，Esc、關閉鈕、點外部失焦、回饋按鈕四條路徑相同：卡片隱藏後若桌寵持有鍵盤，立即 `Hide` 再 `ShowInactive`。桌寵自己取得鍵盤時由 `FocusGuard` 處理，邏輯由 `windowprobe` 的 `guard` 原樣移植並保留測試（延遲 300 毫秒登記、60 毫秒後判斷、按住中重排）。Spike 本身保留到實機驗證後再清理。
+- 鍵盤歸還與守衛閃爍（2.3 前述的 250 至 284 毫秒）在新架構下是否改善，待另一台機器實測。
+
 透明、無框、置頂視窗加 `SetInputRegion` 的最小 Spike 已在 macOS 完成（`internal/spike/windowprobe`）：背景完全透明、區域外點擊穿透到後方視窗、無殘影、待機 CPU 0.0%。Windows 11 的同一組項目與 15.6 ms 輪詢造成的閒置 CPU 待補測，結果要列進 1.3 的預算表。`internal/spike/uiprobe` 與 `windowprobe` 保留到 M2 正式落地後統一清理。
+
+### 2.4 表現層 `CharacterRenderer` 與兩段式渲染路線
+
+表現層與視窗生命週期、檔案系統、時鐘完全解耦，定義在 `internal/pet`：
+
+```go
+type CharacterRenderer interface {
+    Name() string
+    Render(in RenderInput) Frame
+}
+```
+
+輸入 `RenderInput`：`Mood`、`Talking`（氣泡顯示中，嘴型照節奏開合）、游標座標 `Pointer`／`HasPointer`（512 畫布座標）、`Delta`（距離上一次繪製的幀間隔）、`ReduceMotion`、`Sleeping`、`Accent`（alert 細邊的語意色）。輸出 `Frame`：純資料的繪製指令 `Ops`（圓角矩形、線段、整張差分圖，顏色只用 `Token`，由 gui 依亮暗解析）與 `Next`（下一次排程間隔，0 代表沒有動畫，視窗不排程更新）。
+
+規則：
+
+- renderer 不碰 mygo、不讀時鐘。時間只由 `Delta` 推進，單次最多 250 毫秒，視窗被遮蔽很久後不會一次跳過整段動畫；測試不需 `sleep`。
+- 動畫量由共用核心提供：呼吸（垂直縮放 1.0 至 1.015，週期 3.6 秒）、眨眼（隨機 3 至 7 秒，閉 90 毫秒開 120 毫秒）、mood 淡入 120 毫秒、升到 Lv.2 以上時彈跳 350 毫秒、說話時嘴型週期 320 毫秒、瞳孔朝游標指數平滑（時間常數 120 毫秒）。`ReduceMotion` 停止呼吸與彈跳、mood 直接切換、瞳孔直接到位，眨眼保留。
+- `Next`：彈跳、mood 淡入與說話期間 16 毫秒（約 60 FPS），眨眼 33 毫秒（約 30 FPS），待機呼吸與游標追隨 56 毫秒（約 18 FPS，落在 15 至 20 FPS 預算內），減少動態時睡到下一次眨眼，`Sleeping` 為 0。`Controller` 另把 `side_eye`、`curious` 的自動降級時間點併入 `Next`，事件驅動也不會漏掉降級。
+- 實際 FPS、CPU 與 `phys_footprint` 待實機量測，目前只有排程決策的單元測試（20 秒模擬的待機幀率落在 15 至 20 FPS）。
+
+兩段式渲染路線：
+
+1. 現行優先：`SpriteRenderer`。6 張 `512×512` 差分 PNG（見 `DESIGN_SYSTEM.md` 第 6 節），mood 之間 crossfade 120 毫秒，呼吸、彈跳與游標微追隨用整張圖的位移與縮放完成。免外部圖檔的向量保底皮膚 `VectorRenderer` 是預設角色：固定格線的 Q 版二頭身，四級神情、說話嘴型、游標微追隨與眨眼（見 `DESIGN_SYSTEM.md` 第 8 節）。`pet.LoadRenderer` 永遠回傳可用的 renderer：目錄缺失、`character.json` 不合法、任一張 PNG 缺失、損壞、截斷或尺寸不符，都整套退回向量皮膚並回傳原因，不 panic，也不在待機時重試。6 張圖解碼後常駐記憶體約 6 MB（`512×512` RGBA 各 1 MiB），預算影響待實測。
+2. 後續擴充預留：`KeshinRenderer`。實作同一個 `CharacterRenderer` 介面，相容 MIT 授權的 `Keshin2D` 之 `model.json` 與 `parts/*.png`，在原生 GPU 路徑繪製。常駐端嚴禁 WebView 與本機 AI 切圖模型；離線產包工具 `partsgen` 只在作者端執行，不進執行檔。引用任何第三方角色包前，先核對該包的 `THIRD_PARTY_NOTICES` 與授權。`Keshin2D` 的檔案格式與授權細節尚未向上游核對，屬待實測；目前不寫任何對應程式碼，也不新增依賴。新增 `skin` 值時，`character.json` 的 schema 與 `internal/pet` 要一起改。
 
 ## 3. 雙階段審查管線
 
@@ -131,7 +177,7 @@ Stage 2 輸出欄位：`status`、`tag`、`attribution`、`severity`、`mood`、
 
 `internal/eval` 已實作，內嵌 `testdata/golden` 的 25 份合成脫敏案例（5 類各 5 份：盲點、正常靜默、陳舊修正（含 OMP `toolCall`／`toolResult`）、幻覺誘發（含原文不存在的假引用）、Subagent 與雜訊隔離）。每份都經過 adapter 正規化、`audit.Store` append-only 鎖定、`pipeline` 的 Stage 1/2、Layer 2 Gate 與 Layer 3 Critic，只有模型輸出由確定性回放 Provider 提供；`--live` 才切換真實 Provider。CLI 與測試都直接斷言三項硬門檻，實測數字記在 `ARCHITECTURE.md` 4.3。
 
-日常按下「這是誤報」的樣本自動去識別化後匯出成回歸樣本。
+日常按下「這是誤報」的樣本自動去識別化後匯出成回歸候選（見第 6 節）。
 
 ## 5. 統一本地事件協定與 Adapters
 
@@ -230,8 +276,17 @@ Claude Code、Antigravity、Custom Bot API 都走同一個 `POST /v1/events`，�
 |---|---|---|
 | 歸檔 | `archive` | 寫入帳本與知識庫 |
 | 我原本就知道 | `knew_this` | 該 `topic_key` 之後抑噪 |
-| 這是誤報 | `false_positive` | 匯出去識別化回歸樣本 |
+| 這是誤報 | `false_positive` | 匯出去識別化回歸候選 |
 | 忽略 | `dismiss` | 該 session 的 Stage 2 間隔依 6、10、16 步動態退避 |
+
+落地行為（`internal/ledger`，由 `cmd/sideeye` 接到審查管線）：
+
+- 每個動作都在 `sideeye.db` 的 `ledger_entries` 留一列（時間、session、cwd、`topic_key`、標籤、歸屬、嚴重度、標題、動作、卡片 JSON、匯出路徑），即專案級決策帳本。帳本與稽核日誌各用一條連線，靠 WAL 與 `busy_timeout` 共存。單次 `Apply` 受 context 與 5 秒預設逾時限制。
+- `archive`：匯出獨立的 Markdown 條目到 `--notes-dir`，檔名 `YYYY-MM-DD-<topic_key 清洗後>.md`，內容為 YAML frontmatter（`tag`、`topic_key`、`cwd`、`date`、`attribution`）加標題、歸屬、說明、怎麼查證與逐字證據（`ref` 與 `quote`）。檔案以 `O_EXCL` 建立：撞名就加 `-2`、`-3` 後綴，不覆寫、不追加、不跟隨既有符號連結。`topic_key` 來自模型，檔名只留小寫英數與連字號，frontmatter 值以 JSON 字串引用並壓成單行，Markdown 內文先剝除密鑰格式。匯出以 `ledger.lock` 的跨程序檔案鎖串行，鎖被持有時輪詢到逾時為止；資料庫寫入失敗時只移除自己剛建立的檔案。
+- `knew_this`：正規化後的 `topic_key` 寫入 `suppressed_topics`，同時加入 Layer 2 閘門的抑噪名單（丟棄原因 `suppressed`，發生在 Critic 之前，不浪費模型呼叫）。名單在啟動時從帳本載回，跨重啟有效。
+- `false_positive`：匯出到 `--regressions-dir` 的 `fp-YYYYMMDD-<topic_key>.json`（權限 `0600`），固定 `expect: silent`。去識別化規則：cwd 前綴換成 `.`，家目錄與其他使用者目錄換成 `~`，剝除私鑰區塊、`ghp_`、`sk-`、`AKIA`、`xox`、JWT、`Bearer` 權杖、URL 內嵌密碼、`key=value` 形式的密鑰與信箱。候選只帶卡片欄位，要變成 `internal/eval` 的黃金案例時，由維護者補上 transcript 切片。
+- `dismiss`：`session_backoff` 記錄該 session 的退避等級，間隔依序為 6、10、16 步並停在 16，以 session 為單位。管線以 `SetReviewEvery` 套用；session 重啟後第一次出現時從帳本載回。
+- 四個動作成功後都會 `Pipeline.Ack`（mood 回 Lv.0）。帳本失敗時管線狀態不動，卡片顯示失敗並保持開啟，使用者可重試。回饋在背景 goroutine 執行，不卡 UI 執行緒。
 
 ## 7. 目錄與模組邊界
 
@@ -247,13 +302,15 @@ internal/setup/         Codex hooks 與 OMP 擴充的冪等掛載
 internal/jsonx/          自有 schema 的嚴格 JSON 解碼：大小上限、拒絕未知欄位與尾隨內容
 internal/observer/      Stage 1/2 輸出契約、prompt、Layer 2 確定性閘門與 Layer 3 Critic
 internal/eval/          Layer 4 離線黃金集回測與內嵌 25 份合成案例
-internal/pet/           角色包契約與 mood 狀態機（之後加繪製）
+internal/pet/           角色包契約、mood 狀態機、CharacterRenderer（向量與 Sprite）、無頭視窗控制器與焦點守衛
+internal/ledger/        決策帳本：歸檔、我原本就知道、這是誤報、忽略四個出口與去識別化匯出
+internal/gui/           mygo 與 mygoui 綁定：桌寵視窗與 Detail Card（只有 cmd/sideeye 可引用）
 internal/spike/uiprobe/ 依賴探針，M2 落地後清理
 internal/spike/windowprobe/ 透明穿透與 Panel 焦點 Spike，M2 落地後清理
 assets/characters/      角色包
 ```
 
-依賴方向：`pipeline` 引用 `audit`、`observer`、`provider`、`pet`、`protocol`、`adapter`、`jsonl`；`eval` 引用 `audit`、`observer`、`pipeline`、`pet`、`protocol`、`provider`；`observer` 引用 `pet`（mood 列舉）；`protocol`、`observer`、`pet` 都只引用 `jsonx`；`server`、`adapter` 引用 `protocol`；`jsonx` 不引用其他內部套件。
+依賴方向：`gui` 引用 `ledger`、`observer`、`pet`，並且是唯一引用 mygo 與 mygoui 的內部套件（`scripts/harness-lint.sh` 強制 Web 殼、`pet`、`ledger`、`observer`、`pipeline`、`eval` 的依賴樹不含它們）；`ledger` 引用 `observer`、`lockfile`；`pipeline` 引用 `audit`、`observer`、`provider`、`pet`、`protocol`、`adapter`、`jsonl`；`eval` 引用 `audit`、`observer`、`pipeline`、`pet`、`protocol`、`provider`；`observer` 引用 `pet`（mood 列舉）；`protocol`、`observer`、`pet` 都只引用 `jsonx`；`server`、`adapter` 引用 `protocol`；`jsonx` 不引用其他內部套件。
 
 ## 8. 里程碑
 
@@ -264,14 +321,16 @@ assets/characters/      角色包
 | M1 | 事件伺服器與 `runtime.json`、`emit` 轉發、Codex adapter 與 `setup` 合併、Stage 1/2 與閘門第 1、2 層、vector 皮膚桌寵與氣泡；透明穿透 Spike（macOS 已完成，Windows 11 待補測） | Codex 對話能在桌寵上看到一則有據的氣泡；Windows 11 的 Spike 結論寫回 `MYGO_SPIKE_NOTES.md` |
 | M1.5 | Detail Card 雙視窗、回饋列、SQLite 帳本、Critic 層、OMP adapter；焦點歸還 Spike（2.3，macOS 已完成，Windows 11 待補測） | 4 個回饋按鈕都落到資料庫；Detail Card 的鍵盤焦點歸還行為在 Windows 11 實測並寫回 `MYGO_SPIKE_NOTES.md` |
 | M1-C | Layer 4 `sideeye eval`、25 份離線黃金集與 CLI 回歸；Stage 1/2、Layer 2 Gate 與 Layer 3 Critic 的防線實測 | 三項硬門檻在 25 份黃金集上通過（已完成，數字見 `ARCHITECTURE.md` 4.3） |
-| M2 | 三出口匯出、Harness 反哺草稿；公開 Web Demo 體驗殼（見 `ARCHITECTURE.md`） | 公開 Demo 網址可用 |
+| M2 | 原生桌寵表現層與雙視窗整合（`CharacterRenderer`、`SpriteRenderer`、`VectorRenderer`、`internal/gui`）、三出口帳本匯出；Harness 反哺草稿；公開 Web Demo 體驗殼（見 `ARCHITECTURE.md`） | 無頭邏輯與接線已落地；實機有頭驗證通過，公開 Demo 網址可用 |
 | M3 | PNG 差分皮膚、Claude Code 與 Antigravity adapter、Orca 插件邊界整理 | 依 `DESIGN_SYSTEM.md` 的 6 張差分載入通過 |
 
 ## 9. 未決事項
 
 - 5.4 的 Orca 派工標記與預設名單。
 - Critic 3 題的最終措辭。
-- Windows 11 的待機記憶體、CPU 與 FPS 實測值；呼吸動畫節流到 15 至 20 FPS 的實作。
+- 實機有頭驗證（另一台機器）：雙視窗點擊與穿透、四條關卡路徑的焦點歸還、守衛閃爍是否改善、待機 `phys_footprint` 是否仍小於 50 MB、待機 FPS 是否落在 15 至 20、游標微追隨、PNG 皮膚在 `phys_footprint` 的增量。
+- Windows 11 的待機記憶體、CPU 與 FPS 實測值。
+- `Keshin2D` 的檔案格式、授權與 `THIRD_PARTY_NOTICES` 核對，`KeshinRenderer` 的實作。
 - Panel 守衛閃爍與焦點交接空窗的優化，或上游 PR。
 - Provider 參數對照（推理強度、快取）向官方文件核對。
 - `emit` 的 `stdin` 轉發（上限、逾時）與各宿主對 hook stdout 的處理，M1 實測。

@@ -477,5 +477,18 @@ else
 $sideeye_deps"
 fi
 
+# GUI 隔離：mygo、mygoui 與 internal/gui 只准出現在原生執行檔。公開 Web 殼與核心套件（含 pet 的無頭控制器與 ledger）
+# 連結到它們，會讓伺服器與 eval 帶著原生視窗依賴。
+for pkg in ./cmd/sideeye-web ./internal/web ./internal/pet ./internal/ledger ./internal/observer ./internal/pipeline ./internal/eval; do
+  if deps=$(go list -deps "$pkg" 2>&1); then
+    gui_leaks=$(printf '%s\n' "$deps" | grep -E '^(github\.com/egoist/mygo|github\.com/Cyenoch/mygoui|github\.com/TinyYana/SideEye/internal/gui)(/|$)' || true)
+    [ -z "$gui_leaks" ] || bad "${pkg#./} 不得依賴原生 GUI 套件（只有 cmd/sideeye 可以）：
+$gui_leaks"
+  else
+    bad "無法檢查 ${pkg#./} 的依賴邊界（go list -deps 失敗）：
+$deps"
+  fi
+done
+
 [ "$fail" -eq 0 ] && echo "harness-lint: ok"
 exit "$fail"

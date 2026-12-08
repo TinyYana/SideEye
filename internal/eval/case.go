@@ -57,7 +57,7 @@ var categorySet = map[string]bool{
 
 var dropSet = map[string]bool{
 	"parse": true, "evidence": true, "stale": true, "critic": true,
-	"cooldown": true, "silent": true, "provider": true, "gate": true,
+	"cooldown": true, "silent": true, "provider": true, "gate": true, "suppressed": true,
 }
 
 // validationTS 讓案例驗證不依賴執行時間。

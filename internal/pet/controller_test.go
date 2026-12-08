@@ -1,0 +1,349 @@
+package pet
+
+import (
+	"sync"
+	"testing"
+	"time"
+)
+
+type fakeWindow struct {
+	mu                       sync.Mutex
+	name                     string
+	visible, focused         bool
+	x, y                     int
+	calls                    []string
+	onHide, onShow, onUpdate func()
+}
+
+func (w *fakeWindow) rec(s string) {
+	w.mu.Lock()
+	w.calls = append(w.calls, w.name+"."+s)
+	w.mu.Unlock()
+}
+func (w *fakeWindow) Show() { w.rec("Show"); w.visible, w.focused = true, true }
+func (w *fakeWindow) ShowInactive() {
+	w.rec("ShowInactive")
+	w.visible, w.focused = true, false
+}
+func (w *fakeWindow) Hide()                { w.rec("Hide"); w.visible, w.focused = false, false }
+func (w *fakeWindow) IsVisible() bool      { return w.visible }
+func (w *fakeWindow) IsFocused() bool      { return w.focused }
+func (w *fakeWindow) Position() (int, int) { return w.x, w.y }
+func (w *fakeWindow) SetPosition(x, y int) { w.x, w.y = x, y; w.rec("SetPosition") }
+func (w *fakeWindow) Update(fn func())     { w.rec("Update"); fn() }
+
+// fakeEnv 把 After 排進佇列，由測試推進；Main 立即執行。
+type fakeEnv struct {
+	now    time.Duration
+	timers []timer
+}
+type timer struct {
+	at time.Duration
+	fn func()
+}
+
+func (e *fakeEnv) After(d time.Duration, fn func()) {
+	e.timers = append(e.timers, timer{e.now + d, fn})
+}
+func (e *fakeEnv) Main(fn func()) { fn() }
+func (e *fakeEnv) run(d time.Duration) {
+	e.now += d
+	for {
+		ran := false
+		for i, tm := range e.timers {
+			if tm.at <= e.now {
+				e.timers = append(e.timers[:i], e.timers[i+1:]...)
+				tm.fn()
+				ran = true
+				break
+			}
+		}
+		if !ran {
+			return
+		}
+	}
+}
+
+type harness struct {
+	c         *Controller
+	pet, card *fakeWindow
+	env       *fakeEnv
+	opened    []Bubble
+	acked     []string
+	t0        time.Time
+}
+
+func newHarness() *harness {
+	h := &harness{pet: &fakeWindow{name: "pet", visible: true}, card: &fakeWindow{name: "card"}, env: &fakeEnv{}, t0: time.Unix(1000, 0)}
+	h.c = NewController(ControllerConfig{
+		Renderer: NewVectorRenderer(1), Pet: h.pet, Card: h.card, Env: h.env,
+		Work: IRect{0, 0, 1440, 900},
+		Hooks: Hooks{
+			OpenCard: func(b Bubble) { h.opened = append(h.opened, b) },
+			Ack:      func(s string) { h.acked = append(h.acked, s) },
+		},
+	})
+	return h
+}
+
+func (h *harness) at(d time.Duration) time.Time { return h.t0.Add(d) }
+
+func bubble(mood Mood) Bubble {
+	return Bubble{SessionID: "s1", Text: "測試沒跑", Mood: mood, Tag: "heads_up", Severity: "medium"}
+}
+
+func TestBubbleLifecycleCurious(t *testing.T) {
+	h := newHarness()
+	h.c.Show(bubble(Curious), h.at(0))
+	v := h.c.Paint(h.at(0), 0, 0, false)
+	if !v.Bubble.Visible || v.Bubble.Alpha > 0.01 || v.Bubble.DY <= 0 {
+		t.Fatalf("進場第一幀應透明且有位移：%+v", v.Bubble)
+	}
+	v = h.c.Paint(h.at(250*time.Millisecond), 0, 0, false)
+	if v.Bubble.Alpha != 1 || v.Bubble.DY != 0 || v.Bubble.Text != "測試沒跑" || v.Bubble.Accent != TokAmber9 {
+		t.Fatalf("進場後應完全顯示：%+v", v.Bubble)
+	}
+	// curious 4 秒後降到 side_eye：氣泡退場 150ms 後消失。
+	h.c.Paint(h.at(4100*time.Millisecond), 0, 0, false)
+	v = h.c.Paint(h.at(4200*time.Millisecond), 0, 0, false)
+	if !v.Bubble.Visible || v.Bubble.Alpha >= 1 {
+		t.Fatalf("降級後氣泡應開始退場：%+v", v.Bubble)
+	}
+	v = h.c.Paint(h.at(4400*time.Millisecond), 0, 0, false)
+	if v.Bubble.Visible {
+		t.Fatalf("退場完成後氣泡應消失：%+v", v.Bubble)
+	}
+}
+
+func TestAlertBubbleStaysUntilAck(t *testing.T) {
+	h := newHarness()
+	h.c.Show(bubble(Alert), h.at(0))
+	if v := h.c.Paint(h.at(time.Minute), 0, 0, false); !v.Bubble.Visible || v.Bubble.Alpha != 1 {
+		t.Fatalf("alert 氣泡不應自動消失：%+v", v.Bubble)
+	}
+	if !h.c.Click(h.at(time.Minute)) {
+		t.Fatal("點擊可見氣泡應開卡")
+	}
+	h.c.Paint(h.at(time.Minute+time.Millisecond), 0, 0, false)
+	if v := h.c.Paint(h.at(time.Minute+500*time.Millisecond), 0, 0, false); v.Bubble.Visible {
+		t.Fatalf("看過之後氣泡應退場：%+v", v.Bubble)
+	}
+}
+
+func TestNextWakesForAutomaticDowngrade(t *testing.T) {
+	h := newHarness()
+	h.c.SetReduceMotion(true)
+	h.c.Show(bubble(Curious), h.at(0))
+	h.c.Paint(h.at(0), 0, 0, false)
+	v := h.c.Paint(h.at(300*time.Millisecond), 0, 0, false)
+	if v.Next <= 0 || v.Next > 4*time.Second {
+		t.Fatalf("減少動態時仍要在降級時間點喚醒：Next=%v", v.Next)
+	}
+}
+
+func TestNonActiveCalmDoesNotEraseSignal(t *testing.T) {
+	h := newHarness()
+	h.c.Show(bubble(Alert), h.at(0))
+	h.c.Observe("other", Calm, h.at(time.Second))
+	if v := h.c.Paint(h.at(2*time.Second), 0, 0, false); !v.Bubble.Visible {
+		t.Fatal("其他 session 的 calm 不應蓋掉提示")
+	}
+	h.c.Observe("s1", Calm, h.at(3*time.Second))
+	h.c.Paint(h.at(3*time.Second), 0, 0, false)
+	if v := h.c.Paint(h.at(4*time.Second), 0, 0, false); v.Bubble.Visible {
+		t.Fatal("作用中 session 回到 calm 後氣泡應消失")
+	}
+}
+
+func TestObserveMirrorsPipelineMood(t *testing.T) {
+	h := newHarness()
+	h.c.Observe("s1", SideEye, h.at(0))
+	h.c.Observe("s1", SideEye, h.at(1000*time.Millisecond)) // 重複回報不重設停留計時
+	v := h.c.Paint(h.at(1600*time.Millisecond), 0, 0, false)
+	if v.Frame.Ops == nil {
+		t.Fatal("沒有繪製")
+	}
+	if p := pupils(v.Frame); len(p) != 2 {
+		t.Fatalf("瞳孔：%v", p)
+	}
+	if got := h.c.m.Tick(h.at(1600 * time.Millisecond)); got != Calm {
+		t.Errorf("side_eye 停留 1.5 秒後應降回 calm，實際 %v", got)
+	}
+}
+
+func TestRegionIncludesBubbleOnlyWhileVisible(t *testing.T) {
+	h := newHarness()
+	h.c.Paint(h.at(0), 0, 0, false)
+	r, changed := h.c.Region()
+	if !changed || len(r) == 0 {
+		t.Fatal("第一次必須回傳區域")
+	}
+	base := len(r)
+	if _, changed := h.c.Region(); changed {
+		t.Error("沒變化時不應要求重設輸入區域")
+	}
+	h.c.Show(bubble(Alert), h.at(0))
+	h.c.Paint(h.at(10*time.Millisecond), 0, 0, false)
+	r, changed = h.c.Region()
+	if !changed || len(r) != base+1 || r[len(r)-1] != BubbleRect() {
+		t.Fatalf("氣泡可見時區域應多一個氣泡矩形：%d 對 %d changed=%v", len(r), base, changed)
+	}
+}
+
+func TestClickOpensCardAndAcks(t *testing.T) {
+	h := newHarness()
+	if h.c.Click(h.at(0)) {
+		t.Fatal("沒有氣泡時點擊不開卡")
+	}
+	h.pet.x, h.pet.y = 1100, 600
+	h.c.Show(bubble(Curious), h.at(0))
+	h.c.Paint(h.at(300*time.Millisecond), 0, 0, false)
+	if !h.c.Click(h.at(300 * time.Millisecond)) {
+		t.Fatal("氣泡可見時點擊應開卡")
+	}
+	if len(h.opened) != 1 || h.opened[0].SessionID != "s1" || len(h.acked) != 1 || h.acked[0] != "s1" {
+		t.Fatalf("hooks 未正確呼叫：opened=%v acked=%v", h.opened, h.acked)
+	}
+	if !h.card.visible || !h.c.CardOpen() {
+		t.Error("卡片應顯示且狀態為開啟")
+	}
+	if h.card.x != 1100-CardW-12 {
+		t.Errorf("卡片應放在桌寵左側：x=%d", h.card.x)
+	}
+	if h.c.Click(h.at(400 * time.Millisecond)) {
+		t.Error("卡片已開時不重複開")
+	}
+}
+
+func TestCardClosedReturnsFocusOnEveryPath(t *testing.T) {
+	for _, reason := range []CloseReason{CloseEsc, CloseButton, CloseBlur, CloseFeedback} {
+		t.Run(string(reason), func(t *testing.T) {
+			h := newHarness()
+			h.c.Show(bubble(Alert), h.at(0))
+			h.c.Paint(h.at(300*time.Millisecond), 0, 0, false)
+			h.c.Click(h.at(300 * time.Millisecond))
+			h.pet.focused = true // 實測：卡片隱藏後桌寵會短暫取得鍵盤
+			h.card.calls, h.pet.calls = nil, nil
+			h.c.CardClosed(reason)
+			if h.card.visible || h.c.CardOpen() {
+				t.Error("卡片應已隱藏")
+			}
+			if got := h.pet.calls; len(got) < 3 || got[0] != "pet.Hide" || got[1] != "pet.ShowInactive" {
+				t.Errorf("應 Hide 再 ShowInactive 把鍵盤還給原 app：%v", got)
+			}
+			if h.pet.focused || !h.pet.visible {
+				t.Error("歸還後桌寵應可見且不持有鍵盤")
+			}
+			h.c.CardClosed(reason) // 可重複呼叫
+		})
+	}
+}
+
+func TestCardClosedWithoutPetFocusDoesNotFlicker(t *testing.T) {
+	h := newHarness()
+	h.c.Show(bubble(Alert), h.at(0))
+	h.c.Paint(h.at(300*time.Millisecond), 0, 0, false)
+	h.c.Click(h.at(300 * time.Millisecond))
+	h.pet.calls = nil
+	h.c.CardClosed(CloseEsc)
+	for _, c := range h.pet.calls {
+		if c == "pet.Hide" || c == "pet.ShowInactive" {
+			t.Errorf("桌寵沒有鍵盤時不該閃爍：%v", h.pet.calls)
+		}
+	}
+}
+
+func TestGuardReturnsKeyboardAfterPointerRelease(t *testing.T) {
+	h := newHarness()
+	h.pet.focused = true
+	h.c.PetFocused()
+	h.c.PetBuilt(false)
+	h.env.run(guardDelay) // 登記檢查
+	h.c.PetBuilt(false)   // Update 之後 view 重建
+	h.env.run(guardCheck) // 判斷
+	if h.pet.focused {
+		t.Fatalf("守衛應把鍵盤還回去：%v", h.pet.calls)
+	}
+	if n := countCalls(h.pet, "pet.Hide"); n != 1 {
+		t.Errorf("Hide 應只發生一次，實際 %d", n)
+	}
+}
+
+func TestGuardWaitsWhilePressedAndRespectsCard(t *testing.T) {
+	h := newHarness()
+	h.pet.focused = true
+	h.c.PetFocused()
+	h.c.PointerDown()
+	h.env.run(guardDelay)
+	h.c.PetBuilt(true) // 還按著
+	h.env.run(guardCheck)
+	if !h.pet.focused {
+		t.Fatal("按住期間不可隱藏桌寵")
+	}
+	h.c.PetBuilt(false)
+	h.env.run(guardDelay)
+	h.c.PetBuilt(false)
+	h.card.visible = true // 卡片接手鍵盤
+	h.env.run(guardCheck)
+	if countCalls(h.pet, "pet.Hide") != 0 {
+		t.Error("卡片開啟時守衛不可隱藏桌寵")
+	}
+}
+
+func TestGuardCancelledByBlurAndCardOpen(t *testing.T) {
+	h := newHarness()
+	h.pet.focused = true
+	h.c.PetFocused()
+	h.c.PetBlurred()
+	h.env.run(guardDelay)
+	h.c.PetBuilt(false)
+	h.env.run(guardCheck)
+	if countCalls(h.pet, "pet.Hide") != 0 {
+		t.Error("失去鍵盤後舊代數計時器應作廢")
+	}
+}
+
+func countCalls(w *fakeWindow, name string) int {
+	n := 0
+	for _, c := range w.calls {
+		if c == name {
+			n++
+		}
+	}
+	return n
+}
+
+func TestSleepAfterIdle(t *testing.T) {
+	h := newHarness()
+	h.c.Observe("s1", Calm, h.at(0))
+	h.c.Paint(h.at(time.Second), 0, 0, false)
+	v := h.c.Paint(h.at(SleepAfter+time.Minute), 0, 0, false)
+	if v.Next != 0 || !blinking(v.Frame) {
+		t.Errorf("閒置過久應 sleep：Next=%v", v.Next)
+	}
+	h.c.Observe("s1", SideEye, h.at(SleepAfter+2*time.Minute))
+	if v := h.c.Paint(h.at(SleepAfter+2*time.Minute), 0, 0, false); v.Next == 0 {
+		t.Error("新事件應喚醒")
+	}
+}
+
+func TestLowerMoodFromOtherSessionDoesNotInterruptAlert(t *testing.T) {
+	h := newHarness()
+	h.c.Show(bubble(Alert), h.at(0))
+	h.c.Paint(h.at(300*time.Millisecond), 0, 0, false)
+	h.c.Observe("s2", SideEye, h.at(time.Second))
+	other := bubble(Curious)
+	other.SessionID, other.Text = "s2", "別的 session"
+	h.c.Show(other, h.at(2*time.Second))
+	v := h.c.Paint(h.at(3*time.Second), 0, 0, false)
+	if !v.Bubble.Visible || v.Bubble.Alpha != 1 || v.Bubble.Text != "測試沒跑" {
+		t.Fatalf("alert 氣泡應維持不變：%+v", v.Bubble)
+	}
+	// 同級可以覆蓋，與 Machine.Set 一致。
+	peer := bubble(Alert)
+	peer.SessionID, peer.Text = "s2", "同級提示"
+	h.c.Show(peer, h.at(4*time.Second))
+	if v := h.c.Paint(h.at(5*time.Second), 0, 0, false); v.Bubble.Text != "同級提示" {
+		t.Fatalf("同級提示應可覆蓋：%+v", v.Bubble)
+	}
+}

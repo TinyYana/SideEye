@@ -65,6 +65,7 @@ type Config struct {
 // Result 是單次事件處理後的可觀察狀態。Signal 只在通過全部防線且 mood 達 Lv.2 以上時非空。
 type Result struct {
 	SessionID  string
+	CWD        string
 	Steps      int64
 	Mood       pet.Mood
 	Signal     *observer.Stage2
@@ -93,6 +94,7 @@ type session struct {
 	steps      []audit.Step
 	watchlist  []observer.WatchItem
 	lastReview int64
+	every      int64 // 使用者按「忽略」後的動態退避間隔；0 表示用 Config.ReviewEvery
 }
 
 // New 建立 pipeline，補上預設值。store 為必填。
@@ -176,7 +178,7 @@ func (p *Pipeline) Handle(ctx context.Context, ev protocol.Event) (Result, error
 		p.stage1(ctx, s, ev.Prompt)
 		return p.result(s), nil
 	case protocol.EventToolStep:
-		if int64(len(s.steps))-s.lastReview >= p.cfg.ReviewEvery {
+		if int64(len(s.steps))-s.lastReview >= p.interval(s) {
 			return p.stage2(ctx, s, "step_threshold")
 		}
 		return p.result(s), nil
@@ -378,6 +380,8 @@ func dropReason(err error) string {
 		return "stale"
 	case errors.Is(err, observer.ErrCooldown):
 		return "cooldown"
+	case errors.Is(err, observer.ErrSuppressed):
+		return "suppressed"
 	default:
 		return "gate"
 	}
@@ -391,9 +395,17 @@ func (p *Pipeline) locked(steps []audit.Step) []observer.LockedStep {
 	return out
 }
 
+func (p *Pipeline) interval(s *session) int64 {
+	if s.every > 0 {
+		return s.every
+	}
+	return p.cfg.ReviewEvery
+}
+
 func (p *Pipeline) result(s *session) Result {
 	return Result{
 		SessionID: s.id,
+		CWD:       s.cwd,
 		Steps:     int64(len(s.steps)),
 		Mood:      s.machine.Tick(p.cfg.Now()),
 	}
@@ -440,4 +452,43 @@ func removeResolved(watchlist []observer.WatchItem, ids []string) []observer.Wat
 		}
 	}
 	return out
+}
+
+// Ack 表示使用者看過這個 session 的提示（點開卡片或按任一回饋），mood 回到 Lv.0。
+// 桌寵視窗鏡像管線的 mood，所以顯示端的 Ack 一定要同步到這裡，否則下一個結果的 Tick 會把舊 mood 帶回來。
+func (p *Pipeline) Ack(sessionID string) {
+	p.mu.Lock()
+	s := p.sessions[sessionID]
+	p.mu.Unlock()
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.machine.Ack(p.cfg.Now())
+}
+
+// SetReviewEvery 設定某個 session 的 Stage 2 步數間隔（使用者按「忽略」後的 6、10、16 步退避）。
+// n 小於等於 0 恢復預設。session 尚未建立時先建立，讓退避在該 session 的第一個事件前就生效。
+func (p *Pipeline) SetReviewEvery(sessionID string, n int64) {
+	s := p.session(sessionID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.every = max(n, 0)
+}
+
+// Suppress 把 topic_key 加入 Layer 2 的抑噪名單（使用者按「我原本就知道」）。
+func (p *Pipeline) Suppress(topicKey string) { p.cfg.Gate.Suppress(topicKey) }
+
+// ReviewEvery 回傳某個 session 目前生效的 Stage 2 步數間隔。
+func (p *Pipeline) ReviewEvery(sessionID string) int64 {
+	p.mu.Lock()
+	s := p.sessions[sessionID]
+	p.mu.Unlock()
+	if s == nil {
+		return p.cfg.ReviewEvery
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return p.interval(s)
 }
