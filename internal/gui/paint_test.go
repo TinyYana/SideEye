@@ -140,7 +140,7 @@ func TestBitmapsPrunedToFrameAndRetain(t *testing.T) {
 		{frame([]string{"blink", "curious"}, "blink"), 2},          // 眨眼：curious 仍由 renderer 保留
 		{frame([]string{"blink", "curious"}, "curious"), 2},
 		{frame([]string{"alert", "curious"}, "curious", "alert"), 2},
-		{pet.Frame{}, 0}, // 退回向量：全部釋放
+		{pet.Frame{}, 0}, // 無圖幀：全部釋放
 	}
 	for i, s := range steps {
 		render(t, s.f, c)
@@ -168,9 +168,9 @@ func TestBitmapStillDrawsAfterReleasePixels(t *testing.T) {
 	}
 }
 
-// 折線（眉、呆毛、閉眼）走 StrokePolyline。
+// 折線走 StrokePolyline。
 func TestPolylineIsDrawn(t *testing.T) {
-	f := pet.Frame{Ops: []pet.Op{{Kind: pet.OpPolyline, Pts: []pet.Point{{X: 64, Y: 256}, {X: 256, Y: 192}, {X: 448, Y: 256}}, Stroke: pet.TokHair, StrokeW: 24, Alpha: 1}}}
+	f := pet.Frame{Ops: []pet.Op{{Kind: pet.OpPolyline, Pts: []pet.Point{{X: 64, Y: 256}, {X: 256, Y: 192}, {X: 448, Y: 256}}, Stroke: pet.TokCyan9, StrokeW: 24, Alpha: 1}}}
 	img := render(t, f, bitmaps{})
 	if !painted(img, int(pet.CharX+pet.CharSize/2), int(pet.CharY+pet.CharSize*0.375)) {
 		t.Error("折線頂點附近沒有像素")
@@ -181,13 +181,32 @@ func TestPolylineIsDrawn(t *testing.T) {
 	render(t, pet.Frame{Ops: []pet.Op{{Kind: pet.OpPolyline, Pts: []pet.Point{{X: 1, Y: 1}}}}}, bitmaps{}) // 頂點不足不 panic
 }
 
-// VectorRenderer 四個 mood 都能無頭畫出：角色中心有像素、四角透明，不 panic。
-func TestVectorRendererPaintsEveryMood(t *testing.T) {
+// OrbRenderer 四個 mood 都能無頭畫出：圓標中心有像素、四角透明，不 panic。
+func TestOrbRendererPaintsEveryMood(t *testing.T) {
 	for _, m := range []pet.Mood{pet.Calm, pet.SideEye, pet.Curious, pet.Alert} {
-		f := pet.NewVectorRenderer(1).Render(pet.RenderInput{Mood: m, ReduceMotion: true, Accent: pet.TokTomato9})
+		f := pet.NewOrbRenderer(1).Render(pet.RenderInput{Mood: m, ReduceMotion: true, Accent: pet.TokTomato9})
 		img := render(t, f, bitmaps{})
-		if !painted(img, int(pet.CharX+pet.CharSize/2), int(pet.CharY+pet.CharSize*0.45)) {
-			t.Errorf("%v 角色中心沒有像素", m)
+		if !painted(img, int(pet.CharX+pet.CharSize/2), int(pet.CharY+pet.CharSize/2)) {
+			t.Errorf("%v 圓標中心沒有像素", m)
+		}
+		if painted(img, 2, 2) || painted(img, pet.WindowW-2, 2) {
+			t.Errorf("%v 角色框外應保持透明", m)
+		}
+	}
+}
+
+// 內嵌 PR #11 預設角色包（SpriteRenderer）四個 mood 都能無頭畫出且四角透明。
+func TestEmbeddedDefaultSpritePaintsEveryMood(t *testing.T) {
+	l := pet.LoadRenderer("", 1)
+	if l.FellBack || l.Err != nil || l.Renderer.Name() != "sprite" {
+		t.Fatalf("預設角色包應載入 sprite：%+v", l)
+	}
+	cache := bitmaps{}
+	for _, m := range []pet.Mood{pet.Calm, pet.SideEye, pet.Curious, pet.Alert} {
+		f := l.Renderer.Render(pet.RenderInput{Mood: m, ReduceMotion: true, Accent: pet.TokTomato9})
+		img := render(t, f, cache)
+		if !painted(img, int(pet.CharX+pet.CharSize/2), int(pet.CharY+pet.CharSize*0.6)) {
+			t.Errorf("%v 預設角色中心沒有像素", m)
 		}
 		if painted(img, 2, 2) || painted(img, pet.WindowW-2, 2) {
 			t.Errorf("%v 角色框外應保持透明", m)

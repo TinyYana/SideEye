@@ -73,7 +73,7 @@ var reclaim = func() {
 
 var reclaiming atomic.Bool
 
-// prune 丟掉本幀沒用到、renderer 也不再保留的位圖（crossfade 結束後的舊姿勢、退回向量後的全部）。
+// prune 丟掉本幀沒用到、renderer 也不再保留的位圖（crossfade 結束後的舊姿勢、無圖幀後的全部）。
 func (b bitmaps) prune(f pet.Frame) {
 	keep := make(map[string]bool, 2)
 	for _, op := range f.Ops {

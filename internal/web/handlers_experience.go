@@ -36,7 +36,7 @@ type CharacterManifest struct {
 
 func builtinCharacter() CharacterManifest {
 	return CharacterManifest{
-		ID: "default", Name: "SideEye", Voice: "dry_wit", Skin: pet.SkinVector, Canvas: 512,
+		ID: "default", Name: "SideEye", Voice: "dry_wit", Skin: "builtin", Canvas: 512,
 		HoldMS: map[string]int{"side_eye": 1500, "curious": 4000}, Source: "builtin",
 	}
 }

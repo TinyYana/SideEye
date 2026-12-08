@@ -1,6 +1,7 @@
 package pet
 
 import (
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 )
 
@@ -32,68 +34,7 @@ func advance(r CharacterRenderer, in RenderInput, total time.Duration) []Frame {
 
 func restInput(m Mood) RenderInput { return RenderInput{Mood: m, ReduceMotion: true} }
 
-func TestVectorRestFrameOnGrid(t *testing.T) {
-	f := NewVectorRenderer(1).Render(restInput(Calm))
-	if len(f.Ops) == 0 {
-		t.Fatal("沒有繪製指令")
-	}
-	for i, o := range f.Ops {
-		vals := []float32{o.R.X, o.R.Y, o.R.W, o.R.H, o.X2, o.Y2}
-		for _, p := range o.Pts {
-			vals = append(vals, p.X, p.Y)
-			if p.X < 32 || p.Y < 32 || p.X > CanvasSize-32 || p.Y > CanvasSize-32 {
-				t.Errorf("op[%d]（%s）折線頂點 %v 超出 32 單位安全邊", i, o.Name, p)
-			}
-		}
-		for _, v := range vals {
-			if math.Mod(float64(v), 4) != 0 {
-				t.Errorf("op[%d]（%s）座標 %v 不在 4 的格線上：%+v", i, o.Name, v, o)
-			}
-		}
-		if o.Kind == OpPolyline {
-			continue
-		}
-		if o.R.X < 32 || o.R.Y < 32 || o.R.X+o.R.W > CanvasSize-32 || o.R.Y+o.R.H > CanvasSize-32 {
-			t.Errorf("op[%d]（%s）超出 32 單位安全邊：%+v", i, o.Name, o)
-		}
-	}
-}
-
-// pupils 取出瞳孔（Fill 為 ink 的小圓）的中心。
-func pupils(f Frame) []Point {
-	var out []Point
-	for _, o := range f.Ops {
-		if o.Name == "pupil" {
-			out = append(out, Point{o.R.X + o.R.W/2, o.R.Y + o.R.H/2})
-		}
-	}
-	return out
-}
-
-func TestVectorMoodsAreDistinct(t *testing.T) {
-	calm := NewVectorRenderer(1).Render(restInput(Calm))
-	side := NewVectorRenderer(1).Render(restInput(SideEye))
-	cur := NewVectorRenderer(1).Render(restInput(Curious))
-	alert := NewVectorRenderer(1).Render(RenderInput{Mood: Alert, ReduceMotion: true, Accent: TokTomato9})
-	pc, ps, pu := pupils(calm), pupils(side), pupils(cur)
-	if len(pc) != 2 || len(ps) != 2 || len(pu) != 2 {
-		t.Fatalf("瞳孔數量不符：%d %d %d", len(pc), len(ps), len(pu))
-	}
-	if ps[0].X <= pc[0].X {
-		t.Error("side_eye 瞳孔應偏向一側")
-	}
-	if pu[0].Y >= pc[0].Y {
-		t.Error("curious 瞳孔應偏上")
-	}
-	if len(named(calm, "lid")) != 0 || len(named(side, "lid")) != 2 {
-		t.Error("side_eye 應有上眼瞼，calm 不應有")
-	}
-	if len(named(alert, "ahoge")) != 1 || len(named(alert, "badge")) != 1 || len(named(calm, "badge")) != 0 {
-		t.Error("alert 才有警示徽記，且每個 mood 都有呆毛")
-	}
-}
-
-// named 取出某部位標籤的全部 Op。
+// named 取出某元件標籤的全部 Op。
 func named(f Frame, name string) []Op {
 	var out []Op
 	for _, o := range f.Ops {
@@ -104,202 +45,123 @@ func named(f Frame, name string) []Op {
 	return out
 }
 
-// settled 讓 renderer 在固定 mood 下跑到淡入與彈跳結束，回傳最後一幀。
-func settled(r CharacterRenderer, in RenderInput) Frame {
-	var f Frame
-	in.Delta = 50 * time.Millisecond
-	for i := 0; i < 20; i++ {
-		f = r.Render(in)
+func TestOrbRendererMinimalGeometryOnly(t *testing.T) {
+	banned := map[string]bool{
+		"head": true, "hair": true, "bang": true, "ear": true, "eye": true,
+		"pupil": true, "catchlight": true, "lid": true, "lidline": true,
+		"brow": true, "mouth": true, "cheek": true, "ahoge": true,
+		"torso": true, "collar": true, "lapel": true, "hand": true, "shoe": true, "badge": true,
 	}
-	return f
-}
+	allowed := map[string]bool{"orb": true, "status_ring": true, "status_dot": true}
 
-// alert 不能用語意色包住眼眶：任何 Op 的外框都不得是語意色，語意色只出現在小徽記的填色。
-func TestAlertHasNoSemanticEyeRing(t *testing.T) {
-	f := settled(NewVectorRenderer(1), RenderInput{Mood: Alert, Accent: TokTomato9})
-	for _, o := range f.Ops {
-		if o.Stroke == TokTomato9 || o.Stroke == TokAmber9 || o.Stroke == TokCyan9 {
-			t.Errorf("%s 的外框用了語意色 %s", o.Name, o.Stroke)
+	inputs := []RenderInput{
+		{Mood: Calm, ReduceMotion: true},
+		{Mood: SideEye, ReduceMotion: true},
+		{Mood: Curious, ReduceMotion: true, Talking: true, Delta: 80 * time.Millisecond},
+		{Mood: Alert, ReduceMotion: true, Accent: TokTomato9},
+		{Mood: Calm, Sleeping: true},
+	}
+	r := NewOrbRenderer(1)
+	if r.Name() != "orb" {
+		t.Fatalf("OrbRenderer.Name() = %q, want orb", r.Name())
+	}
+	for _, in := range inputs {
+		f := r.Render(in)
+		if len(f.Ops) != 3 {
+			t.Fatalf("%+v: want 3 minimal orb ops, got %d", in, len(f.Ops))
 		}
-		if o.Name == "eye" && (o.Stroke != TokInk || o.StrokeW != eyeLineW) {
-			t.Errorf("alert 眼眶應與其他 mood 相同（墨線 %d），實際 %s/%v", eyeLineW, o.Stroke, o.StrokeW)
+		if len(f.Retain) != 0 {
+			t.Fatalf("%+v: OrbRenderer must retain 0 sprites, got %v", in, f.Retain)
 		}
-	}
-	badge := named(f, "badge")
-	if len(badge) != 1 || badge[0].Fill != TokTomato9 || badge[0].R.W > 64 {
-		t.Errorf("警示徽記應為小巧的語意色圓點：%+v", badge)
-	}
-	brows := named(f, "brow")
-	if len(brows) != 2 || brows[0].StrokeW < 8 || brows[0].Pts[0].Y >= brows[0].Pts[2].Y {
-		t.Errorf("alert 需要兩道內側下壓的粗眉：%+v", brows)
-	}
-}
-
-// side_eye 鎖定水平側視：游標再怎麼往上拉，瞳孔的 Y 也不動；方向固定朝右。
-func TestSideEyeLocksHorizontalGaze(t *testing.T) {
-	base := pupils(settled(NewVectorRenderer(1), RenderInput{Mood: SideEye, ReduceMotion: true}))
-	calm := pupils(settled(NewVectorRenderer(1), RenderInput{Mood: Calm, ReduceMotion: true}))
-	for _, ptr := range []Point{{256, -4000}, {-4000, -4000}, {4000, -4000}, {256, 4000}, {0, 0},
-		{-4000, 176}, {4000, 176}, {-4000, 4000}, {4000, 4000}} { // 極左、極右（含水平中線與對角）
-		r := NewVectorRenderer(1)
-		got := pupils(settled(r, RenderInput{Mood: SideEye, ReduceMotion: true, HasPointer: true, Pointer: ptr}))
-		for i := range got {
-			if got[i] != base[i] {
-				t.Fatalf("游標 %v 不應改變 side_eye 視線：%v 對 %v", ptr, got[i], base[i])
+		for _, o := range f.Ops {
+			if o.Kind != OpRect || o.R.W != o.R.H || o.Radius != o.R.W/2 {
+				t.Fatalf("OrbRenderer must emit circular OpRect only: %+v", o)
 			}
-			if got[i].Y != calm[i].Y {
-				t.Errorf("side_eye 瞳孔 Y=%v 應與水平中線 %v 相同", got[i].Y, calm[i].Y)
-			}
-			if got[i].X-calm[i].X < 10 {
-				t.Errorf("side_eye 應清楚朝右看，位移只有 %v", got[i].X-calm[i].X)
+			if banned[o.Name] || !allowed[o.Name] {
+				t.Fatalf("unexpected orb op name %q", o.Name)
 			}
 		}
-	}
-}
-
-// calm 的瞳孔永遠離眼眶有舒適餘裕：不論游標在哪個極端（含方形對角線），瞳孔邊緣到眼眶至少 10 單位。
-func TestCalmPupilKeepsRimMargin(t *testing.T) {
-	rest := pupils(NewVectorRenderer(1).Render(restInput(Calm)))
-	for _, ptr := range []Point{{-4000, -4000}, {4000, -4000}, {-4000, 4000}, {4000, 4000}, {0, 0}, {512, 176}} {
-		got := pupils(settled(NewVectorRenderer(1), RenderInput{Mood: Calm, ReduceMotion: true, HasPointer: true, Pointer: ptr}))
-		for i, p := range got {
-			off := math.Hypot(float64(p.X-rest[i].X), float64(p.Y-rest[i].Y))
-			if gap := eyeBox/2 - pupilD/2 - off; gap < 10 {
-				t.Errorf("游標 %v：瞳孔邊緣離眼眶只有 %.1f", ptr, gap)
-			}
-			if off < 1 && (ptr != Point{0, 0}) && ptr.X != 512 {
-				t.Errorf("游標 %v：calm 仍應柔和跟隨", ptr)
-			}
+		orb := named(f, "orb")
+		if len(orb) != 1 || orb[0].Fill != TokBubbleBg || orb[0].Stroke != TokBubbleEdge {
+			t.Fatalf("orb base must use dark Radix palette: %+v", orb)
 		}
 	}
 }
 
-// 任何 mood、任何游標位置，瞳孔都在眼眶內並保留餘裕（圓形限幅，不沿方形角落跑出去）。
-func TestPupilNeverLeavesEye(t *testing.T) {
-	for _, m := range []Mood{Calm, SideEye, Curious, Alert} {
-		for _, ptr := range []Point{{-4000, -4000}, {4000, 4000}, {-4000, 4000}, {4000, -4000}} {
-			f := settled(NewVectorRenderer(1), RenderInput{Mood: m, ReduceMotion: true, HasPointer: true, Pointer: ptr})
-			eyes, ps := named(f, "eye"), named(f, "pupil")
-			for i := range ps {
-				ec := Point{eyes[i].R.X + eyes[i].R.W/2, eyes[i].R.Y + eyes[i].R.H/2}
-				pc := Point{ps[i].R.X + ps[i].R.W/2, ps[i].R.Y + ps[i].R.H/2}
-				if far := math.Hypot(float64(pc.X-ec.X), float64(pc.Y-ec.Y)) + float64(ps[i].R.W/2); far > float64(eyes[i].R.W/2)-float64(pupilMargin)+0.01 {
-					t.Errorf("%s 游標 %v：瞳孔超出眼眶餘裕（%.1f）", m, ptr, far)
-				}
-			}
+func TestOrbMoodsAreDistinct(t *testing.T) {
+	r := NewOrbRenderer(1)
+	wantDot := map[Mood]Token{
+		Calm:    TokSlate11,
+		SideEye: TokCyan9,
+		Curious: TokAmber9,
+		Alert:   TokTomato9,
+	}
+	for m, tok := range wantDot {
+		f := r.Render(RenderInput{Mood: m, ReduceMotion: true, Accent: TokTomato9, Delta: 200 * time.Millisecond})
+		dot := named(f, "status_dot")
+		ring := named(f, "status_ring")
+		if len(dot) != 1 || dot[0].Fill != tok || len(ring) != 1 || ring[0].Stroke != tok {
+			t.Fatalf("%s: want token %s, dot=%+v ring=%+v", m, tok, dot, ring)
 		}
 	}
-}
-
-// 每顆睜開的眼睛都有兩個白色高光，位置跟著瞳孔。
-func TestEyesHaveCatchlights(t *testing.T) {
-	for _, m := range []Mood{Calm, SideEye, Curious, Alert} {
-		f := settled(NewVectorRenderer(1), RenderInput{Mood: m, ReduceMotion: true})
-		if got := len(named(f, "catchlight")); got != 4 {
-			t.Errorf("%s：高光 %d 個，需要每眼 2 個共 4 個", m, got)
-		}
-		for _, o := range named(f, "catchlight") {
-			if o.Fill != TokEyeWhite {
-				t.Errorf("%s：高光應為白色", m)
-			}
-		}
+	// Alert 使用傳入的 Accent；未傳時退回 TokTomato9。
+	fCustom := NewOrbRenderer(1).Render(RenderInput{Mood: Alert, ReduceMotion: true, Accent: TokCyan9})
+	if dot := named(fCustom, "status_dot"); dot[0].Fill != TokCyan9 {
+		t.Fatalf("Alert with custom Accent: got %s, want %s", dot[0].Fill, TokCyan9)
 	}
-}
-
-// 新造型的辨識要素：頭髮、瀏海、耳、臉頰、領口與呆毛都在，且是髮色而不是光頭灰方塊。
-func TestVectorHasCharacterSilhouette(t *testing.T) {
-	f := NewVectorRenderer(1).Render(restInput(Calm))
-	for _, name := range []string{"hair", "bang", "ear", "cheek", "collar", "lapel", "ahoge", "brow", "hand", "shoe", "torso"} {
-		if len(named(f, name)) == 0 {
-			t.Errorf("缺少部位 %s", name)
-		}
-	}
-	if h := named(f, "hair")[0]; h.Fill != TokHair || h.R.W <= named(f, "head")[0].R.W {
-		t.Errorf("髮型應比臉寬並使用髮色：%+v", h)
-	}
-	if len(named(f, "bang")) < 4 {
-		t.Error("瀏海需要參差的多段輪廓")
-	}
-}
-
-// 呆毛隨警覺度豎起：alert 的尖端比 calm 高。
-func TestAhogeRisesOnAlert(t *testing.T) {
-	tip := func(m Mood) float32 {
-		return named(settled(NewVectorRenderer(1), RenderInput{Mood: m, ReduceMotion: true}), "ahoge")[0].Pts[3].Y
-	}
-	if tip(Alert) >= tip(Calm) {
-		t.Errorf("alert 呆毛 %v 應高於 calm %v", tip(Alert), tip(Calm))
-	}
-}
-
-func mouthHeight(f Frame) float32 { return named(f, "mouth")[0].R.H }
-
-func TestVectorTalkingMouthCycles(t *testing.T) {
-	r := NewVectorRenderer(1)
-	in := RenderInput{Mood: Curious, Talking: true, Delta: 40 * time.Millisecond}
-	lo, hi := float32(1e9), float32(0)
-	for i := 0; i < 40; i++ {
-		h := mouthHeight(r.Render(in))
-		lo, hi = min(lo, h), max(hi, h)
-	}
-	if hi-lo < 4 {
-		t.Errorf("說話時嘴型沒有開合：%v 至 %v", lo, hi)
-	}
-	in.Talking = false
-	var h float32
-	for i := 0; i < 40; i++ {
-		h = mouthHeight(r.Render(in))
-	}
-	if want := faceFor(Curious).mouthH; math.Abs(float64(h-want*1.0)) > 0.51 {
-		t.Errorf("停止說話後嘴型應回到 %v，實際 %v", want, h)
+	fSleep := NewOrbRenderer(1).Render(RenderInput{Mood: Calm, Sleeping: true})
+	if fSleep.Next != 0 || named(fSleep, "orb")[0].Alpha >= 1 {
+		t.Fatalf("Sleeping orb should be static and dimmed: %+v", fSleep)
 	}
 }
 
 func TestPointerFollowAndRecenter(t *testing.T) {
-	r := NewVectorRenderer(1)
+	c := newCounting()
+	r := NewSpriteRenderer(c.load, 1)
 	in := RenderInput{Mood: Calm, ReduceMotion: false, HasPointer: true, Pointer: Point{512, 192}, Delta: 16 * time.Millisecond}
-	base := pupils(NewVectorRenderer(1).Render(restInput(Calm)))[0]
-	var p Point
+	base := NewSpriteRenderer(c.load, 1).Render(restInput(Calm)).Ops[0].R.X
+	var x float32
 	for i := 0; i < 60; i++ {
-		p = pupils(r.Render(in))[0]
+		x = r.Render(in).Ops[0].R.X
 	}
-	if p.X-base.X < 4 {
-		t.Errorf("瞳孔沒有追隨游標：%v 對 %v", p, base)
+	if x-base < 2 {
+		t.Errorf("Sprite 沒有追隨游標：%v 對 %v", x, base)
 	}
 	in.HasPointer = false
 	for i := 0; i < 120; i++ {
-		p = pupils(r.Render(in))[0]
+		x = r.Render(in).Ops[0].R.X
 	}
-	if math.Abs(float64(p.X-base.X)) > 0.5 {
-		t.Errorf("游標消失後瞳孔應回中：%v 對 %v", p, base)
+	if math.Abs(float64(x-base)) > 0.25 {
+		t.Errorf("游標消失後應回中：%v 對 %v", x, base)
 	}
 }
 
 func TestBlinkTimingAndDuration(t *testing.T) {
-	r := NewVectorRenderer(7)
+	c := newCounting()
+	r := NewSpriteRenderer(c.load, 7)
 	in := RenderInput{Mood: Calm, Delta: ActiveInterval}
 	var start, end time.Duration
 	for at := time.Duration(0); at < 8*time.Second; at += ActiveInterval {
 		f := r.Render(in)
-		if blinking(f) {
+		if len(f.Ops) > 0 && f.Ops[0].Name == "blink" {
 			if start == 0 {
 				start = at
 			}
 			end = at
 		}
 	}
-	if start < blinkMin-ActiveInterval || start > blinkMax+ActiveInterval {
+	if start < blinkMin-ActiveInterval || start > blinkMax+100*time.Millisecond {
 		t.Errorf("眨眼起點 %v 不在 3 至 7 秒內", start)
 	}
-	if d := end - start; d < 150*time.Millisecond || d > 260*time.Millisecond {
-		t.Errorf("眨眼持續 %v，預期約 210ms", d)
+	// SpriteRenderer 在 st.blink >= 0.5 期間切換為 blink 差分圖（210ms 的後半閉合＋前半睜開 ≈ 105ms）。
+	if d := end - start; d < 64*time.Millisecond || d > 160*time.Millisecond {
+		t.Errorf("blink 差分顯示持續 %v，預期約 105ms", d)
 	}
 }
 
-func blinking(f Frame) bool { return len(named(f, "lid")) > 0 }
-
 func TestIdleFrameBudget(t *testing.T) {
-	r := NewVectorRenderer(3)
+	c := newCounting()
+	r := NewSpriteRenderer(c.load, 3)
 	frames := advance(r, RenderInput{Mood: Calm, HasPointer: true, Pointer: Point{400, 200}}, 20*time.Second)
 	fps := float64(len(frames)) / 20
 	t.Logf("待機 %.1f FPS", fps)
@@ -314,7 +176,8 @@ func TestIdleFrameBudget(t *testing.T) {
 }
 
 func TestReduceMotionStopsBreathingAndSleepsBetweenBlinks(t *testing.T) {
-	r := NewVectorRenderer(3)
+	c := newCounting()
+	r := NewSpriteRenderer(c.load, 3)
 	f := r.Render(RenderInput{Mood: Calm, ReduceMotion: true, Delta: time.Second})
 	if f.Next < time.Second {
 		t.Errorf("減少動態時待機應睡到下次眨眼，Next=%v", f.Next)
@@ -325,61 +188,65 @@ func TestReduceMotionStopsBreathingAndSleepsBetweenBlinks(t *testing.T) {
 		t.Error("減少動態時不應有呼吸縮放")
 	}
 	g := r.Render(RenderInput{Mood: Alert, ReduceMotion: true, Delta: ActiveInterval})
-	if g.Ops[0].R.Y != a.Ops[0].R.Y {
+	if g.Ops[len(g.Ops)-1].R.Y != a.Ops[0].R.Y {
 		t.Error("減少動態時不應彈跳或位移")
 	}
 }
 
 func TestBreathScalesFromBaseline(t *testing.T) {
-	r := NewVectorRenderer(3)
-	top := func(f Frame) float32 { return named(f, "head")[0].R.Y }
-	rest := top(r.Render(RenderInput{Mood: Calm}))
+	c := newCounting()
+	r := NewSpriteRenderer(c.load, 3)
+	rest := r.Render(RenderInput{Mood: Calm}).Ops[0].R
 	var f Frame
 	for at := time.Duration(0); at < breathPeriod/2; at += 100 * time.Millisecond {
 		f = r.Render(RenderInput{Mood: Calm, Delta: 100 * time.Millisecond})
 	}
-	if top(f) >= rest {
-		t.Errorf("吸氣到頂時頭部應上移：%v 對 %v", top(f), rest)
+	cur := f.Ops[0].R
+	if cur.Y >= rest.Y || cur.H <= rest.H {
+		t.Errorf("吸氣到頂時應向上伸展：%v 對 %v", cur, rest)
 	}
-	if got := rest - top(f); got > 8 {
+	if got := rest.Y - cur.Y; got > 10 {
 		t.Errorf("呼吸位移 %v 超過 1.5%% 縮放的預期", got)
 	}
 }
 
 func TestBounceOnEscalationOnly(t *testing.T) {
-	r := NewVectorRenderer(3)
+	c := newCounting()
+	r := NewSpriteRenderer(c.load, 3)
 	r.Render(RenderInput{Mood: Calm})
 	r.Render(RenderInput{Mood: Curious, Delta: 60 * time.Millisecond})
 	ys := map[float32]bool{}
 	for i := 0; i < 15; i++ {
-		ys[named(r.Render(RenderInput{Mood: Curious, Delta: 16 * time.Millisecond}), "head")[0].R.Y] = true
+		f := r.Render(RenderInput{Mood: Curious, Delta: 16 * time.Millisecond})
+		ys[f.Ops[len(f.Ops)-1].R.Y] = true
 	}
 	if len(ys) < 5 {
 		t.Error("升到 curious 應有彈跳位移")
 	}
-	r2 := NewVectorRenderer(3)
+	r2 := NewSpriteRenderer(c.load, 3)
 	r2.Render(RenderInput{Mood: Alert})
 	r2.Render(RenderInput{Mood: Calm, Delta: time.Second}) // 降級不彈跳
 	f := r2.Render(RenderInput{Mood: Calm, Delta: time.Second})
 	g := r2.Render(RenderInput{Mood: Calm, Delta: 10 * time.Millisecond})
-	if math.Abs(float64(named(f, "head")[0].R.Y-named(g, "head")[0].R.Y)) > 1 {
+	if math.Abs(float64(f.Ops[0].R.Y-g.Ops[0].R.Y)) > 1 {
 		t.Error("降級不應彈跳")
 	}
 }
 
 func TestSleepingIsStatic(t *testing.T) {
-	r := NewVectorRenderer(3)
+	c := newCounting()
+	r := NewSpriteRenderer(c.load, 3)
 	f := r.Render(RenderInput{Mood: Calm, Sleeping: true, Delta: time.Second})
 	if f.Next != 0 {
 		t.Errorf("sleep 不應排程更新，Next=%v", f.Next)
 	}
-	if !blinking(f) || len(pupils(f)) != 0 {
-		t.Error("sleep 應為閉眼")
+	if len(f.Ops) != 1 || f.Ops[0].Name != "sleep" {
+		t.Errorf("sleep 應顯示 sleep 差分：%+v", f.Ops)
 	}
 }
 
 func TestDeltaIsClamped(t *testing.T) {
-	r := NewVectorRenderer(3)
+	r := NewOrbRenderer(3)
 	r.Render(RenderInput{Mood: Calm})
 	r.Render(RenderInput{Mood: Calm, Delta: 24 * time.Hour})
 	if r.a.elapsed > MaxDelta {
@@ -430,7 +297,7 @@ func TestLoadRendererSprite(t *testing.T) {
 	}
 }
 
-func TestLoadRendererFallsBackGracefully(t *testing.T) {
+func TestLoadRendererFallsBackGracefullyToEmbeddedSprite(t *testing.T) {
 	cases := map[string]func(t *testing.T, dir string){
 		"missing frame": func(t *testing.T, dir string) { os.Remove(filepath.Join(dir, "alert.png")) },
 		"corrupt frame": func(t *testing.T, dir string) {
@@ -448,17 +315,25 @@ func TestLoadRendererFallsBackGracefully(t *testing.T) {
 		"bad json":    func(t *testing.T, dir string) { os.WriteFile(filepath.Join(dir, "character.json"), []byte("{"), 0o644) },
 		"no json":     func(t *testing.T, dir string) { os.Remove(filepath.Join(dir, "character.json")) },
 		"missing dir": func(t *testing.T, dir string) { os.RemoveAll(dir) },
+		"vector skin": func(t *testing.T, dir string) {
+			os.WriteFile(filepath.Join(dir, "character.json"), []byte(`{"schema":1,"id":"x","name":"X","voice":"dry_wit","canvas":512,"skin":"vector_eyes"}`), 0o644)
+		},
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
 			dir := spriteDir(t)
 			mutate(t, dir)
 			l := LoadRenderer(dir, 1)
-			if l.Renderer == nil || l.Renderer.Name() != "vector" || !l.FellBack || l.Err == nil || l.Character == nil {
-				t.Fatalf("應優雅退回向量皮膚並說明原因：%+v", l)
+			sr, ok := l.Renderer.(*SpriteRenderer)
+			if !ok || l.Renderer.Name() != "sprite" || !l.FellBack || l.Err == nil || l.Character == nil || l.Character.ID != "default" {
+				t.Fatalf("應退回內嵌 PR #11 預設角色包並說明原因：%+v", l)
 			}
-			if f := l.Renderer.Render(RenderInput{Mood: Alert}); len(f.Ops) == 0 {
-				t.Error("退回後仍要能繪製")
+			if len(sr.cache) != 0 {
+				t.Fatalf("退回內嵌角色包啟動時不應預先解碼像素：%d", len(sr.cache))
+			}
+			f := l.Renderer.Render(RenderInput{Mood: Alert})
+			if len(f.Ops) == 0 || f.Ops[0].Kind != OpSprite || f.Ops[0].Image == nil || len(f.Retain) > maxResident {
+				t.Fatalf("退回內嵌角色包後應正常繪製差分圖：%+v", f)
 			}
 		})
 	}
@@ -473,14 +348,38 @@ func mustRead(t *testing.T, path string) []byte {
 	return b
 }
 
-func TestLoadRendererWithoutAssetsNeverFails(t *testing.T) {
+func TestLoadRendererDefaultUsesEmbeddedSprite(t *testing.T) {
 	l := LoadRenderer("", 1)
-	if l.FellBack || l.Err != nil || l.Renderer.Name() != "vector" {
-		t.Fatalf("無外部資產時應直接使用向量保底：%+v", l)
+	sr, ok := l.Renderer.(*SpriteRenderer)
+	if !ok || l.FellBack || l.Err != nil || l.Renderer.Name() != "sprite" || l.Character == nil || l.Character.ID != "default" {
+		t.Fatalf("未指定 --character 時應直接啟用內嵌 PR #11 預設角色包：%+v", l)
+	}
+	if !sr.hasTalk || l.Character.Frames["talk"] != "talk_open.png" || l.Character.Frames["smug"] != "smug.png" {
+		t.Fatalf("內嵌預設角色包應保留 talk 與 smug 鍵：%+v", l.Character.Frames)
+	}
+	if len(sr.cache) != 0 {
+		t.Fatalf("啟動時不應常駐像素：%d", len(sr.cache))
 	}
 }
 
-// countingLoader 回傳 512×512 小圖並記錄每個名稱解碼了幾次；fail 內的名稱解碼時失敗。
+func TestLoadRendererExtremeNoImageFallbackUsesOrb(t *testing.T) {
+	brokenFS := fstest.MapFS{"character.json": {Data: []byte(`{bad`)}}
+	for _, tc := range []Loaded{
+		loadRendererWithDefault("", nil, errors.New("no embedded pack"), 1),
+		loadRendererWithDefault("", brokenFS, nil, 1),
+		loadRendererWithDefault(filepath.Join(t.TempDir(), "missing"), brokenFS, nil, 1),
+	} {
+		if tc.Renderer == nil || tc.Renderer.Name() != "orb" || !tc.FellBack || tc.Err == nil {
+			t.Fatalf("極端無圖邊界應退回極簡狀態圓標：%+v", tc)
+		}
+		f := tc.Renderer.Render(RenderInput{Mood: Alert, Accent: TokTomato9})
+		if len(f.Ops) != 3 || len(f.Retain) != 0 || f.Ops[0].Name != "orb" {
+			t.Fatalf("極端無圖邊界只應繪製極簡狀態圓標且不常駐畫格：%+v", f)
+		}
+	}
+}
+
+// countingLoader 回傳 1×1 小圖並記錄每個名稱解碼了幾次；fail 內的名稱解碼時失敗。
 type countingLoader struct {
 	loads map[string]int
 	fail  map[string]bool
@@ -565,20 +464,20 @@ func TestSpriteReleasesPreviousPoseAfterCrossfade(t *testing.T) {
 	}
 }
 
-// 執行中某張差分壞了（檔案被刪、截斷）：永久退回向量保底，不 panic、不重試。
+// 執行中某張差分壞了（檔案被刪、截斷）：永久退回極簡狀態圓標，不 panic、不重試。
 func TestSpriteFallsBackWhenLoadFailsAtRuntime(t *testing.T) {
 	c := newCounting()
 	s := NewSpriteRenderer(c.load, 1)
 	s.Render(restInput(Calm))
 	c.fail["alert"] = true
 	f := s.Render(RenderInput{Mood: Alert, Delta: 20 * time.Millisecond})
-	if s.Name() != "vector" || s.Err() == nil || len(f.Ops) == 0 || len(s.cache) != 0 {
-		t.Fatalf("應退回向量：name=%s err=%v ops=%d", s.Name(), s.Err(), len(f.Ops))
+	if s.Name() != "orb" || s.Err() == nil || len(f.Ops) == 0 || len(s.cache) != 0 || len(f.Retain) != 0 {
+		t.Fatalf("應退回極簡狀態圓標：name=%s err=%v ops=%d retain=%v", s.Name(), s.Err(), len(f.Ops), f.Retain)
 	}
 	before := c.total()
 	for i := 0; i < 5; i++ {
-		if g := s.Render(RenderInput{Mood: Curious, Delta: 20 * time.Millisecond}); len(g.Ops) == 0 {
-			t.Fatal("退回後仍要能繪製")
+		if g := s.Render(RenderInput{Mood: Curious, Delta: 20 * time.Millisecond}); len(g.Ops) == 0 || g.Ops[0].Name != "orb" {
+			t.Fatal("退回後仍要能繪製極簡狀態圓標")
 		}
 	}
 	if c.total() != before {
@@ -588,8 +487,8 @@ func TestSpriteFallsBackWhenLoadFailsAtRuntime(t *testing.T) {
 
 func TestSpriteNilImageFallsBack(t *testing.T) {
 	s := NewSpriteRenderer(func(string) (image.Image, error) { return nil, nil }, 1)
-	if f := s.Render(restInput(Calm)); len(f.Ops) == 0 || s.Name() != "vector" {
-		t.Error("載入器回傳 nil 圖應退回向量")
+	if f := s.Render(restInput(Calm)); len(f.Ops) == 0 || s.Name() != "orb" || len(f.Retain) != 0 {
+		t.Error("載入器回傳 nil 圖應退回極簡狀態圓標")
 	}
 }
 
@@ -608,7 +507,7 @@ func TestLoadRendererSpriteIsLazy(t *testing.T) {
 	}
 }
 
-// 啟動驗證後才有人刪掉或截斷差分：第一次用到時退回向量，而不是 panic。
+// 啟動驗證後才有人刪掉或截斷差分：第一次用到時退回極簡狀態圓標，而不是 panic。
 func TestLoadRendererSpriteSurvivesFileDamageAfterStartup(t *testing.T) {
 	dir := spriteDir(t)
 	l := LoadRenderer(dir, 1)
@@ -616,8 +515,8 @@ func TestLoadRendererSpriteSurvivesFileDamageAfterStartup(t *testing.T) {
 	os.Remove(filepath.Join(dir, "curious.png"))
 	l.Renderer.Render(restInput(Calm))
 	f := l.Renderer.Render(RenderInput{Mood: Curious, Delta: 20 * time.Millisecond})
-	if l.Renderer.Name() != "vector" || len(f.Ops) == 0 {
-		t.Errorf("應退回向量：%s", l.Renderer.Name())
+	if l.Renderer.Name() != "orb" || len(f.Ops) == 0 || len(f.Retain) != 0 {
+		t.Errorf("應退回極簡狀態圓標：%s ops=%d retain=%v", l.Renderer.Name(), len(f.Ops), f.Retain)
 	}
 }
 

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -488,9 +490,9 @@ func TestCharacterManifestAndAssetServing(t *testing.T) {
 		}
 	}
 
-	// 角色包損壞或缺圖時退回內建向量皮膚，不丟錯。
+	// 角色包損壞或缺圖時退回內建保底設定，不丟錯。
 	broken := loadCharacterManifest(fstest.MapFS{"character.json": {Data: []byte(`{"schema":1,"id":"x","name":"x","voice":"dry_wit","canvas":512,"skin":"png","frames":{"calm":"calm.png"}}`)}})
-	if broken.Source != "builtin" || broken.Skin != pet.SkinVector || len(broken.Frames) != 0 {
+	if broken.Source != "builtin" || broken.Skin != "builtin" || len(broken.Frames) != 0 {
 		t.Fatalf("broken pack manifest = %+v", broken)
 	}
 	if got := loadCharacterManifest(nil); got.Source != "builtin" {
@@ -520,8 +522,13 @@ func TestLiveRemediateNotConvergedWhenReviewFails(t *testing.T) {
 }
 
 func TestCharacterManifestFindsKeshinModel(t *testing.T) {
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, pet.CanvasSize, pet.CanvasSize))); err != nil {
+		t.Fatal(err)
+	}
 	pack := fstest.MapFS{
-		"character.json":    {Data: []byte(`{"schema":1,"id":"x","name":"x","voice":"dry_wit","canvas":512,"skin":"vector_eyes"}`)},
+		"character.json":    {Data: []byte(`{"schema":1,"id":"x","name":"x","voice":"dry_wit","canvas":512,"skin":"png","frames":{"calm":"a.png","curious":"a.png","side_eye":"a.png","alert":"a.png","blink":"a.png","sleep":"a.png"}}`)},
+		"a.png":             {Data: buf.Bytes()},
 		"keshin/model.json": {Data: []byte(`{"schema":1,"size":[512,512],"layers":[],"base":[],"expressions":{}}`)},
 	}
 	m := loadCharacterManifest(pack)

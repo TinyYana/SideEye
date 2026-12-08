@@ -39,7 +39,7 @@ func parseResident(name string, defaultGUI bool, args []string, stderr io.Writer
 	fs.StringVar(&o.socket, "socket", "", "改用 UDS 路徑（預設綁 127.0.0.1 隨機埠）")
 	fs.StringVar(&o.dbPath, "db", config.Path("sideeye.db"), "SQLite 資料庫路徑")
 	fs.Int64Var(&o.reviewEvery, "review-every", pipeline.DefaultReviewEvery, "Stage 2 每幾步審查一次")
-	fs.StringVar(&o.character, "character", "", "角色包目錄（預設為內建向量皮膚；PNG 載入失敗會退回向量皮膚）")
+	fs.StringVar(&o.character, "character", "", "角色包目錄（預設與載入失敗皆使用內嵌預設角色包）")
 	fs.StringVar(&o.notesDir, "notes-dir", "", "歸檔匯出 Markdown 的目錄（預設為資料目錄下的 notes）")
 	fs.StringVar(&o.candidates, "regressions-dir", "", "誤報回歸候選的目錄（預設為資料目錄下的 regressions）")
 	pet := fs.Bool("pet", false, "啟動桌寵 GUI")

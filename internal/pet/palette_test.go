@@ -41,17 +41,3 @@ func TestBubblePaletteContrast(t *testing.T) {
 		t.Errorf("氣泡底色對白色桌面只有 %.2f", c)
 	}
 }
-
-// 角色不能再是灰白方塊：髮色與膚色、服裝彼此要有明確差異，眼白高光在瞳孔上清楚。
-func TestCharacterPaletteIsDistinct(t *testing.T) {
-	skin, hair, outfit, ink := Resolve(TokSkin, false), Resolve(TokHair, false), Resolve(TokOutfit, false), Resolve(TokInk, false)
-	if c := Contrast(skin, hair); c < 5 {
-		t.Errorf("髮色與膚色對比 %.2f", c)
-	}
-	if c := Contrast(Resolve(TokEyeWhite, false), ink); c < 12 {
-		t.Errorf("高光與瞳孔對比 %.2f", c)
-	}
-	if skin == outfit || hair == outfit || skin == Resolve(TokSlate12, true) {
-		t.Error("膚、髮、服裝應是不同色")
-	}
-}

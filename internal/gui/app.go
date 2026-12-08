@@ -178,7 +178,11 @@ func (a *App) build() {
 
 	a.petWin.ShowInactive() // 事件都註冊完才顯示，且不取焦點
 	if l := a.opts.Loaded; l.FellBack {
-		fmt.Fprintf(a.opts.Log, "sideeye: 角色包載入失敗，改用向量保底皮膚：%v\n", l.Err)
+		target := "內嵌預設角色包"
+		if l.Renderer != nil && l.Renderer.Name() == "orb" {
+			target = "極簡狀態圓標"
+		}
+		fmt.Fprintf(a.opts.Log, "sideeye: 角色包載入失敗，改用%s：%v\n", target, l.Err)
 	}
 
 	a.drain()

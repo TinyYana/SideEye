@@ -11,10 +11,10 @@ import (
 // 它不認識視窗、mygo 或檔案系統；時間由 RenderInput.Delta 傳入，所以測試不需 sleep，
 // 也不依賴牆上時鐘。實作者各自維護動畫狀態，同一個實例只由一個視窗的繪製執行緒呼叫。
 //
-// 目前的實作：VectorRenderer（免圖檔的 Q 版向量保底皮膚）與 SpriteRenderer（6 張 512×512 差分 PNG）。
+// 目前的實作：SpriteRenderer（6 張 512×512 差分 PNG，預設與外部失敗保底皆載入內嵌原創角色包）與 OrbRenderer（極端無圖邊界下的極簡幾何狀態圓標）。
 // 若日後擴充原生分件 renderer，須沿用這個介面。Web 分件格式見 docs/SPEC.md 2.4。
 type CharacterRenderer interface {
-	// Name 回傳實作名稱，例如 "vector" 或 "sprite"。
+	// Name 回傳實作名稱，例如 "sprite" 或 "orb"。
 	Name() string
 	// Render 推進動畫 in.Delta，回傳這一幀的繪製指令。
 	Render(in RenderInput) Frame
@@ -39,7 +39,7 @@ type RenderInput struct {
 	ReduceMotion bool
 	// Sleeping 為 true 時完全靜止，Frame.Next 為 0。
 	Sleeping bool
-	// Accent 是 alert 警示徽記的語意色（眼眶一律是墨線）；空值用 amber。
+	// Accent 是 alert 警示狀態的語意色；空值用 amber。
 	Accent Token
 }
 
@@ -49,7 +49,7 @@ type OpKind uint8
 const (
 	OpRect     OpKind = iota // 圓角矩形，W==H 且 Radius==W/2 即為圓
 	OpLine                   // 線段 (X,Y)→(X2,Y2)
-	OpPolyline               // 折線 Pts，圓角端點；眉、呆毛、閉眼與領口用
+	OpPolyline               // 折線 Pts，圓角端點
 	OpSprite                 // 整張差分圖，鋪滿畫布
 )
 
@@ -64,7 +64,7 @@ type Op struct {
 	X2, Y2  float32 // OpLine 終點，起點是 (R.X, R.Y)
 	Pts     []Point // OpPolyline 的頂點，至少 2 個
 	Image   image.Image
-	Name    string // OpSprite 的 frames 鍵；向量皮膚的部位標籤（head、pupil、lid 等），便於測試斷言
+	Name    string // OpSprite 的 frames 鍵；極簡狀態圓標的元件標籤（orb、status_ring、status_dot）
 	Alpha   float32
 }
 
@@ -104,7 +104,7 @@ const (
 	moodBounceMin = 2                      // curious 以上才彈跳（Lv.2）
 )
 
-// anim 是兩種 renderer 共用的動畫核心：呼吸、眨眼、mood 淡入、彈跳、嘴型與游標追隨。
+// anim 是各 renderer 共用的動畫核心：呼吸、眨眼、mood 淡入、彈跳、嘴型與游標追隨。
 type anim struct {
 	rng *rand.Rand
 
@@ -287,6 +287,25 @@ func clamp1(v float32) float32 {
 	return v
 }
 
-func lerp(a, b, t float32) float32 { return a + (b-a)*t }
-
-func sqrt32(v float32) float32 { return float32(math.Sqrt(float64(v))) }
+// finalize 套用呼吸縮放（以畫布底緣為基準的垂直縮放）與彈跳位移。
+func finalize(ops []Op, breath, bounce float32) {
+	if breath == 1 && bounce == 0 {
+		return
+	}
+	const baseline = float32(CanvasSize)
+	y := func(v float32) float32 { return baseline + (v-baseline)*breath - bounce }
+	for i := range ops {
+		o := &ops[i]
+		switch o.Kind {
+		case OpRect, OpSprite:
+			o.R.H *= breath
+			o.R.Y = y(o.R.Y)
+		case OpLine:
+			o.R.Y, o.Y2 = y(o.R.Y), y(o.Y2)
+		case OpPolyline:
+			for j := range o.Pts {
+				o.Pts[j].Y = y(o.Pts[j].Y)
+			}
+		}
+	}
+}
