@@ -267,6 +267,7 @@ func TestRunSetupUsesTempHomes(t *testing.T) {
 	ompHome := filepath.Join(dir, "omp")
 	t.Setenv("CODEX_HOME", codexHome)
 	t.Setenv("OMP_HOME", ompHome)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude"))
 	var out, errb bytes.Buffer
 	if code := run([]string{"setup"}, strings.NewReader(""), &out, &errb); code != 0 {
 		t.Fatalf("setup exit = %d stderr=%q", code, errb.String())
