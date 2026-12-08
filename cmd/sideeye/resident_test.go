@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/TinyYana/SideEye/internal/pipeline"
 	"github.com/TinyYana/SideEye/internal/protocol"
 	"github.com/TinyYana/SideEye/internal/provider"
+	"github.com/TinyYana/SideEye/internal/sqliteuri"
 )
 
 // fakeApp 取代真正的桌寵：測試不開任何視窗，也不搶焦點。
@@ -358,5 +360,49 @@ func TestResidentRunBadCharacterFallsBackToEmbeddedSprite(t *testing.T) {
 	l := app.opts.Loaded
 	if l.Renderer == nil || l.Renderer.Name() != "sprite" || !l.FellBack || l.Err == nil || l.Character == nil || l.Character.ID != "default" {
 		t.Fatalf("壞 --character 應退回內嵌預設角色包並記錄錯誤：%+v", l)
+	}
+}
+
+// --db 含 ?、#、% 時，稽核日誌與帳本都要開到同一個檔案，不能其中一個在 ? 處截斷路徑另建新檔。
+func TestResidentRunURISpecialDBPathUsesOneFile(t *testing.T) {
+	base := isolate(t)
+	t.Setenv(provider.APIKeyEnv, "")
+	dir := filepath.Join(base, "we?ird#dir")
+	db := filepath.Join(dir, "sideeye?x%20#.db")
+	ctx, cancel := context.WithCancel(context.Background())
+	var errb bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- residentRun(ctx, residentOpts{runtimePath: os.Getenv("SIDEEYE_RUNTIME"), dbPath: db, reviewEvery: 6}, &errb)
+	}()
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+	if code := <-done; code != 0 {
+		t.Fatalf("exit = %d；stderr=%s", code, errb.String())
+	}
+	if fi, err := os.Stat(db); err != nil || fi.Size() == 0 {
+		t.Fatalf("資料庫檔案應存在：%v", err)
+	}
+	for _, truncated := range []string{filepath.Join(dir, "sideeye"), filepath.Join(base, "we")} {
+		if _, err := os.Stat(truncated); !os.IsNotExist(err) {
+			t.Fatalf("路徑被截斷，多出 %s", truncated)
+		}
+	}
+	// 同一個檔案同時有稽核日誌（steps）與帳本（ledger_entries）的資料表。
+	dsn, err := sqliteuri.DSN(db, "mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var n int
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name IN ('steps','ledger_entries')`).Scan(&n); err != nil || n != 2 {
+		t.Fatalf("稽核日誌與帳本應在同一個檔案：n=%d err=%v", n, err)
+	}
+	if names := dirNames(t, dir); len(names) < 1 {
+		t.Fatalf("目錄內容 %v", names)
 	}
 }

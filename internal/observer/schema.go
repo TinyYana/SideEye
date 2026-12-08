@@ -149,15 +149,24 @@ func (s *Stage2) validateSignal() error {
 		return errors.New("signal 需要至少一筆 evidence")
 	}
 	for i, e := range s.Evidence {
-		if e.Kind != EvidenceTranscript && e.Kind != EvidenceGitDiff {
-			return fmt.Errorf("evidence[%d].kind %q 需為 transcript 或 git_diff", i, e.Kind)
+		if err := ValidateEvidence(e); err != nil {
+			return fmt.Errorf("evidence[%d]: %w", i, err)
 		}
-		if e.Ref == "" || strings.TrimSpace(e.Quote) == "" {
-			return fmt.Errorf("evidence[%d] 需要 ref 與 quote", i)
-		}
-		if _, ok := quoteForMatch(e); !ok {
-			return fmt.Errorf("evidence[%d].quote 需至少 %d 個非空白字元，且不得只含稽核樣板", i, MinEvidenceQuoteRunes)
-		}
+	}
+	return nil
+}
+
+// ValidateEvidence 檢查單筆證據是否符合 Stage 2 契約：合法 kind、非空 ref 與 quote，
+// quote 扣除稽核樣板後至少 MinEvidenceQuoteRunes 個非空白字元。帳本統計重複觸發時沿用同一規則。
+func ValidateEvidence(e Evidence) error {
+	if e.Kind != EvidenceTranscript && e.Kind != EvidenceGitDiff {
+		return fmt.Errorf("kind %q 需為 transcript 或 git_diff", e.Kind)
+	}
+	if e.Ref == "" || strings.TrimSpace(e.Quote) == "" {
+		return errors.New("需要 ref 與 quote")
+	}
+	if _, ok := quoteForMatch(e); !ok {
+		return fmt.Errorf("quote 需至少 %d 個非空白字元，且不得只含稽核樣板", MinEvidenceQuoteRunes)
 	}
 	return nil
 }

@@ -1,7 +1,7 @@
 # 依賴探針記錄
 
 日期：2026-12-07。平台：darwin/arm64；GUI 實測環境為 darwin/arm64、1920x1080、scale 1、go1.27.3。
-範圍：規格依賴的第三方模組，其真實版本、匯出符號與可編譯性。
+範圍：規格依賴的第三方模組，其真實版本、匯出符號與可編譯性。2026-12-08 起 `cmd/sideeye` 已實際連結 mygo、mygoui（經 `internal/gui`）與 `modernc.org/sqlite`（經 `internal/audit`、`internal/ledger`），第 4 節的數字已照現況更新，探針與 Spike 的歷史結果保留。
 
 驗證程度請照字面讀：符號與編譯已驗證。執行期行為（透明、穿透、記憶體、FPS、Panel 焦點）已在 GUI 實測環境完成，結果與維護者決議見 7.5；Windows 11 尚未實測。
 
@@ -70,16 +70,16 @@ mygo 與 mygoui 要求 `go 1.27.3`，系統 Go 1.26.4 在 `GOTOOLCHAIN=auto`（�
 | `GOOS=linux GOARCH=amd64 go build ./...` | 通過 |
 | `GOOS=darwin GOARCH=arm64 go build ./...` | 通過 |
 
-`scripts/cross-build.sh` 重現上面三個平台。注意 `cmd/sideeye` 目前不引用 mygo，單獨編譯它不能證明 mygo 可用，所以保留 `internal/spike/uiprobe`：它引用 mygo、mygoui、`modernc.org/sqlite`，並使用上表的視窗選項與 `SetInputRegion`、`Panel`、`DragWindow`、`Spring`、`Animate`、`Keyframes`、`ui.Image`。M1 Spike 結束後刪除它，同時 `go mod tidy`。
+`scripts/cross-build.sh` 重現上面三個平台。探針當時的理由是 `cmd/sideeye` 骨架不引用 mygo，單獨編譯它不能證明 mygo 可用；現在 `go list -deps ./cmd/sideeye` 已含 `egoist/mygo`、`Cyenoch/mygoui`、`modernc.org/sqlite` 與 `internal/gui`，三平台編譯本身就涵蓋這些依賴。`internal/spike/uiprobe`（使用視窗選項與 `SetInputRegion`、`Panel`、`DragWindow`、`Spring`、`Animate`、`Keyframes`、`ui.Image`）與 `windowprobe` 仍在樹中，依第 8 節 M2 實機驗證後再統一清理並 `go mod tidy`。
 
 單次建置的檔案大小（含符號表，未 strip）：
 
-| 目標 | `sideeye` | `uiprobe` |
-|---|---|---|
-| darwin/arm64 | 2.5 MB | 23.0 MB |
-| windows/amd64 | 2.6 MB | 24.8 MB |
+| 目標 | `sideeye`（2026-12-07，骨架，未連結 mygo） | `uiprobe`（2026-12-07） | `sideeye`（2026-12-08，現況） |
+|---|---|---|---|
+| darwin/arm64 | 2.5 MB | 23.0 MB | 29,612,178 位元組（約 28.2 MiB） |
+| windows/amd64 | 2.6 MB | 24.8 MB | 31,675,392 位元組（約 30.2 MiB） |
 
-`uiprobe` 的大小是 mygo、mygoui、sqlite 一起連結的結果。待機記憶體預算（50 MB）的實測與口徑決議見 7.5。
+前兩欄是歷史基線：`uiprobe` 的大小是 mygo、mygoui、sqlite 一起連結的結果，骨架 `sideeye` 不含它們。現況欄是接上 GUI、審查管線與帳本後的單次建置，不再與骨架比較。待機記憶體預算（50 MB）的實測與口徑決議見 7.5。
 
 ## 5. 尚未驗證，與可能影響規格的發現
 
@@ -101,11 +101,11 @@ mygo 與 mygoui 要求 `go 1.27.3`，系統 Go 1.26.4 在 `GOTOOLCHAIN=auto`（�
 1. 單視窗動態改輸入區域是 mygo 官方支援的用法，最初的 DWM 殘影假設沒有文件支持。`SPEC.md` 2.3 已把雙視窗的理由改為焦點與啟用行為不同（`Panel`）加上視窗尺寸，DWM 殘影標為待 Spike 驗證。
 2. Windows 的 15.6 ms 輪詢是閒置 CPU 的真實成本，要在 M1 Spike 量測，並影響「待機事件驅動」的目標能否達成。
 
-**SQLite 兩條路。** `modernc.org/sqlite` 是純 Go（轉譯 C），體積較大。mygo 也內建 `plugins/sqlite`，它的核心是用 Zig 寫的原生模組，預先編譯好隨平台發布（文件稱建置時不需要 cgo、C 編譯器或 Zig），Go 端用 `sqlite.Open`。這代表建置時會取用預編譯二進位，供應鏈與離線建置要另外評估。規格先採 `modernc.org/sqlite`，記憶體與體積在 M1.5 做帳本時再比較，這次沒有實測兩者。
+**SQLite 兩條路。** `modernc.org/sqlite` 是純 Go（轉譯 C），體積較大。mygo 也內建 `plugins/sqlite`，它的核心是用 Zig 寫的原生模組，預先編譯好隨平台發布（文件稱建置時不需要 cgo、C 編譯器或 Zig），Go 端用 `sqlite.Open`。這代表建置時會取用預編譯二進位，供應鏈與離線建置要另外評估。`modernc.org/sqlite` 已實際用於稽核日誌與決策帳本（`internal/audit`、`internal/ledger`，都是 `CGO_ENABLED=0` 純 Go 編譯）；與 mygo `plugins/sqlite` 的體積與記憶體比較至今沒有實測，仍列為待實測，目前沒有切換計畫。
 
 **版本風險。** mygo 與 mygoui 都是 0.x，且 mygoui 目前編譯所需的 mygo 版本落後 mygo 最新版兩個次版本。升版時需要重跑 `scripts/cross-build.sh` 與 M1 Spike。
 
-## 6. 下一步
+## 6. 下一步（已由第 8 節取代，保留為歷史記錄）
 
 1. M1 末段做 30 分鐘透明穿透 Spike，在 macOS 與 Windows 11 各確認第 5 節的未驗證項目，並把結果補回本文。
 2. Spike 後刪除 `internal/spike/uiprobe`。
