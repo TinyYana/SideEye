@@ -16,13 +16,13 @@ import (
 )
 
 const (
-	gridW     = 28
-	gridH     = 32
-	cropTopY  = 66.0
-	cropH     = 446.0
-	centerX   = 256.5
-	packDir   = "assets/characters/default"
-	outFile   = "assets/characters/default/tui.json"
+	gridW    = 28
+	gridH    = 32
+	cropTopY = 66.0
+	cropH    = 446.0
+	centerX  = 256.5
+	packDir  = "assets/characters/default"
+	outFile  = "assets/characters/default/tui.json"
 )
 
 type rgb struct{ r, g, b uint8 }
@@ -61,17 +61,23 @@ func main() {
 		if err != nil {
 			fatal(err)
 		}
-		grids[src.pose] = downsample(im)
+		g := downsample(im)
+		sharpenHairpin(im, g)
+		brightenHairOutline(g)
+		grids[src.pose] = g
 	}
 
-	// alert 姿態由同源 curious 警戒眼神搭配 side_eye 嚴肅一字嘴組成，避免大口或微笑。
-	alertGrid := cloneGrid(grids["curious"])
+	// curious 與 alert 統一採用同源 side_eye 俐落嚴肅一字嘴，避免圓嘴／L 形毛刺或微笑弧線。
 	sideGrid := grids["side_eye"]
-	for y := 18; y <= 20; y++ {
-		for x := 11; x <= 16; x++ {
-			alertGrid[y][x] = sideGrid[y][x]
+	for _, target := range []string{"curious"} {
+		g := grids[target]
+		for y := 18; y <= 20; y++ {
+			for x := 11; x <= 16; x++ {
+				g[y][x] = sideGrid[y][x]
+			}
 		}
 	}
+	alertGrid := cloneGrid(grids["curious"])
 	grids["alert"] = alertGrid
 
 	poses := make(map[string][][]string, len(grids))
@@ -164,7 +170,8 @@ func classifyPixel(r, g, b uint8, x, y int) string {
 		if lum < 96 {
 			return "dark"
 		}
-		if r > 215 && g > 130 && g < 205 && b > 120 && int(r)-int(g) > 45 {
+		// 腮紅限制在臉頰內緣，避免把側邊耳輪／髮縫皮膚誤強化成臉頰紅點。
+		if x >= 175 && x <= 345 && y >= 315 && y <= 345 && r > 215 && g > 130 && g < 205 && b > 120 && int(r)-int(g) > 45 {
 			return "blush"
 		}
 		if r > 200 && g > 165 && b > 140 {
@@ -223,7 +230,8 @@ func downsample(im *image.NRGBA) [][]cell {
 				continue
 			}
 
-			inEye := gx >= 7 && gx <= 20 && gy >= 14 && gy <= 18
+			// 眼睛判定嚴格鎖在 gy=14..17，避免下睫毛邊緣落入 gy=18 臉頰造成雀斑／貓鬚錯覺。
+			inEye := gx >= 7 && gx <= 20 && gy >= 14 && gy <= 17
 			inMouth := gx >= 12 && gx <= 15 && gy >= 19 && gy <= 20
 			hasOpenEye := float64(len(buckets["amber"]))/float64(opaque) >= 0.13 ||
 				float64(len(buckets["white"]))/float64(opaque) >= 0.16
@@ -235,7 +243,8 @@ func downsample(im *image.NRGBA) [][]cell {
 				w := 1.0
 				switch bk {
 				case "mint":
-					if frac >= 0.14 {
+					// 髮夾（gy=10..12）後續由 sharpenHairpin 統一成清晰 <>，這裡保留外套抽繩薄荷色。
+					if gy >= 25 && frac >= 0.14 {
 						w = 4.2
 					}
 				case "amber":
@@ -247,11 +256,16 @@ func downsample(im *image.NRGBA) [][]cell {
 						w = 2.7
 					}
 				case "mouth":
-					if (inMouth && frac >= 0.045) || frac >= 0.08 {
+					// gy=19 用 0.095 保留一字嘴與微笑兩端，gy=20 用 0.12 收順成細緻弧線避免 2x2 暗塊。
+					minMouth := 0.12
+					if gy == 19 {
+						minMouth = 0.095
+					}
+					if inMouth && frac >= minMouth {
 						w = 12.0
 					}
 				case "dark":
-					if inEye && !hasOpenEye && frac >= 0.065 {
+					if inEye && !hasOpenEye && frac >= 0.14 {
 						w = 9.0
 					} else if inEye && frac >= 0.24 {
 						w = 2.1
@@ -283,6 +297,76 @@ func downsample(im *image.NRGBA) [][]cell {
 		}
 	}
 	return grid
+}
+
+// sharpenHairpin 從原圖髮夾區域取樣真實薄荷色票，並於 28x32 格內繪製上緣完整、中間明確分開的 < > 折角。
+func sharpenHairpin(im *image.NRGBA, g [][]cell) {
+	var sr, sg, sb, n int
+	for y := 205; y <= 245; y++ {
+		for x := 340; x <= 395; x++ {
+			p := im.NRGBAAt(x, y)
+			if p.A >= 128 && int(p.G) > int(p.R)+25 && p.G > 130 && p.B > 100 {
+				sr += int(p.R)
+				sg += int(p.G)
+				sb += int(p.B)
+				n++
+			}
+		}
+	}
+	if n == 0 {
+		return
+	}
+	mint := rgb{uint8(sr / n), uint8(sg / n), uint8(sb / n)}
+	coords := [][2]int{
+		// 左 '<'（cols 20..21）
+		{21, 10}, {20, 11}, {21, 12},
+		// 右 '>'（cols 23..24），中間 col 22 保持深髮隔開
+		{23, 10}, {24, 11}, {23, 12},
+	}
+	for _, pt := range coords {
+		x, y := pt[0], pt[1]
+		if g[y][x].set {
+			g[y][x].rgb = mint
+			g[y][x].bk = "mint"
+		}
+	}
+}
+
+// brightenHairOutline 僅對最外圈紫黑髮絲像素微調提亮約 8–12% 明度，維持深色終端背景（#111113）輪廓對比。
+func brightenHairOutline(g [][]cell) {
+	isEdge := make([][]bool, gridH)
+	for y := 0; y < gridH; y++ {
+		isEdge[y] = make([]bool, gridW)
+	}
+	dirs := [][2]int{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}
+	for y := 0; y < 23; y++ {
+		for x := 0; x < gridW; x++ {
+			c := g[y][x]
+			if !c.set || (c.bk != "hair_dark" && c.bk != "dark" && c.bk != "purple") {
+				continue
+			}
+			for _, d := range dirs {
+				nx, ny := x+d[0], y+d[1]
+				if nx < 0 || nx >= gridW || ny < 0 || ny >= gridH || !g[ny][nx].set {
+					isEdge[y][x] = true
+					break
+				}
+			}
+		}
+	}
+	for y := 0; y < 23; y++ {
+		for x := 0; x < gridW; x++ {
+			if !isEdge[y][x] {
+				continue
+			}
+			c := g[y][x].rgb
+			g[y][x].rgb = rgb{
+				r: uint8(min(255, int(c.r)+24)),
+				g: uint8(min(255, int(c.g)+16)),
+				b: uint8(min(255, int(c.b)+28)),
+			}
+		}
+	}
 }
 
 func cloneGrid(src [][]cell) [][]cell {

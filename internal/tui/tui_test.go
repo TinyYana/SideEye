@@ -117,12 +117,58 @@ func TestDefaultTUIPackPoseAndExpressionDifferences(t *testing.T) {
 		}
 	}
 
-	// curious 與 alert 不得保留 idle_open 的微笑弧度（y=19 兩側高點 + y=20 嘴角），且 alert 必須為嚴肅嘴型。
-	if diffCount(idle, p.Poses["alert"], 11, 19, 16, 20) < 2 {
-		t.Fatalf("alert mouth too similar to idle_open smile")
+	// curious 與 alert 不得保留 idle_open 的微笑弧度，且兩者皆須為與 side_eye 相同的嚴肅一字嘴（y=20 嘴部為乾淨膚色）。
+	for _, pose := range []string{"curious", "alert"} {
+		if diffCount(idle, p.Poses[pose], 11, 19, 16, 20) < 2 {
+			t.Fatalf("%s mouth too similar to idle_open smile", pose)
+		}
+		if diffCount(p.Poses["side_eye"], p.Poses[pose], 11, 18, 16, 20) != 0 {
+			t.Fatalf("%s must share side_eye serious straight mouth", pose)
+		}
 	}
-	if diffCount(p.Poses["side_eye"], p.Poses["alert"], 11, 19, 16, 20) != 0 {
-		t.Fatalf("alert must share side_eye serious straight mouth")
+
+	// 髮夾 '<' (21,10;20,11;21,12) 與 '>' (23,10;24,11;23,12) 須清晰且被 col 22 深髮隔開。
+	for _, pt := range [][2]int{{21, 10}, {20, 11}, {21, 12}, {23, 10}, {24, 11}, {23, 12}} {
+		r, g, b := parseHex(idle[pt[1]][pt[0]])
+		if int(g) <= int(r)+20 || g <= 125 || b <= 100 {
+			t.Fatalf("hairpin pixel (%d,%d) = %s is not mint", pt[0], pt[1], idle[pt[1]][pt[0]])
+		}
+	}
+	for y := 10; y <= 12; y++ {
+		r, g, _ := parseHex(idle[y][22])
+		if int(g) > int(r)+15 {
+			t.Fatalf("hairpin separator (%d,%d) = %s merged chevrons", 22, y, idle[y][22])
+		}
+	}
+
+	// idle_open / talk_open / smug 臉頰（y=18, x=9..10 與 x=17..18）不得出現深色雀斑或貓鬚雜點。
+	for _, pose := range []string{"idle_open", "talk_open", "smug"} {
+		for _, x := range []int{9, 10, 17, 18} {
+			r, g, b := parseHex(p.Poses[pose][18][x])
+			lum := 0.299*float64(r) + 0.587*float64(g) + 0.114*float64(b)
+			if lum < 96 {
+				t.Fatalf("%s cheek (%d,18) = %s is dark freckle noise (lum=%.1f)", pose, x, p.Poses[pose][18][x], lum)
+			}
+		}
+	}
+
+	// idle_blink 左眼不可出現 (8,16)/(10,16) 深色空心方框；y=16 (9,16) 與 (10,16) 須為乾淨膚色。
+	blink := p.Poses["idle_blink"]
+	for _, x := range []int{9, 10, 17, 18} {
+		r, g, b := parseHex(blink[16][x])
+		lum := 0.299*float64(r) + 0.587*float64(g) + 0.114*float64(b)
+		if lum < 120 {
+			t.Fatalf("idle_blink (%d,16) = %s broke closed-eye smoothness", x, blink[16][x])
+		}
+	}
+
+	// 最外圈紫黑髮絲應比內層髮色略亮，確保深色終端背景下輪廓可辨。
+	edgeR, edgeG, edgeB := parseHex(idle[11][1])
+	inR, inG, inB := parseHex(idle[11][3])
+	edgeLum := 0.299*float64(edgeR) + 0.587*float64(edgeG) + 0.114*float64(edgeB)
+	inLum := 0.299*float64(inR) + 0.587*float64(inG) + 0.114*float64(inB)
+	if edgeLum <= inLum {
+		t.Fatalf("outer hair edge lum %.1f should exceed inner hair lum %.1f", edgeLum, inLum)
 	}
 }
 

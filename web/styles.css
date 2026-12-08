@@ -170,17 +170,15 @@ button[disabled] { opacity: 0.5; cursor: default; }
 .pet-body:active { cursor: grabbing; }
 .pet-body canvas { display: block; }
 .pet-body canvas[hidden], .tui-pet[hidden] { display: none; }
-.tui-pet { width: 152px; height: 144px; overflow: hidden; position: relative; text-align: left; }
-.tui-stage { position: absolute; left: 0; top: 0; transform-origin: top left; transform: scale(0.75); }
+.tui-pet { padding: 16px 4px 0; overflow: visible; position: relative; text-align: left; }
 .tui-grid {
-  margin: 0; padding: 0;
+  margin: 0; padding: 0; overflow: visible;
   font-family: "SF Mono", Menlo, Monaco, Consolas, ui-monospace, monospace;
-  font-size: 12px; line-height: 1; letter-spacing: 0;
+  font-size: 8px; line-height: 1; letter-spacing: 0;
   font-variant-ligatures: none; font-feature-settings: "liga" 0;
-  transform-origin: center bottom;
 }
-.tui-row { display: flex; height: 12px; line-height: 1; white-space: pre; }
-.tui-cell { display: block; flex: none; width: 0.6em; height: 12px; line-height: 1; text-align: center; overflow: hidden; }
+.tui-row { display: flex; width: 112px; height: 8px; line-height: 8px; white-space: pre; }
+.tui-cell { display: block; flex: none; width: 4px; height: 8px; line-height: 8px; text-align: center; overflow: hidden; }
 .pet[data-sleeping="true"] { opacity: 0.6; transform: scale(0.75); transform-origin: right bottom; pointer-events: none; transition: opacity 250ms var(--ease), transform 250ms var(--ease); }
 .bubble { max-width: 280px; background: var(--bg-2); border: var(--hair) solid var(--line-strong); border-radius: 14px 14px 4px 14px; box-shadow: var(--shadow); animation: pop-in 200ms var(--ease); }
 .bubble[hidden], .popover[hidden] { display: none; }
@@ -254,8 +252,10 @@ button[disabled] { opacity: 0.5; cursor: default; }
   .task { min-height: 56px; }
   .tool > summary { min-height: 44px; }
   .pet { right: 12px; bottom: calc(var(--composer-h) + 8px); }
-  .tui-pet { width: 101px; height: 96px; }
-  .tui-stage { transform: scale(0.5); }
+  .tui-pet { padding: 12px 3px 0; }
+  .tui-grid { font-size: 6px; }
+  .tui-row { width: 84px; height: 6px; line-height: 6px; }
+  .tui-cell { width: 3px; height: 6px; line-height: 6px; }
   .bubble { max-width: min(240px, calc(100vw - 32px)); }
   .popover { position: fixed; left: 12px; right: 12px; bottom: 12px; top: auto; width: auto; max-width: none; max-height: calc(100vh - 96px); overflow-y: auto; }
   .pet[data-flip="down"] .popover { top: auto; bottom: 12px; }

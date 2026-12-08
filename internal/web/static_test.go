@@ -328,14 +328,28 @@ class El {
   getBoundingClientRect() { return { left: 100, top: 500, width: 140, height: 140 }; }
   setPointerCapture() {}
   getContext() {
-    return {
-      ops: [],
-      setTransform() {}, clearRect() {}, translate() {}, scale() {},
-      beginPath() {}, arc() { this.ops.push('arc'); },
-      fill() { this.ops.push('fill'); }, stroke() { this.ops.push('stroke'); },
+    if (this._ctx) return this._ctx;
+    const ops = [];
+    this._ctx = {
+      ops,
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 0,
+      globalAlpha: 1,
+      setTransform() {},
+      clearRect() { ops.push({ op: 'clearRect' }); },
+      translate() {},
+      scale() {},
+      beginPath() { ops.push({ op: 'beginPath' }); },
+      arc(x, y, r) { ops.push({ op: 'arc', x, y, r }); },
+      fill() { ops.push({ op: 'fill', style: this.fillStyle }); },
+      stroke() { ops.push({ op: 'stroke', style: this.strokeStyle, lw: this.lineWidth }); },
+      moveTo() { throw new Error('orb fallback must not draw vector moveTo'); },
+      lineTo() { throw new Error('orb fallback must not draw vector lineTo'); },
       fillRect() { throw new Error('orb fallback must not draw fillRect'); },
-      drawImage() {}
+      drawImage() { throw new Error('orb fallback must not drawImage'); }
     };
+    return this._ctx;
   }
 }
 
@@ -392,15 +406,25 @@ const doc = {
 function dispatchDoc(ev) { (docListeners[ev.type] || []).forEach(fn => fn(ev)); }
 
 let rafCb = null;
+let nowMs = 1000;
+let pendingLogResolvers = [];
 const sandbox = {
   window: null,
   document: doc,
-  performance: { now: () => 1000 },
+  performance: { now: () => nowMs },
   requestAnimationFrame: (cb) => { rafCb = cb; return 1; },
   setTimeout, clearTimeout,
-  fetch: async (url) => {
-    if (url === '/assets/characters/default/tui.json') return { ok: true, json: async () => tuiJSON };
-    return { ok: false };
+  fetch: (url, opts) => {
+    if (url === '/assets/characters/default/tui.json') {
+      return Promise.resolve({ ok: true, json: async () => tuiJSON });
+    }
+    if (url === '/api/observer-log') {
+      const reqBody = opts && opts.body ? JSON.parse(opts.body) : {};
+      return new Promise((resolve) => {
+        pendingLogResolvers.push({ sid: reqBody.session_id, resolve });
+      });
+    }
+    return Promise.resolve({ ok: false });
   },
   Image: class { set src(_) { setTimeout(() => this.onerror && this.onerror(), 0); } },
   Math, Array, Object, Promise, Error, Number, String, JSON
@@ -419,41 +443,84 @@ vm.runInContext(drawerJS, sandbox);
 
 (async () => {
   const SE = sandbox.window.SE;
-  // 1. 載入前／極端斷圖邊界：退回極簡狀態圓點（無 vector face / fillRect）
+  // 1. 載入前／極端斷圖邊界：真實驗證只繪製深色同心狀態圓點（3 個同心圓 arc，無任何五官或人形向量）
   await SE.pet.init({ manifest: {} });
   assert.strictEqual(SE.pet.skinKind(), 'orb');
-  if (rafCb) rafCb(1016);
+  const orbCtx = petCanvas.getContext('2d');
+  orbCtx.ops.length = 0;
+  if (rafCb) rafCb((nowMs = 1016));
+  const arcs = orbCtx.ops.filter(o => o.op === 'arc');
+  const fills = orbCtx.ops.filter(o => o.op === 'fill');
+  const strokes = orbCtx.ops.filter(o => o.op === 'stroke');
+  assert.strictEqual(arcs.length, 3, 'orb must draw exactly 3 concentric circles');
+  arcs.forEach(a => { assert.strictEqual(a.x, 256); assert.strictEqual(a.y, 256); });
+  assert.strictEqual(fills[0].style, '#161a22');
+  assert.strictEqual(strokes[0].style, '#646f83');
+  assert.strictEqual(fills[1].style, '#b0b4ba');
 
-  // 2. 載入真實 tui.json 並切換為 TUI 字符：必須渲染 ▀ / ▄ / █ 與 fg/bg 色票
+  SE.pet.setMood('alert');
+  orbCtx.ops.length = 0;
+  if (rafCb) rafCb((nowMs = 1032));
+  assert.strictEqual(orbCtx.ops.filter(o => o.op === 'fill')[1].style, '#e54d2e');
+  SE.pet.setMood('calm');
+
+  // 2. 載入真實 tui.json 並切換為 TUI 字符：逐格驗證 ▀ / ▄ / █ 與有效 fg/bg 色票
   await SE.pet.loadManifest({ tui: '/assets/characters/default/tui.json' });
   const kind = SE.pet.setSkin('tui');
   assert.strictEqual(kind, 'tui');
   assert.strictEqual(petCanvas.hidden, true);
   assert.strictEqual(petTui.hidden, false);
-  if (rafCb) rafCb(1032);
+  if (rafCb) rafCb((nowMs = 1048));
   const txt = petTui.textContent;
-  assert.ok(txt.includes('▀') || txt.includes('▄') || txt.includes('█'), 'TUI DOM missing half-block glyphs');
+  assert.ok(txt.includes('▀') && txt.includes('▄') && txt.includes('█'), 'TUI DOM must contain all three half-block glyphs ▀/▄/█');
   const cells = [];
   (function walk(n) { if (n.className === 'tui-cell') cells.push(n); n.children.forEach(walk); })(petTui);
   assert.strictEqual(cells.length, 28 * 16);
-  assert.ok(cells.some(c => c.style.getPropertyValue('color')), 'missing fg color');
-  assert.ok(cells.some(c => c.style.getPropertyValue('background-color')), 'missing bg color');
+  const hexRe = /^#[0-9a-fA-F]{6}$/;
+  const snapCells = () => cells.map(c => c.textContent + '|' + c.style.getPropertyValue('color') + '|' + c.style.getPropertyValue('background-color')).join(';');
+  cells.forEach((c) => {
+    const fg = c.style.getPropertyValue('color');
+    const bg = c.style.getPropertyValue('background-color');
+    if (c.textContent === ' ') {
+      assert.strictEqual(fg, '');
+      assert.strictEqual(bg, '');
+    } else {
+      assert.match(fg, hexRe, 'non-space half-block cell must have valid hex fg');
+      if (bg) assert.match(bg, hexRe, 'cell bg must be valid hex');
+    }
+  });
 
-  // 切換 alert 狀態，畫面必須與 calm 明顯不同
-  const calmSnap = cells.map(c => c.textContent + c.style.getPropertyValue('color') + c.style.getPropertyValue('background-color')).join('|');
-  SE.pet.setMood('alert');
-  if (rafCb) rafCb(1100);
-  const alertSnap = cells.map(c => c.textContent + c.style.getPropertyValue('color') + c.style.getPropertyValue('background-color')).join('|');
-  assert.notStrictEqual(calmSnap, alertSnap, 'alert pose did not update TUI DOM');
+  // 驗證 calm 說話會切到 talk_open，而 curious / alert 提醒期間說話不會被 talk_open 閃幀覆蓋
+  const calmSnap = snapCells();
+  SE.pet.say('這是測試句子');
+  if (rafCb) rafCb((nowMs = 1200)); // floor(1200/160)=7 -> st.mouth = 1
+  const calmTalkSnap = snapCells();
+  assert.notStrictEqual(calmSnap, calmTalkSnap, 'calm talk should animate mouth to talk_open');
+  SE.pet.hideBubble();
 
-  // 3. 觀察者抽屜 Tab / Shift+Tab focus trap 與 Esc 焦點復原
-  let session = 's1', gen = 0;
-  SE.drawer.init({ getSession: () => session, getToken: () => '', getSessionGen: () => gen });
+  for (const seriousMood of ['curious', 'alert']) {
+    SE.pet.setMood(seriousMood);
+    if (rafCb) rafCb((nowMs += 100));
+    const quietSnap = snapCells();
+    assert.notStrictEqual(calmSnap, quietSnap, seriousMood + ' pose must differ from calm');
+    SE.pet.say('這個測試被跳過了');
+    for (const dt of [160, 160, 160]) {
+      nowMs += dt;
+      if (rafCb) rafCb(nowMs);
+      assert.strictEqual(snapCells(), quietSnap, seriousMood + ' must not flash talk_open during speech');
+    }
+    SE.pet.hideBubble();
+  }
+
+  // 3. 觀察者抽屜 Tab / Shift+Tab focus trap、Esc 復原與 reset() 丟棄舊會話遲到回應
+  let session = 's1', gen = 0, tok = 'tok-s1';
+  SE.drawer.init({ getSession: () => session, getToken: () => tok, getSessionGen: () => gen });
   logOpen.focus();
   SE.drawer.open();
   assert.strictEqual(drawer.dataset.open, 'true');
   assert.strictEqual(drawer.inert, false);
   assert.strictEqual(doc.activeElement, tabTrace);
+  assert.strictEqual(pendingLogResolvers.length, 1);
 
   // Shift+Tab from first focusable wraps to logClose
   let prev1 = false;
@@ -467,6 +534,49 @@ vm.runInContext(drawerJS, sandbox);
   assert.strictEqual(prev2, true);
   assert.strictEqual(doc.activeElement, tabTrace);
 
+  // 切換會話並呼叫 reset() 後，遲到的 s1 回應不得寫入新會話 DOM
+  session = 's2'; gen = 1; tok = 'tok-s2';
+  SE.drawer.reset();
+  const s1Req = pendingLogResolvers.shift();
+  s1Req.resolve({
+    ok: true,
+    json: async () => ({
+      session_id: 's1',
+      trace: { source: 'task', telemetry: { steps_locked: 9 }, audit_steps: ['[STEP 1] OLD_STALE_STEP'] }
+    })
+  });
+  await new Promise(r => setTimeout(r, 0));
+  assert.strictEqual(byId['trace-content'].hidden, true, 'stale s1 response after reset must not populate trace-content');
+  assert.ok(!byId['trace-audit'].textContent.includes('OLD_STALE_STEP'), 'stale s1 audit step leaked after reset');
+
+  // 新會話 s2 主動 refresh 應正確顯示 s2 資料；再次 reset() 後即便同會話遲到回應亦被丟棄
+  SE.drawer.refresh();
+  assert.strictEqual(pendingLogResolvers.length, 1);
+  const s2Req1 = pendingLogResolvers.shift();
+  s2Req1.resolve({
+    ok: true,
+    json: async () => ({
+      session_id: 's2',
+      trace: { source: 'task', telemetry: { steps_locked: 3 }, audit_steps: ['[STEP 1] FRESH_S2_STEP'] }
+    })
+  });
+  await new Promise(r => setTimeout(r, 0));
+  assert.strictEqual(byId['trace-content'].hidden, false);
+  assert.ok(byId['trace-audit'].textContent.includes('FRESH_S2_STEP'));
+
+  SE.drawer.refresh();
+  const s2StaleReq = pendingLogResolvers.shift();
+  SE.drawer.reset();
+  s2StaleReq.resolve({
+    ok: true,
+    json: async () => ({
+      session_id: 's2',
+      trace: { source: 'task', telemetry: { steps_locked: 99 }, audit_steps: ['[STEP 1] POST_RESET_STALE'] }
+    })
+  });
+  await new Promise(r => setTimeout(r, 0));
+  assert.strictEqual(byId['trace-content'].hidden, true, 'pre-reset response for same session must be ignored after reset');
+
   // Esc closes drawer and returns focus to logOpen
   dispatchDoc({ type: 'keydown', key: 'Escape', preventDefault() {} });
   assert.strictEqual(drawer.dataset.open, 'false');
@@ -474,13 +584,12 @@ vm.runInContext(drawerJS, sandbox);
   assert.strictEqual(scrim.hidden, true);
   assert.strictEqual(doc.activeElement, logOpen);
 
-  // Reopen, click scrim closes drawer and returns focus to logOpen; reset() clears state cleanly
+  // Reopen, click scrim closes drawer and returns focus to logOpen
   SE.drawer.open();
   assert.strictEqual(drawer.dataset.open, 'true');
   scrim.dispatchEvent({ type: 'click' });
   assert.strictEqual(drawer.dataset.open, 'false');
   assert.strictEqual(doc.activeElement, logOpen);
-  SE.drawer.reset();
 })().catch(e => { console.error(e); process.exit(1); });
 `
 
@@ -492,8 +601,10 @@ vm.runInContext(drawerJS, sandbox);
 
 func TestStylesFollowDesignRules(t *testing.T) {
 	css := readWeb(t, "styles.css")
+	// 像素格點陣圖（.tui-grid）採純整數 8px/6px 避免 Retina DSF 2 細縫；其餘排版字級維持 12/14/16/24 規範。
+	typographicCSS := regexp.MustCompile(`\.tui-grid\s*\{[^}]*\}`).ReplaceAllString(css, "")
 	sizes := map[string]bool{}
-	for _, m := range regexp.MustCompile(`font(?:-size)?:[^;{}]*?(\d+)px`).FindAllStringSubmatch(css, -1) {
+	for _, m := range regexp.MustCompile(`font(?:-size)?:[^;{}]*?(\d+)px`).FindAllStringSubmatch(typographicCSS, -1) {
 		sizes[m[1]] = true
 	}
 	allowed := map[string]bool{"12": true, "14": true, "16": true, "24": true}
@@ -501,6 +612,13 @@ func TestStylesFollowDesignRules(t *testing.T) {
 		if !allowed[s] {
 			t.Errorf("font size %spx is outside the 12/14/16/24 scale", s)
 		}
+	}
+	if strings.Contains(css, "tui-stage") || regexp.MustCompile(`\.tui-[^{]*\{[^}]*transform:\s*scale`).MatchString(css) {
+		t.Errorf("TUI grid must use pure integer pixel sizes without fractional transform: scale()")
+	}
+	tuiPetRule := regexp.MustCompile(`\.tui-pet\s*\{([^}]*)\}`).FindStringSubmatch(css)
+	if tuiPetRule == nil || !strings.Contains(tuiPetRule[1], "overflow: visible") {
+		t.Errorf(".tui-pet must set overflow: visible with top padding so ahoge is never clipped on bounce")
 	}
 	if regexp.MustCompile(`border-left:\s*[0-9]`).MatchString(css) {
 		t.Errorf("no colored left edge lines on panels")

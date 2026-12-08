@@ -68,6 +68,8 @@
     if (st.sleeping || st.blink) return poses.idle_blink ? 'idle_blink' : 'idle_open';
     if (st.reaction === 'smug' && poses.smug) return 'smug';
     var base = moods[st.mood] && poses[moods[st.mood]] ? moods[st.mood] : (poses[st.mood] ? st.mood : 'idle_open');
+    // curious 與 alert 提醒狀態維持嚴肅神情與一字嘴，不被 talk_open 閃幀覆蓋
+    if (st.mood === 'curious' || st.mood === 'alert') return base;
     if (st.mouth > 0.5 && poses.talk_open) return 'talk_open';
     return base;
   }
@@ -80,15 +82,13 @@
       compiled[name] = parseHalfBlocks(data.poses[name], w, h);
     });
 
-    var mountedHost = null, stageEl = null, preEl = null;
+    var mountedHost = null, preEl = null;
     var cells = null, prevState = null, lastPose = '', lastTransform = '';
 
     function ensureDom(host) {
       if (mountedHost === host && preEl) return;
       mountedHost = host;
       host.textContent = '';
-      stageEl = document.createElement('div');
-      stageEl.className = 'tui-stage';
       preEl = document.createElement('pre');
       preEl.className = 'tui-grid';
       cells = [];
@@ -110,8 +110,7 @@
         cells.push(rowCells);
         prevState.push(rowPrev);
       }
-      stageEl.appendChild(preEl);
-      host.appendChild(stageEl);
+      host.appendChild(preEl);
       lastPose = '';
       lastTransform = '';
     }
@@ -146,8 +145,8 @@
       width: w,
       height: h,
       metrics: function (narrow) {
-        var sc = narrow ? 0.5 : 0.75;
-        return { w: Math.round(w * 7.2 * sc), h: Math.round(halfH * 12 * sc) };
+        var cw = narrow ? 3 : 4, ch = narrow ? 6 : 8;
+        return { w: w * cw, h: halfH * ch };
       },
       mount: function (host) {
         ensureDom(host);
@@ -156,10 +155,9 @@
       draw: function (host, st) {
         ensureDom(host);
         paintPose(resolvePose(data, st));
-        var tx = ((st.lookX || 0) * 3).toFixed(2);
-        var ty = (-((st.bounce || 0) * 14)).toFixed(2);
-        var sy = (1 + 0.015 * (st.breath || 0)).toFixed(4);
-        var tr = 'translate(' + tx + 'px, ' + ty + 'px) scaleY(' + sy + ')';
+        var tx = Math.round((st.lookX || 0) * 3);
+        var ty = Math.round(-((st.bounce || 0) * 14) - (st.breath || 0) * 2);
+        var tr = 'translate(' + tx + 'px, ' + ty + 'px)';
         if (tr !== lastTransform) {
           preEl.style.setProperty('transform', tr);
           lastTransform = tr;
