@@ -81,16 +81,23 @@ func loadCharacterManifest(fsys fs.FS) CharacterManifest {
 	modelURL := findKeshinModel(fsys)
 	c, err := pet.Load(tmp)
 	if err != nil {
-		if m, ok := loadWebKeshinManifest(fsys, modelURL, fallback); ok {
+		if m, ok := loadWebKeshinManifest(tmp, fsys, modelURL, fallback); ok {
 			return m
 		}
 		return fallback
 	}
-	m := CharacterManifest{ID: c.ID, Name: c.Name, Voice: c.Voice, Skin: c.Skin, Canvas: c.Canvas, HoldMS: c.HoldMS, Model: modelURL, Source: "pack"}
-	if m.HoldMS == nil {
-		m.HoldMS = fallback.HoldMS
+	return buildCharacterManifest(c, modelURL, fallback.HoldMS)
+}
+
+func buildCharacterManifest(c *pet.Character, modelURL string, defaultHold map[string]int) CharacterManifest {
+	m := CharacterManifest{
+		ID: c.ID, Name: c.Name, Voice: c.Voice, Skin: c.Skin, Canvas: c.Canvas,
+		HoldMS: c.HoldMS, Model: modelURL, Source: "pack",
 	}
-	if c.Skin == pet.SkinPNG {
+	if m.HoldMS == nil {
+		m.HoldMS = defaultHold
+	}
+	if c.Skin == pet.SkinPNG && len(c.Frames) > 0 {
 		m.Frames = make(map[string]string, len(c.Frames))
 		for name, file := range c.Frames {
 			m.Frames[name] = characterAssetPrefix + path.Clean(file)
@@ -112,7 +119,7 @@ func findKeshinModel(fsys fs.FS) string {
 	return ""
 }
 
-func loadWebKeshinManifest(fsys fs.FS, modelURL string, fallback CharacterManifest) (CharacterManifest, bool) {
+func loadWebKeshinManifest(tmp string, fsys fs.FS, modelURL string, fallback CharacterManifest) (CharacterManifest, bool) {
 	data, err := fs.ReadFile(fsys, "character.json")
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) && modelURL != "" {
@@ -131,25 +138,42 @@ func loadWebKeshinManifest(fsys fs.FS, modelURL string, fallback CharacterManife
 	if err := jsonx.DecodeBytes(data, &c); err != nil {
 		return CharacterManifest{}, false
 	}
-	if c.Schema != 1 || c.ID == "" || c.Name == "" || !ValidVoices[c.Voice] || c.Canvas != pet.CanvasSize || len(c.Frames) != 0 {
+	origSkin := c.Skin
+	if origSkin != webFallbackSkin && !(origSkin == pet.SkinPNG && len(c.Frames) == 0 && modelURL != "") {
 		return CharacterManifest{}, false
 	}
-	for k, ms := range c.HoldMS {
-		if (k != "side_eye" && k != "curious") || ms < 200 || ms > 60000 {
+	c.Skin = pet.SkinPNG
+	if len(c.Frames) > 0 {
+		rewritten, err := json.Marshal(&c)
+		if err != nil {
 			return CharacterManifest{}, false
 		}
+		if err := os.WriteFile(filepath.Join(tmp, "character.json"), rewritten, 0o600); err != nil {
+			return CharacterManifest{}, false
+		}
+		parsed, err := pet.Load(tmp)
+		if err != nil {
+			return CharacterManifest{}, false
+		}
+		parsed.Skin = origSkin
+		return buildCharacterManifest(parsed, modelURL, fallback.HoldMS), true
 	}
-	if c.Skin != webFallbackSkin && !(c.Skin == pet.SkinPNG && modelURL != "") {
+	dummyFrames := make(map[string]string, len(pet.FrameNames))
+	for _, name := range pet.FrameNames {
+		dummyFrames[name] = name + ".png"
+	}
+	c.Frames = dummyFrames
+	rewritten, err := json.Marshal(&c)
+	if err != nil {
 		return CharacterManifest{}, false
 	}
-	hold := c.HoldMS
-	if hold == nil {
-		hold = fallback.HoldMS
+	parsed, err := pet.Parse(rewritten)
+	if err != nil {
+		return CharacterManifest{}, false
 	}
-	return CharacterManifest{
-		ID: c.ID, Name: c.Name, Voice: c.Voice, Skin: c.Skin, Canvas: c.Canvas,
-		HoldMS: hold, Model: modelURL, Source: "pack",
-	}, true
+	parsed.Skin = origSkin
+	parsed.Frames = nil
+	return buildCharacterManifest(parsed, modelURL, fallback.HoldMS), true
 }
 
 func (s *Server) handleCharacter(w http.ResponseWriter, r *http.Request) {
