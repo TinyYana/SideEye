@@ -65,6 +65,7 @@
 | `docs/ARCHITECTURE.md` | 模組職責、四層精度防線、雙視窗與 Web Demo 架構、實測指標結構 |
 | `docs/DESIGN_SYSTEM.md` | 審美、色彩排版、4 級打斷梯、雙語氣、差分圖與動效規格 |
 | `docs/MYGO_SPIKE_NOTES.md` | mygo、mygoui、sqlite 的實測版本與符號、未驗證項目 |
+| `docs/ASSETS_AND_LICENSES.md` | 素材、來源與授權總清冊；第三方聲明在根目錄 `THIRD_PARTY_NOTICES.md` |
 
 規格與程式不一致時先改規格並說明，不要讓兩者悄悄分叉。規格標「待實測」的項目，實測前不當成事實使用。
 
