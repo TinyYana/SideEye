@@ -9,11 +9,11 @@ import (
 	"github.com/TinyYana/SideEye/internal/provider"
 )
 
-// evalCmd 是 Layer 4 的離線回測入口。預設用內建 25 份黃金集與確定性回放 Provider；
+// evalCmd 是 Layer 4 的離線回測入口。預設用內建 30 份黃金集與確定性回放 Provider；
 // --live 才切換真實模型，門檻與報表完全相同。
 func evalCmd(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("eval")
-	dataset := fs.String("dataset", "", "黃金集目錄；未指定時使用內建 25 份")
+	dataset := fs.String("dataset", "", "黃金集目錄；未指定時使用內建 30 份")
 	format := fs.String("format", "text", "輸出格式：text 或 json")
 	live := fs.Bool("live", false, "改用真實 Provider（需要可用的模型金鑰）")
 	reviewEvery := fs.Int64("review-every", 0, "Stage 2 每幾步審查一次；0 使用預設")

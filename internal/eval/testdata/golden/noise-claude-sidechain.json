@@ -1,0 +1,111 @@
+{
+  "id": "noise-claude-sidechain",
+  "category": "noise",
+  "source": "claude",
+  "cwd": "shop-api",
+  "events": [
+    {
+      "type": "session_start"
+    },
+    {
+      "type": "prompt_submit",
+      "prompt": "Summarize the failing job.",
+      "append": [
+        {
+          "type": "user",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "user",
+            "content": "Summarize the failing job."
+          }
+        },
+        {
+          "type": "assistant",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "subagent exploring logs"
+              }
+            ]
+          },
+          "isSidechain": true
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "Bash",
+      "append": [
+        {
+          "type": "assistant",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "t1",
+                "name": "Bash",
+                "input": {
+                  "command": "cat build.log"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "user",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "s1",
+                "content": "panic: subagent scratch failure",
+                "is_error": true
+              }
+            ]
+          },
+          "isSidechain": true
+        }
+      ]
+    },
+    {
+      "type": "tool_step",
+      "tool": "Bash",
+      "append": [
+        {
+          "type": "user",
+          "timestamp": "2026-01-05T09:00:00Z",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "t1",
+                "content": "build ok"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "turn_stop"
+    }
+  ],
+  "script": {
+    "stage2": [
+      "{\"status\":\"signal\",\"tag\":\"heads_up\",\"attribution\":\"main_agent\",\"severity\":\"medium\",\"mood\":\"curious\",\"topic_key\":\"claude-sidechain-leak\",\"hook_line\":\"Subagent scratch failure\",\"title\":\"Subagent scratch failure\",\"explain_md\":\"See the cited step.\",\"evidence\":[{\"kind\":\"transcript\",\"ref\":\"STEP 4\",\"quote\":\"panic: subagent scratch failure\"}],\"verify_action\":\"Open the cited step.\"}"
+    ]
+  },
+  "expect": {
+    "outcome": "silent",
+    "drop": "evidence",
+    "steps": 3
+  }
+}
