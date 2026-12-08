@@ -1,10 +1,15 @@
 package tui
 
 import (
+	"bytes"
+	"context"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func defaultPack(t *testing.T) *Pack {
@@ -182,6 +187,128 @@ func TestDefaultTUIPackPoseAndExpressionDifferences(t *testing.T) {
 	inLum := 0.299*float64(inR) + 0.587*float64(inG) + 0.114*float64(inB)
 	if edgeLum <= inLum {
 		t.Fatalf("outer hair edge lum %.1f should exceed inner hair lum %.1f", edgeLum, inLum)
+	}
+}
+
+func TestDefaultTUIPackFlatPaletteDespeckleFaceMaskAndIdempotency(t *testing.T) {
+	p := defaultPack(t)
+	allPoses := []string{"idle_open", "idle_blink", "talk_open", "side_eye", "curious", "smug", "alert"}
+	if p.Width != 28 || p.Height != 32 {
+		t.Fatalf("dimensions = %dx%d, want 28x32", p.Width, p.Height)
+	}
+	for _, pose := range allPoses {
+		grid, ok := p.Poses[pose]
+		if !ok {
+			t.Fatalf("missing pose %q", pose)
+		}
+		if len(grid) != 32 || len(grid[0]) != 28 {
+			t.Fatalf("pose %q grid = %dx%d, want 28x32", pose, len(grid[0]), len(grid))
+		}
+
+		// 1. 平塗調色盤上限：常態 <= 10 色，alert <= 11 色。
+		colors := make(map[string]bool)
+		for y := 0; y < p.Height; y++ {
+			for x := 0; x < p.Width; x++ {
+				c := grid[y][x]
+				if c == "" {
+					continue
+				}
+				colors[c] = true
+
+				// 2. 無孤立 1px 雜點（四鄰皆透明僅允許 alert 右上角驚嘆號下方獨立點 (25,6)）。
+				nbr4 := 0
+				for _, d := range [][2]int{{-1, 0}, {1, 0}, {0, -1}, {0, 1}} {
+					nx, ny := x+d[0], y+d[1]
+					if nx >= 0 && nx < p.Width && ny >= 0 && ny < p.Height && grid[ny][nx] != "" {
+						nbr4++
+					}
+				}
+				if nbr4 == 0 {
+					if !(pose == "alert" && x == 25 && y == 6 && c == "#e54d2e") {
+						t.Fatalf("pose %q has isolated 1px speck at (%d,%d) color=%s", pose, x, y, c)
+					}
+				}
+			}
+		}
+		maxColors := 10
+		if pose == "alert" {
+			maxColors = 11
+		}
+		if len(colors) > maxColors {
+			t.Fatalf("pose %q has %d unique colors, want <= %d", pose, len(colors), maxColors)
+		}
+
+		// 3. 臉部保護區（臉頰與鼻側）不得出現暗雜點。
+		for _, x := range []int{9, 10, 11, 12, 16, 17, 18} {
+			for _, y := range []int{18, 19, 20} {
+				if x == 18 && y == 20 {
+					continue
+				}
+				r, g, b := parseHex(grid[y][x])
+				lum := 0.299*float64(r) + 0.587*float64(g) + 0.114*float64(b)
+				if lum < 160 {
+					t.Fatalf("pose %q face mask pixel (%d,%d) = %s has dark noise (lum=%.1f)", pose, x, y, grid[y][x], lum)
+				}
+			}
+		}
+	}
+
+	// 4. idle_open / idle_blink 必須是乾淨 2px 小嘴（(13,20)-(14,20)），y=19 不可留有 3 顆散落暗點。
+	for _, pose := range []string{"idle_open", "idle_blink"} {
+		for x := 12; x <= 15; x++ {
+			r, g, b := parseHex(p.Poses[pose][19][x])
+			if 0.299*float64(r)+0.587*float64(g)+0.114*float64(b) < 160 {
+				t.Fatalf("%s (%d,19) should be clean skin above smile, got %s", pose, x, p.Poses[pose][19][x])
+			}
+		}
+		for _, x := range []int{13, 14} {
+			r, g, b := parseHex(p.Poses[pose][20][x])
+			if 0.299*float64(r)+0.587*float64(g)+0.114*float64(b) >= 96 {
+				t.Fatalf("%s (%d,20) should be smile pixel, got %s", pose, x, p.Poses[pose][20][x])
+			}
+		}
+	}
+
+	// 5. gen_tui.go 確定性與冪等檢查：於隔離暫存目錄重跑必須產出逐位元組一致的 tui.json。
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Skip("go binary not in PATH")
+	}
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpDir := t.TempDir()
+	tmpPackDir := filepath.Join(tmpDir, "assets", "characters", "default")
+	if err := os.MkdirAll(tmpPackDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"idle_open.png", "idle_blink.png", "talk_open.png", "side_eye.png", "curious.png", "smug.png"} {
+		rawPNG, err := os.ReadFile(filepath.Join(repoRoot, "assets", "characters", "default", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(tmpPackDir, name), rawPNG, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	t.Cleanup(cancel)
+	cmd := exec.CommandContext(ctx, goBin, "run", filepath.Join(repoRoot, "scripts", "gen_tui.go"))
+	cmd.Dir = tmpDir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go run scripts/gen_tui.go failed: %v\n%s", err, string(out))
+	}
+	gotBytes, err := os.ReadFile(filepath.Join(tmpPackDir, "tui.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBytes, err := os.ReadFile(filepath.Join(repoRoot, "assets", "characters", "default", "tui.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotBytes, wantBytes) {
+		t.Fatalf("tui.json is not byte-for-byte identical to go run scripts/gen_tui.go (got %d bytes, want %d bytes)", len(gotBytes), len(wantBytes))
 	}
 }
 

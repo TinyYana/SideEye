@@ -44,9 +44,6 @@
     $('composer-send').disabled = $('composer-input').disabled;
     if (state.staticBackup) {
       $('composer-input').placeholder = '靜態備援模式：請切換至體驗任務選取預錄劇本';
-      if ($('composer-note')) {
-        $('composer-note').textContent = '靜態備援模式：目前提供免後端預錄示範回放，無法呼叫即時模型，所有資料皆於瀏覽器本機記憶體執行';
-      }
     }
   }
 
@@ -190,7 +187,16 @@
     }
     initPromise.then(function () {
       SE.drawer.setSkinKind(SE.pet.skinKind());
-      if (!state.observer) SE.pet.setSleeping(true);
+      if (!state.observer) {
+        SE.pet.setSleeping(true);
+      } else if (!state.busy && !state.signal && !$('thread').children.length) {
+        var greet = {
+          gremlin: '我在右下角盯著喔，你先忙',
+          dry_wit: '我在右下角看著，有事會叫你',
+          mentor: '我在右下角看著，需要時會提醒你'
+        };
+        SE.pet.say(greet[state.voice] || greet.dry_wit, { ms: 4800 });
+      }
     });
   }
 

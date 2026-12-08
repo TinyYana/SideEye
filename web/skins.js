@@ -89,13 +89,14 @@
             if (name === 'alert') name = 'curious';
             if (name !== curName) { prev = curName; curName = name; fade = prev ? 0 : 1; }
             fade = Math.min(1, fade + (st.dt || 0.016) / 0.12);
+            var b = st.bounce || 0;
             var s = (size * dpr) / 512;
             ctx.setTransform(1, 0, 0, 1, 0, 0);
             ctx.clearRect(0, 0, size * dpr, size * dpr);
             ctx.setTransform(s, 0, 0, s, 0, 0);
-            ctx.translate(256 + (st.lookX || 0) * 6, BASE - (st.bounce || 0) * 28 + (st.lookY || 0) * 3);
-            ctx.scale(1, 1 + 0.015 * (st.breath || 0));
-            ctx.translate(-256, -BASE);
+            ctx.translate(256 + (st.lookX || 0) * 6, 512);
+            ctx.scale(1 - 0.015 * b, 1 + 0.015 * (st.breath || 0) + 0.04 * b);
+            ctx.translate(-256, -512);
             if (prev && fade < 1) { ctx.globalAlpha = 1 - fade; ctx.drawImage(map[prev], 0, 0, 512, 512); }
             ctx.globalAlpha = prev && fade < 1 ? fade : 1;
             ctx.drawImage(map[curName], 0, 0, 512, 512);
@@ -172,15 +173,16 @@
               mouth = st.mouth > 0.5 ? open : baseMouth;
             }
             put(cc, mouth);
+            var b = st.bounce || 0;
             var s = (size * dpr) / 512;
             ctx.setTransform(1, 0, 0, 1, 0, 0);
             ctx.clearRect(0, 0, size * dpr, size * dpr);
             ctx.globalAlpha = st.sleeping ? 0.8 : 1;
             ctx.imageSmoothingQuality = 'high';
-            // 整張合成圖沿腳底樞紐一起呼吸、彈跳、輕微跟隨視線
+            // 整張合成圖沿底緣樞紐一起呼吸與微幅彈跳，底部平切緊貼 bottom: 0 不懸空
             ctx.setTransform(s, 0, 0, s, 0, 0);
-            ctx.translate(+pivot[0] + (st.lookX || 0) * 3, +pivot[1] - (st.bounce || 0) * 28);
-            ctx.scale(1, 1 + breath * (st.breath || 0));
+            ctx.translate(+pivot[0] + (st.lookX || 0) * 3, +pivot[1]);
+            ctx.scale(1 - 0.015 * b, 1 + breath * (st.breath || 0) + 0.04 * b);
             ctx.translate(-pivot[0], -pivot[1]);
             ctx.drawImage(comp, 0, 0);
             ctx.setTransform(1, 0, 0, 1, 0, 0);

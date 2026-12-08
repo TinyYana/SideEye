@@ -1,6 +1,7 @@
 //go:build ignore
 
 // 從 assets/characters/default 的 6 張 512x512 透明差分 PNG 產出同源 28x32（28x16 半塊）結構化字符包 tui.json。
+// 先從 6 張原圖實採 10 階平塗調色盤，再經降採樣、去孤立 1px 雜點、區域多數平滑與臉部保護遮罩輸出確定性結果。
 // 用法：go run scripts/gen_tui.go
 package main
 
@@ -12,6 +13,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -33,6 +35,20 @@ type cell struct {
 	bk  string
 }
 
+type palette struct {
+	hairDark     rgb
+	hairEdge     rgb
+	mint         rgb
+	skin         rgb
+	blush        rgb
+	white        rgb
+	amber        rgb
+	dark         rgb
+	hoodie       rgb
+	hoodieShadow rgb
+	alertBadge   rgb
+}
+
 type tuiPack struct {
 	Schema int                   `json:"schema"`
 	ID     string                `json:"id"`
@@ -42,42 +58,50 @@ type tuiPack struct {
 	Moods  map[string]string     `json:"moods"`
 }
 
-func main() {
-	sources := []struct {
-		pose string
-		file string
-	}{
-		{"idle_open", "idle_open.png"},
-		{"idle_blink", "idle_blink.png"},
-		{"talk_open", "talk_open.png"},
-		{"side_eye", "side_eye.png"},
-		{"curious", "curious.png"},
-		{"smug", "smug.png"},
-	}
+var poseSources = []struct {
+	pose string
+	file string
+}{
+	{"idle_open", "idle_open.png"},
+	{"idle_blink", "idle_blink.png"},
+	{"talk_open", "talk_open.png"},
+	{"side_eye", "side_eye.png"},
+	{"curious", "curious.png"},
+	{"smug", "smug.png"},
+}
 
-	grids := make(map[string][][]cell, len(sources)+1)
-	for _, src := range sources {
+func main() {
+	images := make(map[string]*image.NRGBA, len(poseSources))
+	for _, src := range poseSources {
 		im, err := readPNG(filepath.Join(packDir, src.file))
 		if err != nil {
 			fatal(err)
 		}
-		g := downsample(im)
-		sharpenHairpin(im, g)
+		images[src.pose] = im
+	}
+
+	pal := samplePalette(images)
+
+	grids := make(map[string][][]cell, len(poseSources)+1)
+	for _, src := range poseSources {
+		g := downsample(images[src.pose])
+		despeckleAndMask(g, src.pose)
+		sharpenHairpin(g)
 		brightenHairOutline(g)
+		applyPalette(g, pal)
 		grids[src.pose] = g
 	}
 
 	// alert 姿態由同源 curious 警戒眼神搭配 side_eye 嚴肅一字嘴組成，再微調為瞳孔收小與右上角 tomato9 小警示徽記，
-	// 與 curious（無徽記、圓潤大眼）做出明確區隔，且兩者皆保持嚴肅一字嘴、絕不微笑。
+	// 與 curious（無徽記、大眼）做出明確區隔，且兩者皆保持嚴肅一字嘴、絕不微笑。
+	alertGrid := cloneGrid(grids["curious"])
 	sideGrid := grids["side_eye"]
-	curiousGrid := grids["curious"]
 	for y := 18; y <= 20; y++ {
 		for x := 11; x <= 16; x++ {
-			curiousGrid[y][x] = sideGrid[y][x]
+			alertGrid[y][x] = sideGrid[y][x]
 		}
 	}
-	alertGrid := cloneGrid(curiousGrid)
-	sharpenAlertEyesAndBadge(alertGrid)
+	sharpenAlertEyesAndBadge(alertGrid, pal)
 	grids["alert"] = alertGrid
 
 	poses := make(map[string][][]string, len(grids))
@@ -146,6 +170,100 @@ func readPNG(path string) (*image.NRGBA, error) {
 		return nil, fmt.Errorf("%s: expected 512x512, got %v", path, nrgba.Bounds())
 	}
 	return nrgba, nil
+}
+
+// samplePalette 從 6 張原圖實採 10 階平塗調色盤（另加 alert 專用的 tomato9 #e54d2e）。
+func samplePalette(images map[string]*image.NRGBA) palette {
+	samples := make(map[string][]rgb)
+	var hairpinMint []rgb
+
+	for _, src := range poseSources {
+		im := images[src.pose]
+		for y := 0; y < 512; y++ {
+			for x := 0; x < 512; x++ {
+				p := im.NRGBAAt(x, y)
+				if p.A < 128 {
+					continue
+				}
+				c := rgb{p.R, p.G, p.B}
+				lum := 0.299*float64(p.R) + 0.587*float64(p.G) + 0.114*float64(p.B)
+				if int(p.G) > int(p.R)+20 && p.G > 125 && p.B > 100 {
+					if y >= 205 && y <= 245 && x >= 340 && x <= 395 {
+						hairpinMint = append(hairpinMint, c)
+					} else {
+						samples["mint"] = append(samples["mint"], c)
+					}
+					continue
+				}
+				inFace := x >= 145 && x <= 369 && y >= 260 && y <= 360
+				if inFace {
+					inMouth := x >= 234 && x <= 280 && y >= 334 && y <= 355
+					inEye := x >= 160 && x <= 350 && y >= 270 && y <= 325
+					if p.R > 145 && p.G > 75 && p.B < 115 && int(p.R)-int(p.B) > 55 {
+						samples["amber"] = append(samples["amber"], c)
+					} else if mx, mn := max(p.R, max(p.G, p.B)), min(p.R, min(p.G, p.B)); lum > 228 && mn > 205 && int(mx)-int(mn) < 30 {
+						samples["white"] = append(samples["white"], c)
+					} else if (inMouth && lum < 170) || (inEye && lum < 60) {
+						samples["dark"] = append(samples["dark"], c)
+					} else if x >= 175 && x <= 345 && y >= 315 && y <= 345 && p.R > 215 && p.G > 130 && p.G < 205 && p.B > 120 && int(p.R)-int(p.G) > 45 {
+						samples["blush"] = append(samples["blush"], c)
+					} else if p.R > 200 && p.G > 165 && p.B > 140 {
+						samples["skin"] = append(samples["skin"], c)
+					}
+					continue
+				}
+				if lum < 80 {
+					samples["hair_dark"] = append(samples["hair_dark"], c)
+				} else if int(p.B) > int(p.G)+8 && p.R > 90 && y >= 370 {
+					if lum >= 118 {
+						samples["hoodie"] = append(samples["hoodie"], c)
+					} else {
+						samples["hoodie_shadow"] = append(samples["hoodie_shadow"], c)
+					}
+				}
+			}
+		}
+	}
+
+	hairDark := meanRGB(samples["hair_dark"])
+	// 外緣紫黑髮絲提亮以維持深色終端（#111113）與網頁暗底剪影可辨度。
+	hairEdge := rgb{
+		r: uint8(min(255, int(hairDark.r)+36)),
+		g: uint8(min(255, int(hairDark.g)+24)),
+		b: uint8(min(255, int(hairDark.b)+40)),
+	}
+	mint := meanRGB(hairpinMint)
+	if len(hairpinMint) == 0 {
+		mint = meanRGB(samples["mint"])
+	}
+
+	return palette{
+		hairDark:     hairDark,
+		hairEdge:     hairEdge,
+		mint:         mint,
+		skin:         meanRGB(samples["skin"]),
+		blush:        meanRGB(samples["blush"]),
+		white:        meanRGB(samples["white"]),
+		amber:        meanRGB(samples["amber"]),
+		dark:         meanRGB(samples["dark"]),
+		hoodie:       meanRGB(samples["hoodie"]),
+		hoodieShadow: meanRGB(samples["hoodie_shadow"]),
+		alertBadge:   rgb{0xe5, 0x4d, 0x2e},
+	}
+}
+
+func meanRGB(pts []rgb) rgb {
+	if len(pts) == 0 {
+		return rgb{}
+	}
+	var sr, sg, sb int
+	for _, p := range pts {
+		sr += int(p.r)
+		sg += int(p.g)
+		sb += int(p.b)
+	}
+	n := len(pts)
+	return rgb{uint8(sr / n), uint8(sg / n), uint8(sb / n)}
 }
 
 func classifyPixel(r, g, b uint8, x, y int) string {
@@ -243,7 +361,6 @@ func downsample(im *image.NRGBA) [][]cell {
 				w := 1.0
 				switch bk {
 				case "mint":
-					// 髮夾（gy=10..12）後續由 sharpenHairpin 統一成清晰 <>，這裡保留外套抽繩薄荷色。
 					if gy >= 25 && frac >= 0.14 {
 						w = 4.2
 					}
@@ -256,7 +373,6 @@ func downsample(im *image.NRGBA) [][]cell {
 						w = 2.7
 					}
 				case "mouth":
-					// gy=19 用 0.095 保留一字嘴與微笑兩端，gy=20 用 0.12 收順成細緻弧線避免 2x2 暗塊。
 					minMouth := 0.12
 					if gy == 19 {
 						minMouth = 0.095
@@ -281,42 +397,215 @@ func downsample(im *image.NRGBA) [][]cell {
 					bestBK = bk
 				}
 			}
-			pts := buckets[bestBK]
-			var sr, sg, sb int
-			for _, p := range pts {
-				sr += int(p.r)
-				sg += int(p.g)
-				sb += int(p.b)
+
+			avg := meanRGB(buckets[bestBK])
+			avgLum := 0.299*float64(avg.r) + 0.587*float64(avg.g) + 0.114*float64(avg.b)
+
+			// 正規化為固定平塗語意桶，避免細碎中間色流入。
+			normBK := bestBK
+			switch bestBK {
+			case "other":
+				if gy >= 22 && gy <= 23 {
+					normBK = "blush"
+				} else {
+					normBK = "skin"
+				}
+			case "dark":
+				inEyeX := (gx >= 8 && gx <= 11) || (gx >= 16 && gx <= 19)
+				isEyeLashOrPupil := inEyeX && gy >= 15 && gy <= 17
+				isRightBrow := gy == 14 && gx >= 17 && gx <= 19
+				if !isEyeLashOrPupil && !isRightBrow {
+					normBK = "hair_dark"
+				}
+			case "purple":
+				if gy <= 23 {
+					normBK = "hair_edge"
+				} else if avgLum < 116 {
+					normBK = "hoodie_shadow"
+				} else {
+					normBK = "hoodie"
+				}
+			case "mouth":
+				normBK = "dark"
 			}
-			n := len(pts)
-			grid[gy][gx] = cell{
-				set: true,
-				rgb: rgb{uint8(sr / n), uint8(sg / n), uint8(sb / n)},
-				bk:  bestBK,
-			}
+
+			grid[gy][gx] = cell{set: true, rgb: avg, bk: normBK}
 		}
 	}
 	return grid
 }
 
-// sharpenHairpin 從原圖髮夾區域取樣真實薄荷色票，並於 28x32 格內繪製上緣完整、中間明確分開的 < > 折角。
-func sharpenHairpin(im *image.NRGBA, g [][]cell) {
-	var sr, sg, sb, n int
-	for y := 205; y <= 245; y++ {
-		for x := 340; x <= 395; x++ {
-			p := im.NRGBAAt(x, y)
-			if p.A >= 128 && int(p.G) > int(p.R)+25 && p.G > 130 && p.B > 100 {
-				sr += int(p.R)
-				sg += int(p.G)
-				sb += int(p.B)
-				n++
+// despeckleAndMask 執行形態學去噪（移除孤立 1px 碎點與懸掛邊緣毛刺、填補 1px 孔洞、對頭髮與帽 T 做區域多數平滑）
+// 並套用臉部保護遮罩，確保中央 3 顆雜點清零、腮紅柔和對稱且 6 種情緒嘴型乾淨俐落。
+func despeckleAndMask(g [][]cell, pose string) {
+	dirs := [][2]int{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}
+
+	// 1. 移除四鄰皆透明的孤立 1px 不透明雜點。
+	for y := 0; y < gridH; y++ {
+		for x := 0; x < gridW; x++ {
+			if !g[y][x].set {
+				continue
+			}
+			nbr4 := 0
+			for _, d := range dirs {
+				nx, ny := x+d[0], y+d[1]
+				if nx >= 0 && nx < gridW && ny >= 0 && ny < gridH && g[ny][nx].set {
+					nbr4++
+				}
+			}
+			if nbr4 == 0 {
+				g[y][x] = cell{}
 			}
 		}
 	}
-	if n == 0 {
-		return
+
+	// 2. 移除頭髮中下段（y=5..22）僅單邊相連的 1px 外突毛刺，保留頭頂呆毛（y<=4）完整。
+	for y := 5; y <= 22; y++ {
+		for x := 0; x < gridW; x++ {
+			c := g[y][x]
+			if !c.set || (c.bk != "hair_dark" && c.bk != "hair_edge") {
+				continue
+			}
+			nbr4 := 0
+			for _, d := range dirs {
+				nx, ny := x+d[0], y+d[1]
+				if nx >= 0 && nx < gridW && ny >= 0 && ny < gridH && g[ny][nx].set {
+					nbr4++
+				}
+			}
+			if nbr4 <= 1 {
+				g[y][x] = cell{}
+			}
+		}
 	}
-	mint := rgb{uint8(sr / n), uint8(sg / n), uint8(sb / n)}
+
+	// 3. 填補輪廓內部四鄰皆不透明的 1px 透明針孔。
+	for y := 1; y < gridH-1; y++ {
+		for x := 1; x < gridW-1; x++ {
+			if g[y][x].set {
+				continue
+			}
+			counts := make(map[string]int)
+			opaqueNbr := 0
+			for _, d := range dirs {
+				nc := g[y+d[1]][x+d[0]]
+				if nc.set {
+					opaqueNbr++
+					counts[nc.bk]++
+				}
+			}
+			if opaqueNbr == 4 {
+				g[y][x] = cell{set: true, bk: topBucket(counts)}
+			}
+		}
+	}
+
+	// 4. 臉部保護遮罩（y=18..20, x=8..19）：清空下臉頰與鼻下殘餘暗點，重繪柔和對稱腮紅與乾淨嘴型。
+	for y := 18; y <= 20; y++ {
+		for x := 8; x <= 19; x++ {
+			if !g[y][x].set {
+				continue
+			}
+			if (x == 8 || x == 19) && g[y][x].bk == "hair_dark" && y != 19 {
+				continue
+			}
+			if x >= 9 && x <= 18 || y == 19 {
+				g[y][x].bk = "skin"
+			}
+		}
+	}
+	for _, x := range []int{9, 10, 18, 19} {
+		if g[18][x].set && g[18][x].bk != "hair_dark" {
+			g[18][x].bk = "blush"
+		}
+	}
+	mouths := map[string][][2]int{
+		"idle_open":  {{13, 20}, {14, 20}},
+		"idle_blink": {{13, 20}, {14, 20}},
+		"talk_open":  {{13, 19}, {14, 19}, {13, 20}, {14, 20}},
+		"side_eye":   {{13, 19}, {14, 19}},
+		"curious":    {{13, 19}, {14, 19}},
+		"smug":       {{13, 20}, {14, 20}, {15, 19}},
+	}
+	for _, pt := range mouths[pose] {
+		g[pt[1]][pt[0]] = cell{set: true, bk: "dark"}
+	}
+
+	// 5. 頭髮與帽 T 內部區域多數平滑（3x3 majority filter），清除孤立 1px 異色雜點，同時保護五官、髮夾、呆毛與領口線條。
+	orig := cloneGrid(g)
+	for y := 4; y < gridH; y++ {
+		for x := 0; x < gridW; x++ {
+			cur := orig[y][x]
+			if !cur.set || cur.bk == "mint" {
+				continue
+			}
+			if x >= 8 && x <= 19 && y >= 14 && y <= 20 {
+				continue
+			}
+			if y >= 24 && y <= 26 && x >= 11 && x <= 17 {
+				continue
+			}
+			if y >= 26 && (x == 11 || x == 14 || x == 17) {
+				continue
+			}
+			isHair := cur.bk == "hair_dark" || cur.bk == "hair_edge"
+			isHoodie := cur.bk == "hoodie" || cur.bk == "hoodie_shadow"
+			if !isHair && !isHoodie {
+				continue
+			}
+			same4 := 0
+			for _, d := range dirs {
+				nx, ny := x+d[0], y+d[1]
+				if nx >= 0 && nx < gridW && ny >= 0 && ny < gridH && orig[ny][nx].set && orig[ny][nx].bk == cur.bk {
+					same4++
+				}
+			}
+			counts := make(map[string]int)
+			for dy := -1; dy <= 1; dy++ {
+				for dx := -1; dx <= 1; dx++ {
+					if dx == 0 && dy == 0 {
+						continue
+					}
+					nx, ny := x+dx, y+dy
+					if nx >= 0 && nx < gridW && ny >= 0 && ny < gridH && orig[ny][nx].set {
+						counts[orig[ny][nx].bk]++
+					}
+				}
+			}
+			top := topBucket(counts)
+			topCnt := counts[top]
+			if top == cur.bk {
+				continue
+			}
+			sameDomain := (isHair && (top == "hair_dark" || top == "hair_edge")) ||
+				(isHoodie && (top == "hoodie" || top == "hoodie_shadow")) ||
+				(y >= 25 && (x <= 10 || x >= 18) && cur.bk == "hair_dark" && (top == "hoodie" || top == "hoodie_shadow"))
+			if sameDomain && ((same4 == 0 && topCnt >= 4) || (same4 <= 1 && topCnt >= 5)) {
+				g[y][x].bk = top
+			}
+		}
+	}
+}
+
+func topBucket(counts map[string]int) string {
+	keys := make([]string, 0, len(counts))
+	for k := range counts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	best := ""
+	bestN := -1
+	for _, k := range keys {
+		if counts[k] > bestN {
+			bestN = counts[k]
+			best = k
+		}
+	}
+	return best
+}
+
+// sharpenHairpin 於 28x32 格內繪製上緣完整、中間明確分開的薄荷綠 < > 折角。
+func sharpenHairpin(g [][]cell) {
 	coords := [][2]int{
 		// 左 '<'（cols 20..21）
 		{21, 10}, {20, 11}, {21, 12},
@@ -326,13 +615,17 @@ func sharpenHairpin(im *image.NRGBA, g [][]cell) {
 	for _, pt := range coords {
 		x, y := pt[0], pt[1]
 		if g[y][x].set {
-			g[y][x].rgb = mint
 			g[y][x].bk = "mint"
+		}
+	}
+	for y := 10; y <= 12; y++ {
+		if g[y][22].set {
+			g[y][22].bk = "hair_dark"
 		}
 	}
 }
 
-// brightenHairOutline 僅對最外圈紫黑髮絲像素微調提亮約 8–12% 明度，維持深色終端背景（#111113）輪廓對比。
+// brightenHairOutline 將最外圈紫黑髮絲標記為亮化髮緣色階，維持深色終端與網頁暗底輪廓對比。
 func brightenHairOutline(g [][]cell) {
 	isEdge := make([][]bool, gridH)
 	for y := 0; y < gridH; y++ {
@@ -342,7 +635,7 @@ func brightenHairOutline(g [][]cell) {
 	for y := 0; y < 23; y++ {
 		for x := 0; x < gridW; x++ {
 			c := g[y][x]
-			if !c.set || (c.bk != "hair_dark" && c.bk != "dark" && c.bk != "purple") {
+			if !c.set || (c.bk != "hair_dark" && c.bk != "hair_edge") {
 				continue
 			}
 			for _, d := range dirs {
@@ -356,15 +649,36 @@ func brightenHairOutline(g [][]cell) {
 	}
 	for y := 0; y < 23; y++ {
 		for x := 0; x < gridW; x++ {
-			if !isEdge[y][x] {
+			if isEdge[y][x] {
+				g[y][x].bk = "hair_edge"
+			}
+		}
+	}
+}
+
+func applyPalette(g [][]cell, pal palette) {
+	m := map[string]rgb{
+		"hair_dark":     pal.hairDark,
+		"hair_edge":     pal.hairEdge,
+		"mint":          pal.mint,
+		"skin":          pal.skin,
+		"blush":         pal.blush,
+		"white":         pal.white,
+		"amber":         pal.amber,
+		"dark":          pal.dark,
+		"hoodie":        pal.hoodie,
+		"hoodie_shadow": pal.hoodieShadow,
+	}
+	for y := 0; y < gridH; y++ {
+		for x := 0; x < gridW; x++ {
+			if !g[y][x].set {
 				continue
 			}
-			c := g[y][x].rgb
-			g[y][x].rgb = rgb{
-				r: uint8(min(255, int(c.r)+24)),
-				g: uint8(min(255, int(c.g)+16)),
-				b: uint8(min(255, int(c.b)+28)),
+			c, ok := m[g[y][x].bk]
+			if !ok {
+				fatal(fmt.Errorf("unknown bucket %q at (%d,%d)", g[y][x].bk, x, y))
 			}
+			g[y][x].rgb = c
 		}
 	}
 }
@@ -378,21 +692,17 @@ func cloneGrid(src [][]cell) [][]cell {
 }
 
 // sharpenAlertEyesAndBadge 讓 alert（Lv.3）呈現警覺聚焦眼神（收小瞳孔對比＋清晰眼白）與頭頂右上角語意色小驚嘆號（#e54d2e）。
-func sharpenAlertEyesAndBadge(g [][]cell) {
-	// 從同源眼睛取出真實眼白（col 8）與深瞳色（col 9），凝聚成對稱聚焦瞳孔＋清晰眼白對比。
-	eyeWhite := g[17][8].rgb
-	pupil := g[16][9].rgb
+func sharpenAlertEyesAndBadge(g [][]cell, pal palette) {
 	// 左眼 (8..11) 與右眼 (16..19) 對稱收緊瞳孔並放大眼白留空：W W # A 與 W # A W。
-	g[16][8] = cell{set: true, rgb: eyeWhite, bk: "white"}
-	g[16][9] = cell{set: true, rgb: eyeWhite, bk: "white"}
-	g[16][10] = cell{set: true, rgb: pupil, bk: "dark"}
-	g[16][16] = cell{set: true, rgb: eyeWhite, bk: "white"}
-	g[16][17] = cell{set: true, rgb: pupil, bk: "dark"}
-	g[16][19] = cell{set: true, rgb: eyeWhite, bk: "white"}
-	// 頭頂右上方（與髮絲隔開 3 格透明邊）繪製極簡 3px tomato9（#e54d2e）驚嘆號徽記。
-	badge := rgb{0xe5, 0x4d, 0x2e}
+	g[16][8] = cell{set: true, rgb: pal.white, bk: "white"}
+	g[16][9] = cell{set: true, rgb: pal.white, bk: "white"}
+	g[16][10] = cell{set: true, rgb: pal.dark, bk: "dark"}
+	g[16][16] = cell{set: true, rgb: pal.white, bk: "white"}
+	g[16][17] = cell{set: true, rgb: pal.dark, bk: "dark"}
+	g[16][19] = cell{set: true, rgb: pal.white, bk: "white"}
+	// 頭頂右上方（與髮絲隔開透明邊）繪製極簡 3px tomato9（#e54d2e）驚嘆號徽記。
 	for _, y := range []int{3, 4, 6} {
-		g[y][25] = cell{set: true, rgb: badge, bk: "alert_badge"}
+		g[y][25] = cell{set: true, rgb: pal.alertBadge, bk: "alert_badge"}
 	}
 }
 

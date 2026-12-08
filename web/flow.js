@@ -277,6 +277,15 @@
         if (!observing() || !T.alive(token) || epoch !== observerEpoch) { resolve(); return; }
         P.setMood(sig.mood);
         P.say(hook(sig), { sticky: sig.mood === 'alert', ms: 4000 });
+        if (SE.drawer && SE.drawer.record) {
+          SE.drawer.record({
+            topic_key: sig.topic_key,
+            title: sig.title,
+            hook_line: hook(sig),
+            attribution: sig.attribution,
+            status: '待確認'
+          });
+        }
         resolve();
       }, 300);
     });
@@ -384,6 +393,7 @@
     return play(list, token, turn, sig).then(function () { return reveal(sig, token); }).then(function () {
       if (resp.remediation && T.alive(token)) {
         if (resp.converged) {
+          if (prevSig && SE.drawer && SE.drawer.updateStatus) SE.drawer.updateStatus(prevSig.topic_key, '已修正');
           resetPet(); explain(turn, '已補修，審查沒有再提醒');
         } else {
           var retrySig = sig || prevSig || null;
@@ -467,6 +477,8 @@
       if (res.stale || reqGen !== sessionGen || reqSession !== state.session || reqEpoch !== observerEpoch) return;
       if (!res.ok) { setBusy(false); $('evidence-status').textContent = '沒有成功，請再試一次'; return; }
       P.closePopover(); T.unhighlight(); P.setMood('calm'); state.signal = null;
+      var statusMap = { archive: '已歸檔', knew_this: '原本就知道', false_positive: '已標記誤報', dismiss: '已略過' };
+      if (SE.drawer && SE.drawer.updateStatus) SE.drawer.updateStatus(sig.topic_key, statusMap[act] || act);
       if (act === 'knew_this') { P.react('smug'); P.say(KNEW[state.voice] || KNEW.dry_wit, { ms: 2600 }); }
       else if (act === 'false_positive') P.say('收到，已記錄為誤報', { ms: 2400 });
       else if (act === 'dismiss') P.say('好，之後每 ' + res.data.review_every + ' 步才審查一次', { ms: 3000 });
@@ -512,6 +524,7 @@
           if (reqGen !== sessionGen || reqSession !== state.session || !T.alive(token)) return;
           if (res.data.remediation && res.data.remediation.converged) {
             cur.remediated = true;
+            if (SE.drawer && SE.drawer.updateStatus) SE.drawer.updateStatus(sig.topic_key, '已修正');
             explain(turn, '已補修，審查沒有再提醒');
             cur.checked = false;
             showDecision(turn, token);

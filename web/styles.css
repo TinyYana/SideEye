@@ -43,6 +43,7 @@
     --del-text: #ff977d;
     --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
   }
+  #pet-canvas, .tui-canvas { filter: drop-shadow(0 0 2px rgba(214, 186, 232, 0.42)) drop-shadow(0 0 10px rgba(161, 119, 167, 0.24)); }
 }
 @media (min-resolution: 2dppx) {
   :root { --hair: 0.5px; }
@@ -166,21 +167,15 @@ button[disabled] { opacity: 0.5; cursor: default; }
 .note { color: var(--text-2); font-size: 12px; line-height: 1.5; }
 
 /* 浮動桌寵 */
-.pet { position: fixed; right: 28px; bottom: calc(var(--composer-h) + 8px); z-index: 30; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; touch-action: none; }
+.pet { position: fixed; right: 28px; bottom: 0; z-index: 30; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; touch-action: none; }
 .pet[hidden] { display: none; }
-.pet-body { padding: 0; border: 0; background: transparent; cursor: grab; display: block; line-height: 0; border-radius: 12px; }
+.pet-body { padding: 0; border: 0; background: transparent; cursor: grab; display: block; line-height: 0; border-radius: 12px; transform-origin: bottom center; }
 .pet-body:active { cursor: grabbing; }
-.pet-body canvas { display: block; }
+.pet-body canvas { display: block; transform-origin: bottom center; }
 .pet-body canvas[hidden], .tui-pet[hidden] { display: none; }
 .tui-pet { padding: 16px 4px 0; overflow: visible; position: relative; text-align: left; }
-.tui-grid {
-  margin: 0; padding: 0; overflow: visible;
-  font-family: "SF Mono", Menlo, Monaco, Consolas, ui-monospace, monospace;
-  font-size: 8px; line-height: 1; letter-spacing: 0;
-  font-variant-ligatures: none; font-feature-settings: "liga" 0;
-}
-.tui-row { display: flex; width: 112px; height: 8px; line-height: 8px; white-space: pre; }
-.tui-cell { display: block; flex: none; width: 4px; height: 8px; line-height: 8px; text-align: center; overflow: hidden; }
+.tui-canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; transform-origin: bottom center; }
+#pet-canvas, .tui-canvas { filter: drop-shadow(0 0 1px rgba(42, 24, 52, 0.25)) drop-shadow(0 2px 10px rgba(28, 32, 36, 0.14)); }
 .pet[data-sleeping="true"] { opacity: 0.6; pointer-events: none; transition: opacity 250ms var(--ease); }
 .pet[data-sleeping="true"]:not([data-skin="tui"]) { transform: scale(0.75); transform-origin: right bottom; transition: opacity 250ms var(--ease), transform 250ms var(--ease); }
 .bubble { max-width: 280px; background: var(--bg-2); border: var(--hair) solid var(--line-strong); border-radius: 14px 14px 4px 14px; box-shadow: var(--shadow); animation: pop-in 200ms var(--ease); }
@@ -189,7 +184,7 @@ button[disabled] { opacity: 0.5; cursor: default; }
 @keyframes pop-in { from { opacity: 0; transform: translateY(6px); } }
 
 .popover {
-  position: absolute; right: 0; bottom: calc(100% + 8px); width: 340px; max-width: calc(100vw - 24px);
+  position: absolute; right: 0; bottom: calc(100% + 8px); width: 340px; max-width: calc(100vw - 24px); max-height: calc(100vh - 260px); overflow-y: auto;
   padding: 16px; display: flex; flex-direction: column; gap: 14px;
   background: var(--bg-2); border: var(--hair) solid var(--line-strong); border-radius: 14px; box-shadow: var(--shadow); animation: pop-in 200ms var(--ease);
 }
@@ -222,6 +217,20 @@ button[disabled] { opacity: 0.5; cursor: default; }
 .drawer-body [role="tabpanel"] { display: flex; flex-direction: column; gap: 8px; }
 .drawer-body [role="tabpanel"][hidden], #trace-content[hidden] { display: none; }
 #trace-content { display: flex; flex-direction: column; gap: 8px; }
+.trace-list { display: flex; flex-direction: column; }
+.trace-item { display: flex; flex-direction: column; gap: 6px; padding: 12px 0; border-bottom: var(--hair) solid var(--line); }
+.trace-item-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.trace-item-title { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.trace-item-status { font-size: 12px; font-weight: 600; color: var(--accent-text); white-space: nowrap; }
+.trace-item-hook { font-size: 14px; color: var(--text-2); overflow-wrap: anywhere; }
+.trace-item-meta { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--text-2); }
+.trace-quiet { padding: 12px 0; font-size: 14px; }
+.trace-debug { margin-top: 12px; border-top: var(--hair) solid var(--line); padding-top: 12px; }
+.trace-debug > summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--text-2); list-style: none; display: flex; align-items: center; justify-content: space-between; min-height: 32px; }
+.trace-debug > summary::-webkit-details-marker { display: none; }
+.trace-debug > summary::after { content: ""; width: 7px; height: 7px; border-right: 1.5px solid var(--text-2); border-bottom: 1.5px solid var(--text-2); transform: rotate(45deg); transition: transform 150ms var(--ease); }
+.trace-debug[open] > summary::after { transform: rotate(-135deg); }
+.trace-debug-body { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; }
 .kv > div { display: flex; justify-content: space-between; gap: 16px; padding: 6px 0; border-bottom: var(--hair) solid var(--line); }
 .kv dt { color: var(--text-2); }
 .evidence-list { display: flex; flex-direction: column; gap: 10px; }
@@ -249,16 +258,14 @@ button[disabled] { opacity: 0.5; cursor: default; }
   .switch, .ghost, .field select { height: 44px; }
   .field select { width: 100%; }
   .stage { padding: 0 16px calc(var(--composer-h) + 96px); }
-  .composer { padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); }
+  .composer { padding: 8px 148px calc(8px + env(safe-area-inset-bottom)) 12px; }
   .composer button, .decide button, .retro button, .empty-actions button { height: 44px; }
   .note { font-size: 12px; }
   .task { min-height: 56px; }
   .tool > summary { min-height: 44px; }
-  .pet { right: 12px; bottom: calc(var(--composer-h) + 8px); }
+  .pet { right: 12px; bottom: 0; }
   .tui-pet { padding: 16px 3px 0; }
-  .tui-grid { font-size: 6px; }
-  .tui-row { width: 84px; height: 6px; line-height: 6px; }
-  .tui-cell { width: 3px; height: 6px; line-height: 6px; }
+  .trace-debug > summary { min-height: 44px; }
   .bubble { max-width: min(240px, calc(100vw - 32px)); }
   .popover { position: fixed; left: 12px; right: 12px; bottom: 12px; top: auto; width: auto; max-width: none; max-height: calc(100vh - 96px); overflow-y: auto; }
   .pet[data-flip="down"] .popover { top: auto; bottom: 12px; }
