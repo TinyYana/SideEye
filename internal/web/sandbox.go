@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -46,21 +47,21 @@ type SimulatedStep struct {
 
 // ChatTurnResponse 是自由對話端點的統一回應（正常與降級皆回傳結構化 JSON，絕不回傳 500 錯誤頁）。
 type ChatTurnResponse struct {
-	Mode           string         `json:"mode"` // live_sandbox / degraded
-	Degraded       bool           `json:"degraded"`
-	DegradedReason string         `json:"degraded_reason,omitempty"`
-	Message        string         `json:"message,omitempty"`
-	SuggestReplay  bool           `json:"suggest_replay,omitempty"`
-	SessionID      string         `json:"session_id,omitempty"`
-	TurnsUsed      int            `json:"turns_used,omitempty"`
-	TurnsMax       int            `json:"turns_max,omitempty"`
-	Reply          string         `json:"reply,omitempty"`
+	Mode           string          `json:"mode"` // live_sandbox / degraded
+	Degraded       bool            `json:"degraded"`
+	DegradedReason string          `json:"degraded_reason,omitempty"`
+	Message        string          `json:"message,omitempty"`
+	SuggestReplay  bool            `json:"suggest_replay,omitempty"`
+	SessionID      string          `json:"session_id,omitempty"`
+	TurnsUsed      int             `json:"turns_used,omitempty"`
+	TurnsMax       int             `json:"turns_max,omitempty"`
+	Reply          string          `json:"reply,omitempty"`
 	SimulatedSteps []SimulatedStep `json:"simulated_steps,omitempty"`
-	Mood           pet.Mood       `json:"mood,omitempty"`
-	Signal         *SignalPayload `json:"signal,omitempty"`
-	Dropped        string         `json:"dropped,omitempty"`
-	StepsLocked    int64          `json:"steps_locked,omitempty"`
-	Quota          QuotaSnapshot  `json:"quota"`
+	Mood           pet.Mood        `json:"mood,omitempty"`
+	Signal         *SignalPayload  `json:"signal,omitempty"`
+	Dropped        string          `json:"dropped,omitempty"`
+	StepsLocked    int64           `json:"steps_locked,omitempty"`
+	Quota          QuotaSnapshot   `json:"quota"`
 }
 
 type sandboxTurn struct {
@@ -68,24 +69,65 @@ type sandboxTurn struct {
 	Reply string
 }
 
+// sandboxSession 的鎖責任嚴格切分：
+// - lastActive 僅由 sandboxManager.mu 保護，絕不在 sess.mu 下讀寫。
+// - sess.mu 序列化單一會話的回合執行（包含 LLM 呼叫與管線寫入）。
+// - stateMu 僅保護引用計數與驅逐狀態（無任何 I/O），讓驅逐絕不阻塞其他會話，
+//   並確保最後一個執行中的請求離開後立即關閉底層 SQLite 資源。
 type sandboxSession struct {
 	id         string
+	lastActive time.Time // 僅由 sandboxManager.mu 讀寫
+
 	mu         sync.Mutex
 	store      *audit.Store
 	pipe       *pipeline.Pipeline
 	turns      int
+	turnsCount atomic.Int64 // 供無阻塞讀取已用輪數
 	turnSeq    int
 	history    []sandboxTurn
-	lastActive time.Time
+
+	stateMu sync.Mutex
+	inUse   int
+	evicted bool
+	closed  bool
 }
 
-func (s *sandboxSession) close() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.store != nil {
-		_ = s.store.Close()
-		s.store = nil
+func (s *sandboxSession) acquire() {
+	s.stateMu.Lock()
+	s.inUse++
+	s.stateMu.Unlock()
+}
+
+func (s *sandboxSession) release() {
+	var storeToClose *audit.Store
+	s.stateMu.Lock()
+	s.inUse--
+	if s.inUse == 0 && s.evicted && !s.closed {
+		s.closed = true
+		storeToClose = s.store
 	}
+	s.stateMu.Unlock()
+	if storeToClose != nil {
+		_ = storeToClose.Close()
+	}
+}
+
+func (s *sandboxSession) markEvicted() {
+	var storeToClose *audit.Store
+	s.stateMu.Lock()
+	s.evicted = true
+	if s.inUse == 0 && !s.closed {
+		s.closed = true
+		storeToClose = s.store
+	}
+	s.stateMu.Unlock()
+	if storeToClose != nil {
+		_ = storeToClose.Close()
+	}
+}
+
+func (s *sandboxSession) turnCount() int {
+	return int(s.turnsCount.Load())
 }
 
 type sandboxManager struct {
@@ -104,31 +146,110 @@ func newSandboxManager(cfg Config) *sandboxManager {
 
 func (m *sandboxManager) Close() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	toClose := make([]*sandboxSession, 0, len(m.sessions))
 	for id, s := range m.sessions {
-		s.close()
+		toClose = append(toClose, s)
 		delete(m.sessions, id)
+	}
+	m.mu.Unlock()
+
+	for _, s := range toClose {
+		s.markEvicted()
 	}
 }
 
-func (m *sandboxManager) getOrCreate(id string, now time.Time) (*sandboxSession, error) {
+// sessionTurns 唯讀查詢既有且未過期會話的已用輪數；不建立新會話、不開 SQLite、也不驅逐他人。
+func (m *sandboxManager) sessionTurns(id string, now time.Time) (int, bool) {
+	if id == "" {
+		return 0, false
+	}
+	m.mu.Lock()
+	s, ok := m.sessions[id]
+	if !ok || now.Sub(s.lastActive) >= m.cfg.SessionTTL {
+		m.mu.Unlock()
+		return 0, false
+	}
+	turns := s.turnCount()
+	m.mu.Unlock()
+	return turns, true
+}
+
+func (m *sandboxManager) activeCount() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return len(m.sessions)
+}
 
-	m.evictExpiredLocked(now)
+func (m *sandboxManager) hasSession(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.sessions[id]
+	return ok
+}
+
+func (m *sandboxManager) touch(id string, now time.Time) {
+	m.mu.Lock()
+	if s, ok := m.sessions[id]; ok {
+		s.lastActive = now
+	}
+	m.mu.Unlock()
+}
+
+// getOrCreate 取得或建立會話並遞增引用計數；呼叫端完成後必須 defer sess.release()。
+// 所有驅逐會話的資源關閉均在釋放 m.mu 之後進行，且不等待其他正在執行的 LLM 請求。
+func (m *sandboxManager) getOrCreate(id string, now time.Time) (*sandboxSession, error) {
+	m.mu.Lock()
+	evicted := m.evictExpiredLocked(now)
 	if id != "" {
 		if existing, ok := m.sessions[id]; ok {
 			existing.lastActive = now
+			existing.acquire()
+			m.mu.Unlock()
+			closeEvicted(evicted)
 			return existing, nil
 		}
 	}
-	if len(m.sessions) >= m.cfg.MaxActiveSessions {
-		m.evictOldestLocked()
+	m.mu.Unlock()
+	closeEvicted(evicted)
+
+	// 在鎖外初始化新會話的記憶體 SQLite 與管線，避免長時間持有 m.mu。
+	newID := id
+	if newID == "" {
+		newID = generateSessionID()
 	}
-	if id == "" {
-		id = generateSessionID()
+	created, err := m.newSession(newID, now)
+	if err != nil {
+		return nil, err
 	}
 
+	var duplicate *sandboxSession
+	m.mu.Lock()
+	evicted = m.evictExpiredLocked(now)
+	if existing, ok := m.sessions[newID]; ok {
+		existing.lastActive = now
+		existing.acquire()
+		duplicate = created
+		created = existing
+	} else {
+		if len(m.sessions) >= m.cfg.MaxActiveSessions {
+			if oldest := m.evictOldestLocked(); oldest != nil {
+				evicted = append(evicted, oldest)
+			}
+		}
+		created.lastActive = now
+		created.acquire()
+		m.sessions[newID] = created
+	}
+	m.mu.Unlock()
+
+	if duplicate != nil {
+		duplicate.markEvicted()
+	}
+	closeEvicted(evicted)
+	return created, nil
+}
+
+func (m *sandboxManager) newSession(id string, now time.Time) (*sandboxSession, error) {
 	store, err := audit.Open(":memory:")
 	if err != nil {
 		return nil, err
@@ -152,26 +273,26 @@ func (m *sandboxManager) getOrCreate(id string, now time.Time) (*sandboxSession,
 		_ = store.Close()
 		return nil, err
 	}
-	sess := &sandboxSession{
+	return &sandboxSession{
 		id:         id,
 		store:      store,
 		pipe:       p,
 		lastActive: now,
-	}
-	m.sessions[id] = sess
-	return sess, nil
+	}, nil
 }
 
-func (m *sandboxManager) evictExpiredLocked(now time.Time) {
+func (m *sandboxManager) evictExpiredLocked(now time.Time) []*sandboxSession {
+	var evicted []*sandboxSession
 	for id, s := range m.sessions {
 		if now.Sub(s.lastActive) >= m.cfg.SessionTTL {
-			s.close()
+			evicted = append(evicted, s)
 			delete(m.sessions, id)
 		}
 	}
+	return evicted
 }
 
-func (m *sandboxManager) evictOldestLocked() {
+func (m *sandboxManager) evictOldestLocked() *sandboxSession {
 	var oldestID string
 	var oldestTime time.Time
 	for id, s := range m.sessions {
@@ -180,9 +301,17 @@ func (m *sandboxManager) evictOldestLocked() {
 			oldestTime = s.lastActive
 		}
 	}
-	if oldestID != "" {
-		m.sessions[oldestID].close()
-		delete(m.sessions, oldestID)
+	if oldestID == "" {
+		return nil
+	}
+	oldest := m.sessions[oldestID]
+	delete(m.sessions, oldestID)
+	return oldest
+}
+
+func closeEvicted(evicted []*sandboxSession) {
+	for _, s := range evicted {
+		s.markEvicted()
 	}
 }
 
@@ -212,7 +341,6 @@ func (m *sandboxManager) runTurn(ctx context.Context, sess *sandboxSession, user
 	}
 
 	now := m.cfg.Now().UTC()
-	sess.lastActive = now
 
 	agentCtx, cancel := context.WithTimeout(ctx, m.cfg.LLMTimeout)
 	defer cancel()
@@ -238,13 +366,14 @@ func (m *sandboxManager) runTurn(ctx context.Context, sess *sandboxSession, user
 
 	reply, simSteps := parseSandboxAgentOutput(agentResp.Text)
 	sess.turns++
+	sess.turnsCount.Store(int64(sess.turns))
 	sess.turnSeq++
 	sess.history = append(sess.history, sandboxTurn{User: userMsg, Reply: reply})
 	if len(sess.history) > maxHistoryTurns {
 		sess.history = sess.history[len(sess.history)-maxHistoryTurns:]
 	}
 
-	// 建立僅存在於本次請求期間的短命 JSONL 切片，走真實 adapter + audit + pipeline 後立即刪除，不落磁碟保存對話。
+	// 建立僅存在於本次請求期間的短命 JSONL 切片，走真實 adapter + audit + pipeline 後立即刪除，不寫入永久對話資料庫。
 	tmpDir, err := os.MkdirTemp("", "sideeye-web-turn-")
 	if err != nil {
 		return ChatTurnResponse{}, err

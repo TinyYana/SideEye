@@ -106,27 +106,128 @@ func (l *DailyLimiter) snapshotLocked(ip string) QuotaSnapshot {
 	}
 }
 
-// ClientIP 解析請求來源 IP。預設不信任代理標頭，只在 trustProxy 為 true 時讀取
-// CF-Connecting-IP 與 X-Forwarded-For，其餘情況安全退回 RemoteAddr。
+// MinuteLimiter 提供輕量的單 IP 每分鐘頻率限制（用於 /api/replay 避免無上限建暫存目錄與 SQLite）。
+type MinuteLimiter struct {
+	limit  int
+	maxIPs int
+
+	mu     sync.Mutex
+	minute int64
+	ipUsed map[string]int
+}
+
+// NewMinuteLimiter 建立每分鐘單 IP 限流器。
+func NewMinuteLimiter(limit int) *MinuteLimiter {
+	if limit <= 0 {
+		limit = DefaultReplayPerMinLimit
+	}
+	return &MinuteLimiter{
+		limit:  limit,
+		maxIPs: DefaultMaxTrackedIPs,
+		ipUsed: make(map[string]int),
+	}
+}
+
+// Allow 檢查並在允許時扣減該 IP 當分鐘 1 次額度。
+func (m *MinuteLimiter) Allow(ip string, now time.Time) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	bucket := now.UTC().Unix() / 60
+	if m.minute != bucket {
+		m.minute = bucket
+		m.ipUsed = make(map[string]int)
+	}
+	used, exists := m.ipUsed[ip]
+	if !exists && len(m.ipUsed) >= m.maxIPs {
+		return false
+	}
+	if used >= m.limit {
+		return false
+	}
+	m.ipUsed[ip] = used + 1
+	return true
+}
+
+func defaultTrustedProxyPrefixes() []netip.Prefix {
+	cidrs := []string{
+		"127.0.0.0/8",
+		"10.0.0.0/8",
+		"172.16.0.0/12",
+		"192.168.0.0/16",
+		"169.254.0.0/16",
+		"100.64.0.0/10",
+		"::1/128",
+		"fc00::/7",
+		"fe80::/10",
+	}
+	out := make([]netip.Prefix, 0, len(cidrs))
+	for _, c := range cidrs {
+		out = append(out, netip.MustParsePrefix(c))
+	}
+	return out
+}
+
+// ClientIP 解析請求來源 IP。預設 trustProxy=false 時完全忽略代理標頭並退回 RemoteAddr。
+// 僅限運行在受信任反向代理之後才可啟用 trustProxy=true：優先採信受信任邊緣標頭 CF-Connecting-IP，
+// 否則由右往左掃描 X-Forwarded-For，跳過內部代理跳點並取最右端第一個非受信任代理的合法 IP，
+// 防止客戶端偽造最左端 IP 繞過單 IP 限流或灌爆 maxIPs。
 func ClientIP(r *http.Request, trustProxy bool) string {
+	return ClientIPWithProxies(r, trustProxy, defaultTrustedProxyPrefixes())
+}
+
+// ClientIPWithProxies 依自訂受信任代理 CIDR 清單解析來源 IP。
+func ClientIPWithProxies(r *http.Request, trustProxy bool, trustedProxies []netip.Prefix) string {
 	if trustProxy {
-		if ip, ok := parseValidIP(r.Header.Get("CF-Connecting-IP")); ok {
-			return ip
+		if addr, ok := parseValidAddr(r.Header.Get("CF-Connecting-IP")); ok {
+			return addr.String()
 		}
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			for _, part := range strings.Split(xff, ",") {
-				if ip, ok := parseValidIP(part); ok {
-					return ip
+		if vals := r.Header.Values("X-Forwarded-For"); len(vals) > 0 {
+			var parts []string
+			for _, v := range vals {
+				for _, p := range strings.Split(v, ",") {
+					if trimmed := strings.TrimSpace(p); trimmed != "" {
+						parts = append(parts, trimmed)
+					}
 				}
+			}
+			var rightmostValid string
+			for i := len(parts) - 1; i >= 0; i-- {
+				addr, ok := parseValidAddr(parts[i])
+				if !ok {
+					// 遇到非法片段立即停止往左掃描，避免攻擊者注入無效值操控解析。
+					break
+				}
+				if rightmostValid == "" {
+					rightmostValid = addr.String()
+				}
+				if !isTrustedProxyAddr(addr, trustedProxies) {
+					return addr.String()
+				}
+			}
+			if rightmostValid != "" {
+				return rightmostValid
 			}
 		}
 	}
-	host := strings.TrimSpace(r.RemoteAddr)
+	return remoteAddrIP(r.RemoteAddr)
+}
+
+func isTrustedProxyAddr(addr netip.Addr, prefixes []netip.Prefix) bool {
+	for _, p := range prefixes {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func remoteAddrIP(raw string) string {
+	host := strings.TrimSpace(raw)
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
-	if ip, ok := parseValidIP(host); ok {
-		return ip
+	if addr, ok := parseValidAddr(host); ok {
+		return addr.String()
 	}
 	if host == "" {
 		return "unknown"
@@ -134,14 +235,14 @@ func ClientIP(r *http.Request, trustProxy bool) string {
 	return host
 }
 
-func parseValidIP(raw string) (string, bool) {
+func parseValidAddr(raw string) (netip.Addr, bool) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return "", false
+		return netip.Addr{}, false
 	}
 	addr, err := netip.ParseAddr(raw)
 	if err != nil {
-		return "", false
+		return netip.Addr{}, false
 	}
-	return addr.Unmap().String(), true
+	return addr.Unmap(), true
 }

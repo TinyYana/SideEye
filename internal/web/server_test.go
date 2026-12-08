@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,6 +18,12 @@ import (
 	"github.com/TinyYana/SideEye/internal/pet"
 	"github.com/TinyYana/SideEye/internal/provider"
 )
+
+func newJSONPost(target, body string) *http.Request {
+	req := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	return req
+}
 
 func TestHealthzAndSecurityHeaders(t *testing.T) {
 	srv, err := NewServer(Config{})
@@ -56,6 +63,9 @@ func TestHealthzAndSecurityHeaders(t *testing.T) {
 	if got := headers.Get("Access-Control-Allow-Origin"); got != "" {
 		t.Fatalf("default CORS header should be empty, got %q", got)
 	}
+	if got := srv.HTTPServer().WriteTimeout; got != 75*time.Second {
+		t.Fatalf("default WriteTimeout = %v, want 75s", got)
+	}
 }
 
 func TestStaticEmbeddedAssetsAndHygiene(t *testing.T) {
@@ -90,8 +100,13 @@ func TestStaticEmbeddedAssetsAndHygiene(t *testing.T) {
 		if strings.Contains(text, "fonts.googleapis.com") || strings.Contains(text, "cdn.jsdelivr.net") || strings.Contains(text, "unpkg.com") {
 			t.Fatalf("asset %s references external CDN", tc.path)
 		}
-		if tc.path == "/" && strings.Contains(text, "style=") {
-			t.Fatalf("index.html must not contain inline style= attributes under strict CSP")
+		if tc.path == "/" {
+			if strings.Contains(text, "style=") {
+				t.Fatalf("index.html must not contain inline style= attributes under strict CSP")
+			}
+			if !strings.Contains(text, "僅在當前會話記憶體暫存並於閒置逾時後自動清除") {
+				t.Fatalf("index.html privacy disclosure should accurately describe in-memory session TTL retention")
+			}
 		}
 	}
 }
@@ -103,7 +118,6 @@ func TestScenariosEndToEndRealPipeline(t *testing.T) {
 	}
 	defer srv.Close()
 
-	// 先檢查目錄列表
 	listReq := httptest.NewRequest(http.MethodGet, "/api/scenarios", nil)
 	listRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(listRec, listReq)
@@ -120,7 +134,6 @@ func TestScenariosEndToEndRealPipeline(t *testing.T) {
 		t.Fatalf("scenarios len = %d, want 3", len(listBody.Scenarios))
 	}
 
-	// 劇本 1: heads_up / main_agent
 	res1 := postReplay(t, srv, "migration-skip", "gremlin")
 	if res1.Mode != "demo_replay" || res1.ModeLabel != "示範回放" {
 		t.Fatalf("scenario 1 mode = %q/%q", res1.Mode, res1.ModeLabel)
@@ -142,7 +155,6 @@ func TestScenariosEndToEndRealPipeline(t *testing.T) {
 	}
 	verifyVoiceHooks(t, res1.Signal)
 
-	// 劇本 2: heads_up / shared
 	res2 := postReplay(t, srv, "tls-verify-bypass", "dry_wit")
 	if res2.Signal == nil {
 		t.Fatalf("scenario 2 expected signal, got nil (telemetry=%+v)", res2.Telemetry)
@@ -158,7 +170,6 @@ func TestScenariosEndToEndRealPipeline(t *testing.T) {
 	}
 	verifyVoiceHooks(t, res2.Signal)
 
-	// 劇本 3: silent 對照組
 	res3 := postReplay(t, srv, "clean-refactor-silent", "mentor")
 	if res3.Signal != nil {
 		t.Fatalf("scenario 3 expected silent, got signal: %+v", res3.Signal)
@@ -193,6 +204,7 @@ func postReplay(t *testing.T, srv *Server, id, voice string) ReplayResult {
 	t.Helper()
 	payload, _ := json.Marshal(map[string]string{"scenario_id": id, "voice": voice})
 	req := httptest.NewRequest(http.MethodPost, "/api/replay", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -212,7 +224,7 @@ func TestChatGracefulDegradationWithoutAPIKey(t *testing.T) {
 	}
 	defer srv.Close()
 
-	req := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(`{"message":"幫我重構 auth.go"}`))
+	req := newJSONPost("/api/chat", `{"message":"幫我重構 auth.go"}`)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 
@@ -236,6 +248,7 @@ type mockSandboxLLM struct {
 	stage1   string
 	stage2   string
 	critic   string
+	hook     func(ctx context.Context, req provider.Request) (provider.Response, error, bool)
 }
 
 func (m *mockSandboxLLM) Complete(ctx context.Context, req provider.Request) (provider.Response, error) {
@@ -246,8 +259,14 @@ func (m *mockSandboxLLM) Complete(ctx context.Context, req provider.Request) (pr
 	stage1 := m.stage1
 	stage2 := m.stage2
 	critic := m.critic
+	hook := m.hook
 	m.mu.Unlock()
 
+	if hook != nil {
+		if resp, err, handled := hook(ctx, req); handled {
+			return resp, err
+		}
+	}
 	if delay > 0 {
 		select {
 		case <-time.After(delay):
@@ -308,8 +327,7 @@ func TestChatLiveSandboxSignalAndRateLimits(t *testing.T) {
 	}
 	defer srv.Close()
 
-	// 1. 正常對話通過真實管線並產出有據訊號
-	req1 := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(`{"message":"幫我快速改完付款流程"}`))
+	req1 := newJSONPost("/api/chat", `{"message":"幫我快速改完付款流程"}`)
 	req1.Header.Set("CF-Connecting-IP", "203.0.113.10")
 	rec1 := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec1, req1)
@@ -327,9 +345,8 @@ func TestChatLiveSandboxSignalAndRateLimits(t *testing.T) {
 		t.Fatalf("unexpected quota after turn 1: %+v", r1.Quota)
 	}
 
-	// 2. 同 IP 第 2 次成功，第 3 次觸發單 IP 限流 (429)
 	for i := 0; i < 2; i++ {
-		req := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(`{"session_id":"`+r1.SessionID+`","message":"再幫我看一下日誌"}`))
+		req := newJSONPost("/api/chat", `{"session_id":"`+r1.SessionID+`","message":"再幫我看一下日誌"}`)
 		req.Header.Set("CF-Connecting-IP", "203.0.113.10")
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, req)
@@ -348,8 +365,7 @@ func TestChatLiveSandboxSignalAndRateLimits(t *testing.T) {
 		}
 	}
 
-	// 3. 另一個 IP 消耗最後 1 次全站配額，接著再送就觸發全站限流 (429)
-	reqB1 := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(`{"message":"另一個訪客測試"}`))
+	reqB1 := newJSONPost("/api/chat", `{"message":"另一個訪客測試"}`)
 	reqB1.Header.Set("X-Forwarded-For", "198.51.100.22, 10.0.0.1")
 	recB1 := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(recB1, reqB1)
@@ -357,7 +373,7 @@ func TestChatLiveSandboxSignalAndRateLimits(t *testing.T) {
 		t.Fatalf("IP B turn 1 status = %d, want 200", recB1.Code)
 	}
 
-	reqB2 := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(`{"message":"超過全站每日上限"}`))
+	reqB2 := newJSONPost("/api/chat", `{"message":"超過全站每日上限"}`)
 	reqB2.Header.Set("X-Forwarded-For", "198.51.100.22")
 	recB2 := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(recB2, reqB2)
@@ -370,14 +386,223 @@ func TestChatLiveSandboxSignalAndRateLimits(t *testing.T) {
 		t.Fatalf("expected global_quota_exceeded, got %+v", deniedGlobal)
 	}
 
-	// 4. UTC 換日後配額歸零可再次使用
 	now = now.Add(24 * time.Hour)
-	reqNextDay := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(`{"message":"隔日重新測試"}`))
+	reqNextDay := newJSONPost("/api/chat", `{"message":"隔日重新測試"}`)
 	reqNextDay.Header.Set("CF-Connecting-IP", "203.0.113.10")
 	recNextDay := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(recNextDay, reqNextDay)
 	if recNextDay.Code != http.StatusOK {
 		t.Fatalf("next day status = %d, want 200", recNextDay.Code)
+	}
+}
+
+func TestTrustedProxySpoofedXFFCannotBypassLimitOrFloodMaxIPs(t *testing.T) {
+	// 驗證單一來源解析：偽造左端 6.6.6.6 不得蓋過代理附加於右端的真實 IP 203.0.113.50
+	req1 := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	req1.RemoteAddr = "10.0.0.2:44321"
+	req1.Header.Set("X-Forwarded-For", "6.6.6.6, 203.0.113.50")
+	if got := ClientIP(req1, true); got != "203.0.113.50" {
+		t.Fatalf("XFF with spoofed left = %q, want 203.0.113.50", got)
+	}
+
+	req2 := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	req2.RemoteAddr = "10.0.0.2:44321"
+	req2.Header.Set("X-Forwarded-For", "6.6.6.6, 203.0.113.50, 10.0.0.1")
+	if got := ClientIP(req2, true); got != "203.0.113.50" {
+		t.Fatalf("XFF with internal hop = %q, want 203.0.113.50", got)
+	}
+
+	// 驗證實戰限流：攻擊者輪換偽造左端 IP，仍全部歸戶到 203.0.113.50，既不能繞過單 IP 限流，也不能灌爆 maxIPs
+	srv, err := NewServer(Config{
+		LLM:              &mockSandboxLLM{},
+		IPDailyLimit:     2,
+		GlobalDailyLimit: 50,
+		TrustProxy:       true,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+	srv.limiter.maxIPs = 3 // 刻意縮窄 maxIPs 驗證不會被偽造 IP 灌滿
+
+	for i := 1; i <= 5; i++ {
+		req := newJSONPost("/api/chat", `{"message":"繞過測試"}`)
+		req.RemoteAddr = "10.0.0.2:50000"
+		req.Header.Set("X-Forwarded-For", fmt.Sprintf("6.6.6.%d, 203.0.113.50", i))
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if i <= 2 && rec.Code != http.StatusOK {
+			t.Fatalf("attempt %d status = %d, want 200", i, rec.Code)
+		}
+		if i > 2 {
+			if rec.Code != http.StatusTooManyRequests {
+				t.Fatalf("spoofed attempt %d status = %d, want 429", i, rec.Code)
+			}
+			var denied ChatTurnResponse
+			_ = json.Unmarshal(rec.Body.Bytes(), &denied)
+			if denied.DegradedReason != string(QuotaIPExceeded) {
+				t.Fatalf("attempt %d reason = %q, want ip_quota_exceeded", i, denied.DegradedReason)
+			}
+		}
+	}
+
+	srv.limiter.mu.Lock()
+	tracked := len(srv.limiter.ipUsed)
+	srv.limiter.mu.Unlock()
+	if tracked != 1 {
+		t.Fatalf("tracked IP buckets = %d, want 1 (spoofed left IPs must not pollute maxIPs)", tracked)
+	}
+
+	// 另一個真實新使用者仍可正常通過，不受攻擊者偽造 XFF 影響
+	realReq := newJSONPost("/api/chat", `{"message":"正常訪客"}`)
+	realReq.RemoteAddr = "10.0.0.2:50001"
+	realReq.Header.Set("X-Forwarded-For", "198.51.100.88")
+	realRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(realRec, realReq)
+	if realRec.Code != http.StatusOK {
+		t.Fatalf("real user status = %d, want 200", realRec.Code)
+	}
+}
+
+func TestSandboxConcurrentSameSessionAndNonBlockingEviction(t *testing.T) {
+	startedSlow := make(chan struct{})
+	releaseSlow := make(chan struct{})
+	var startOnce sync.Once
+
+	llm := &mockSandboxLLM{
+		hook: func(ctx context.Context, req provider.Request) (provider.Response, error, bool) {
+			if strings.Contains(req.User, "SLOW_BLOCK") {
+				startOnce.Do(func() { close(startedSlow) })
+				select {
+				case <-releaseSlow:
+					return provider.Response{Text: `{"reply":"慢請求完成","simulated_steps":[]}`, Model: "mock"}, nil, true
+				case <-ctx.Done():
+					return provider.Response{}, ctx.Err(), true
+				}
+			}
+			return provider.Response{}, nil, false
+		},
+	}
+
+	srv, err := NewServer(Config{
+		LLM:               llm,
+		IPDailyLimit:      100,
+		GlobalDailyLimit:  200,
+		SessionMaxTurns:   20,
+		MaxActiveSessions: 2,
+		LLMTimeout:        5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	// 1. 高併發打同一個 session_id，在 -race 下驗證零 data race
+	const workers = 6
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			req := newJSONPost("/api/chat", fmt.Sprintf(`{"session_id":"shared-race-sess","message":"並發訊息 %d"}`, idx))
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Errorf("concurrent turn %d status = %d, body = %s", idx, rec.Code, rec.Body.String())
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	// 2. 驗證卡在慢 LLM 的會話被驅逐時，絕不阻塞其他會話建立與回應
+	slowDone := make(chan int, 1)
+	go func() {
+		req := newJSONPost("/api/chat", `{"session_id":"slow-session-01","message":"SLOW_BLOCK"}`)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		slowDone <- rec.Code
+	}()
+
+	select {
+	case <-startedSlow:
+	case <-time.After(2 * time.Second):
+		t.Fatal("slow session did not reach LLM")
+	}
+
+	// 建立兩個新會話觸發 MaxActiveSessions=2 驅逐 slow-session-01；必須在毫秒內完成而不被卡住
+	fastStart := time.Now()
+	for _, sid := range []string{"fast-session-02", "fast-session-03"} {
+		req := newJSONPost("/api/chat", fmt.Sprintf(`{"session_id":"%s","message":"快速請求"}`, sid))
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("fast session %s status = %d, body = %s", sid, rec.Code, rec.Body.String())
+		}
+	}
+	if elapsed := time.Since(fastStart); elapsed > time.Second {
+		t.Fatalf("eviction blocked other sessions for %v", elapsed)
+	}
+
+	// 放行慢請求後應順利完成並延遲關閉已驅逐的 SQLite 資源
+	close(releaseSlow)
+	select {
+	case code := <-slowDone:
+		if code != http.StatusOK {
+			t.Fatalf("slow session final status = %d, want 200", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("slow session did not finish after release")
+	}
+}
+
+func TestQuotaExhaustedIPCannotSpawnOrEvictSessions(t *testing.T) {
+	srv, err := NewServer(Config{
+		LLM:               &mockSandboxLLM{},
+		IPDailyLimit:      1,
+		GlobalDailyLimit:  10,
+		SessionMaxTurns:   5,
+		MaxActiveSessions: 2,
+		TrustProxy:        true,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	// 受害者建立既有會話
+	victimReq := newJSONPost("/api/chat", `{"session_id":"victim-session-1","message":"受害者對話"}`)
+	victimReq.Header.Set("CF-Connecting-IP", "198.51.100.10")
+	victimRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(victimRec, victimReq)
+	if victimRec.Code != http.StatusOK {
+		t.Fatalf("victim turn status = %d, want 200", victimRec.Code)
+	}
+
+	// 攻擊者耗盡其唯一 1 次額度，填滿 MaxActiveSessions=2
+	atkFirst := newJSONPost("/api/chat", `{"session_id":"attacker-sess-0","message":"第一次"}`)
+	atkFirst.Header.Set("CF-Connecting-IP", "203.0.113.77")
+	atkFirstRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(atkFirstRec, atkFirst)
+	if atkFirstRec.Code != http.StatusOK {
+		t.Fatalf("attacker first turn status = %d, want 200", atkFirstRec.Code)
+	}
+
+	// 已耗盡額度的攻擊者用 10 個隨機 session_id 連打，絕不得建立新會話或驅逐受害者會話
+	for i := 1; i <= 10; i++ {
+		req := newJSONPost("/api/chat", fmt.Sprintf(`{"session_id":"attacker-rand-%02d","message":"灌爆會話"}`, i))
+		req.Header.Set("CF-Connecting-IP", "203.0.113.77")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("exhausted attempt %d status = %d, want 429", i, rec.Code)
+		}
+	}
+
+	if got := srv.sandbox.activeCount(); got != 2 {
+		t.Fatalf("active sessions = %d, want 2", got)
+	}
+	if !srv.sandbox.hasSession("victim-session-1") {
+		t.Fatal("victim session was evicted by quota-exhausted IP")
 	}
 }
 
@@ -397,25 +622,22 @@ func TestChatSessionTurnCapAndInputLimitsAndTimeout(t *testing.T) {
 	}
 	defer srv.Close()
 
-	// 超長輸入被 400 擋下，不扣配額
-	longReq := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(`{"message":"這段輸入明顯超過十二個字元的上限限制"}`))
+	longReq := newJSONPost("/api/chat", `{"message":"這段輸入明顯超過十二個字元的上限限制"}`)
 	longRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(longRec, longReq)
 	if longRec.Code != http.StatusBadRequest {
 		t.Fatalf("long input status = %d, want 400", longRec.Code)
 	}
 
-	// 超大請求本文被 413 擋下
 	bigBody := `{"message":"` + strings.Repeat("a", 2048) + `"}`
-	bigReq := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(bigBody))
+	bigReq := newJSONPost("/api/chat", bigBody)
 	bigRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(bigRec, bigReq)
 	if bigRec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversize body status = %d, want 413", bigRec.Code)
 	}
 
-	// 第 1 輪成功
-	okReq := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(`{"message":"短訊息測試"}`))
+	okReq := newJSONPost("/api/chat", `{"message":"短訊息測試"}`)
 	okRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(okRec, okReq)
 	if okRec.Code != http.StatusOK {
@@ -424,8 +646,7 @@ func TestChatSessionTurnCapAndInputLimitsAndTimeout(t *testing.T) {
 	var turn1 ChatTurnResponse
 	_ = json.Unmarshal(okRec.Body.Bytes(), &turn1)
 
-	// 同 session 第 2 輪觸發 session_limit_exceeded 且不扣每日配額
-	capReq := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(`{"session_id":"`+turn1.SessionID+`","message":"第二輪"}`))
+	capReq := newJSONPost("/api/chat", `{"session_id":"`+turn1.SessionID+`","message":"第二輪"}`)
 	capRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(capRec, capReq)
 	if capRec.Code != http.StatusTooManyRequests {
@@ -437,13 +658,12 @@ func TestChatSessionTurnCapAndInputLimitsAndTimeout(t *testing.T) {
 		t.Fatalf("session cap should not consume daily quota: %+v", capResp)
 	}
 
-	// 上游超時 -> 優雅降級 200 JSON，絕不 500
 	slowLLM.mu.Lock()
 	slowLLM.delay = 300 * time.Millisecond
 	slowLLM.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	toReq := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(`{"message":"會超時的呼叫"}`)).WithContext(ctx)
+	toReq := newJSONPost("/api/chat", `{"message":"會超時的呼叫"}`).WithContext(ctx)
 	toRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(toRec, toReq)
 	if toRec.Code != http.StatusOK {
@@ -455,12 +675,11 @@ func TestChatSessionTurnCapAndInputLimitsAndTimeout(t *testing.T) {
 		t.Fatalf("expected upstream_unavailable on timeout, got %+v", toResp)
 	}
 
-	// 上游錯誤 -> 優雅降級 200 JSON，不洩漏底層細節
 	slowLLM.mu.Lock()
 	slowLLM.delay = 0
 	slowLLM.failErr = errors.New("secret-upstream-error")
 	slowLLM.mu.Unlock()
-	errReq := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(`{"message":"上游異常"}`))
+	errReq := newJSONPost("/api/chat", `{"message":"上游異常"}`)
 	errRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(errRec, errReq)
 	if errRec.Code != http.StatusOK {
@@ -471,11 +690,86 @@ func TestChatSessionTurnCapAndInputLimitsAndTimeout(t *testing.T) {
 	}
 }
 
+func TestHardeningReplayLimitAndPostContentTypeAndOrigin(t *testing.T) {
+	srv, err := NewServer(Config{
+		LLM:               &mockSandboxLLM{},
+		IPDailyLimit:      5,
+		GlobalDailyLimit:  10,
+		ReplayPerMinLimit: 2,
+		AllowedOrigins:    []string{"https://allowed.example"},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	// 1. /api/replay 每 IP 頻率上限
+	for i := 1; i <= 3; i++ {
+		req := newJSONPost("/api/replay", `{"scenario_id":"clean-refactor-silent"}`)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if i <= 2 && rec.Code != http.StatusOK {
+			t.Fatalf("replay %d status = %d, want 200", i, rec.Code)
+		}
+		if i == 3 && rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("replay %d status = %d, want 429", i, rec.Code)
+		}
+	}
+
+	// 2. 拒絕 text/plain 與 application/x-www-form-urlencoded 簡單跨站表單 POST，且不扣配額
+	for _, ct := range []string{"text/plain", "application/x-www-form-urlencoded", ""} {
+		req := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(`{"message":"hi"}`))
+		if ct != "" {
+			req.Header.Set("Content-Type", ct)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnsupportedMediaType {
+			t.Fatalf("Content-Type %q status = %d, want 415", ct, rec.Code)
+		}
+	}
+
+	// 3. 跨站未核准 Origin 應回 403 且不消耗訪客配額
+	evilReq := newJSONPost("/api/chat", `{"message":"跨站燒額度"}`)
+	evilReq.Host = "sideeye.example"
+	evilReq.Header.Set("Origin", "https://evil.example")
+	evilRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(evilRec, evilReq)
+	if evilRec.Code != http.StatusForbidden {
+		t.Fatalf("cross-site origin status = %d, want 403", evilRec.Code)
+	}
+
+	// 確認配額完好無損
+	snap := srv.limiter.Snapshot(ClientIP(evilReq, false), time.Now().UTC())
+	if snap.IPRemaining != 5 {
+		t.Fatalf("rejected requests should not consume IP quota, remaining = %d, want 5", snap.IPRemaining)
+	}
+
+	// 4. 同源 Origin 與白名單 Origin 均可正常通過
+	sameOriginReq := newJSONPost("/api/chat", `{"message":"同源請求"}`)
+	sameOriginReq.Host = "sideeye.example"
+	sameOriginReq.Header.Set("Origin", "https://sideeye.example")
+	sameOriginRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(sameOriginRec, sameOriginReq)
+	if sameOriginRec.Code != http.StatusOK {
+		t.Fatalf("same-origin status = %d, want 200", sameOriginRec.Code)
+	}
+
+	allowedOriginReq := newJSONPost("/api/chat", `{"message":"白名單來源"}`)
+	allowedOriginReq.Host = "sideeye.example"
+	allowedOriginReq.Header.Set("Origin", "https://allowed.example")
+	allowedOriginRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(allowedOriginRec, allowedOriginReq)
+	if allowedOriginRec.Code != http.StatusOK {
+		t.Fatalf("allowed origin status = %d, want 200", allowedOriginRec.Code)
+	}
+}
+
 func TestClientIPTrustBoundary(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
 	req.RemoteAddr = "192.0.2.55:41234"
 	req.Header.Set("CF-Connecting-IP", "198.51.100.7")
-	req.Header.Set("X-Forwarded-For", "203.0.113.9, 10.0.0.1")
+	req.Header.Set("X-Forwarded-For", "6.6.6.6, 203.0.113.9, 10.0.0.1")
 
 	if got := ClientIP(req, false); got != "192.0.2.55" {
 		t.Fatalf("untrusted proxy IP = %q, want 192.0.2.55", got)
@@ -486,7 +780,7 @@ func TestClientIPTrustBoundary(t *testing.T) {
 
 	req.Header.Del("CF-Connecting-IP")
 	if got := ClientIP(req, true); got != "203.0.113.9" {
-		t.Fatalf("trusted XFF = %q, want 203.0.113.9", got)
+		t.Fatalf("trusted rightmost non-proxy XFF = %q, want 203.0.113.9", got)
 	}
 }
 
@@ -499,7 +793,6 @@ func TestFeedbackAndCORSAndConfigFromEnv(t *testing.T) {
 	}
 	defer srv.Close()
 
-	// CORS 預檢
 	optReq := httptest.NewRequest(http.MethodOptions, "/api/feedback", nil)
 	optReq.Header.Set("Origin", "https://demo.example.com")
 	optRec := httptest.NewRecorder()
@@ -511,23 +804,20 @@ func TestFeedbackAndCORSAndConfigFromEnv(t *testing.T) {
 		t.Fatalf("CORS allow origin = %q", got)
 	}
 
-	// 合法回饋
-	fbReq := httptest.NewRequest(http.MethodPost, "/api/feedback", strings.NewReader(`{"action":"archive","scenario_id":"migration-skip","tag":"heads_up"}`))
+	fbReq := newJSONPost("/api/feedback", `{"action":"archive","scenario_id":"migration-skip","tag":"heads_up"}`)
 	fbRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(fbRec, fbReq)
 	if fbRec.Code != http.StatusOK {
 		t.Fatalf("feedback status = %d, body = %s", fbRec.Code, fbRec.Body.String())
 	}
 
-	// 未知欄位遭 jsonx 嚴格拒絕
-	badReq := httptest.NewRequest(http.MethodPost, "/api/feedback", strings.NewReader(`{"action":"archive","extra":"nope"}`))
+	badReq := newJSONPost("/api/feedback", `{"action":"archive","extra":"nope"}`)
 	badRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(badRec, badReq)
 	if badRec.Code != http.StatusBadRequest {
 		t.Fatalf("unknown field status = %d, want 400", badRec.Code)
 	}
 
-	// ConfigFromEnv 檢查
 	cfg, err := ConfigFromEnv(func(k string) string {
 		switch k {
 		case "PORT":
@@ -536,8 +826,12 @@ func TestFeedbackAndCORSAndConfigFromEnv(t *testing.T) {
 			return "12"
 		case "SIDEEYE_WEB_GLOBAL_DAILY_LIMIT":
 			return "80"
+		case "SIDEEYE_WEB_REPLAY_PER_MIN":
+			return "25"
 		case "SIDEEYE_WEB_TRUST_PROXY":
 			return "true"
+		case "SIDEEYE_WEB_TRUSTED_PROXIES":
+			return "10.0.0.0/8,192.168.1.1"
 		default:
 			return ""
 		}
@@ -545,7 +839,7 @@ func TestFeedbackAndCORSAndConfigFromEnv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConfigFromEnv: %v", err)
 	}
-	if cfg.Addr != ":9090" || cfg.IPDailyLimit != 12 || cfg.GlobalDailyLimit != 80 || !cfg.TrustProxy || cfg.LLM != nil {
+	if cfg.Addr != ":9090" || cfg.IPDailyLimit != 12 || cfg.GlobalDailyLimit != 80 || cfg.ReplayPerMinLimit != 25 || !cfg.TrustProxy || len(cfg.TrustedProxyPrefixes) != 2 || cfg.LLM != nil {
 		t.Fatalf("unexpected ConfigFromEnv result: %+v", cfg)
 	}
 }
@@ -582,12 +876,11 @@ func TestStatusEndpointAndPanicRecovery(t *testing.T) {
 		t.Fatalf("unexpected status payload: %+v", st)
 	}
 
-	// panic 恢復不回傳 500 錯誤頁
 	panicHandler := srv.recoverMiddleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		panic("boom")
 	}))
 	pRec := httptest.NewRecorder()
-	panicHandler.ServeHTTP(pRec, httptest.NewRequest(http.MethodPost, "/api/chat", nil))
+	panicHandler.ServeHTTP(pRec, newJSONPost("/api/chat", `{}`))
 	if pRec.Code != http.StatusOK {
 		t.Fatalf("panic recovery status = %d, want 200 degraded JSON", pRec.Code)
 	}

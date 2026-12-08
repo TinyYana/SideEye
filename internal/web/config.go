@@ -5,6 +5,7 @@ package web
 import (
 	"fmt"
 	"io/fs"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -14,58 +15,68 @@ import (
 )
 
 const (
-	DefaultAddr              = "127.0.0.1:8080"
-	DefaultLLMBaseURL        = "https://api.deepseek.com/v1"
-	DefaultLLMModel          = "deepseek-v4.1-flash"
-	DefaultIPDailyLimit      = 20
-	DefaultGlobalDailyLimit  = 150
-	DefaultSessionMaxTurns   = 6
-	DefaultLLMTimeout        = 15 * time.Second
-	DefaultMaxInputRunes     = 800
-	DefaultAgentMaxTokens    = 512
-	DefaultMaxRequestBytes   = 32 << 10
-	DefaultSessionTTL        = 30 * time.Minute
-	DefaultMaxActiveSessions = 256
-	DefaultMaxTrackedIPs     = 10000
+	DefaultAddr                 = "127.0.0.1:8080"
+	DefaultLLMBaseURL           = "https://api.deepseek.com/v1"
+	DefaultLLMModel             = "deepseek-v4.1-flash"
+	DefaultIPDailyLimit         = 20
+	DefaultGlobalDailyLimit     = 150
+	DefaultReplayPerMinLimit    = 30
+	DefaultReplayMaxConcurrency = 8
+	DefaultSessionMaxTurns      = 6
+	DefaultLLMTimeout           = 15 * time.Second
+	DefaultMaxInputRunes        = 800
+	DefaultAgentMaxTokens       = 512
+	DefaultMaxRequestBytes      = 32 << 10
+	DefaultSessionTTL           = 30 * time.Minute
+	DefaultMaxActiveSessions    = 256
+	DefaultMaxTrackedIPs        = 10000
 )
 
 // Config 控制公開體驗殼的安全上限、模型設定與代理信任邊界。
+// TrustProxy 僅限服務部署於受信任反向代理（例如 Cloudflare、Nginx、Fly.io、Cloud Run）之後才可啟用；
+// 直接對外暴露時必須保持 false，否則客戶端可偽造代理標頭。
 type Config struct {
-	Addr              string
-	LLM               provider.Provider
-	IPDailyLimit      int
-	GlobalDailyLimit  int
-	SessionMaxTurns   int
-	LLMTimeout        time.Duration
-	MaxInputRunes     int
-	AgentMaxTokens    int
-	MaxRequestBytes   int64
-	SessionTTL        time.Duration
-	MaxActiveSessions int
-	TrustProxy        bool
-	AllowedOrigins    []string
-	Assets            fs.FS
-	Now               func() time.Time
+	Addr                 string
+	LLM                  provider.Provider
+	IPDailyLimit         int
+	GlobalDailyLimit     int
+	ReplayPerMinLimit    int
+	ReplayMaxConcurrency int
+	SessionMaxTurns      int
+	LLMTimeout           time.Duration
+	MaxInputRunes        int
+	AgentMaxTokens       int
+	MaxRequestBytes      int64
+	SessionTTL           time.Duration
+	MaxActiveSessions    int
+	TrustProxy           bool
+	TrustedProxyPrefixes []netip.Prefix
+	AllowedOrigins       []string
+	Assets               fs.FS
+	Now                  func() time.Time
 }
 
 // ConfigFromEnv 從環境變數載入保守預設配置。未設定 SIDEEYE_API_KEY 時只啟用免金鑰劇本回放，
 // 自由對話會優雅降級而不報錯。金鑰內容絕不出現在日誌或錯誤訊息中。
+// 注意：僅限運行在受信任反向代理之後才啟用 SIDEEYE_WEB_TRUST_PROXY=true。
 func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
 	cfg := Config{
-		Addr:              resolveAddr(getenv),
-		IPDailyLimit:      DefaultIPDailyLimit,
-		GlobalDailyLimit:  DefaultGlobalDailyLimit,
-		SessionMaxTurns:   DefaultSessionMaxTurns,
-		LLMTimeout:        DefaultLLMTimeout,
-		MaxInputRunes:     DefaultMaxInputRunes,
-		AgentMaxTokens:    DefaultAgentMaxTokens,
-		MaxRequestBytes:   DefaultMaxRequestBytes,
-		SessionTTL:        DefaultSessionTTL,
-		MaxActiveSessions: DefaultMaxActiveSessions,
-		Now:               time.Now,
+		Addr:                 resolveAddr(getenv),
+		IPDailyLimit:         DefaultIPDailyLimit,
+		GlobalDailyLimit:     DefaultGlobalDailyLimit,
+		ReplayPerMinLimit:    DefaultReplayPerMinLimit,
+		ReplayMaxConcurrency: DefaultReplayMaxConcurrency,
+		SessionMaxTurns:      DefaultSessionMaxTurns,
+		LLMTimeout:           DefaultLLMTimeout,
+		MaxInputRunes:        DefaultMaxInputRunes,
+		AgentMaxTokens:       DefaultAgentMaxTokens,
+		MaxRequestBytes:      DefaultMaxRequestBytes,
+		SessionTTL:           DefaultSessionTTL,
+		MaxActiveSessions:    DefaultMaxActiveSessions,
+		Now:                  time.Now,
 	}
 
 	var err error
@@ -73,6 +84,12 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.GlobalDailyLimit, err = envPositiveInt(getenv, "SIDEEYE_WEB_GLOBAL_DAILY_LIMIT", DefaultGlobalDailyLimit); err != nil {
+		return Config{}, err
+	}
+	if cfg.ReplayPerMinLimit, err = envPositiveInt(getenv, "SIDEEYE_WEB_REPLAY_PER_MIN", DefaultReplayPerMinLimit); err != nil {
+		return Config{}, err
+	}
+	if cfg.ReplayMaxConcurrency, err = envPositiveInt(getenv, "SIDEEYE_WEB_REPLAY_MAX_CONCURRENCY", DefaultReplayMaxConcurrency); err != nil {
 		return Config{}, err
 	}
 	if cfg.SessionMaxTurns, err = envPositiveInt(getenv, "SIDEEYE_WEB_SESSION_MAX_TURNS", DefaultSessionMaxTurns); err != nil {
@@ -89,6 +106,13 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	}
 	if cfg.TrustProxy, err = envBool(getenv, "SIDEEYE_WEB_TRUST_PROXY", false); err != nil {
 		return Config{}, err
+	}
+	if raw := strings.TrimSpace(getenv("SIDEEYE_WEB_TRUSTED_PROXIES")); raw != "" {
+		prefixes, err := parseProxyPrefixes(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("SIDEEYE_WEB_TRUSTED_PROXIES 不合法：%w", err)
+		}
+		cfg.TrustedProxyPrefixes = prefixes
 	}
 	if raw := strings.TrimSpace(getenv("SIDEEYE_WEB_ALLOWED_ORIGINS")); raw != "" {
 		for _, part := range strings.Split(raw, ",") {
@@ -132,6 +156,12 @@ func (c *Config) normalize() {
 	if c.GlobalDailyLimit <= 0 {
 		c.GlobalDailyLimit = DefaultGlobalDailyLimit
 	}
+	if c.ReplayPerMinLimit <= 0 {
+		c.ReplayPerMinLimit = DefaultReplayPerMinLimit
+	}
+	if c.ReplayMaxConcurrency <= 0 {
+		c.ReplayMaxConcurrency = DefaultReplayMaxConcurrency
+	}
 	if c.SessionMaxTurns <= 0 {
 		c.SessionMaxTurns = DefaultSessionMaxTurns
 	}
@@ -152,6 +182,9 @@ func (c *Config) normalize() {
 	}
 	if c.MaxActiveSessions <= 0 {
 		c.MaxActiveSessions = DefaultMaxActiveSessions
+	}
+	if len(c.TrustedProxyPrefixes) == 0 {
+		c.TrustedProxyPrefixes = defaultTrustedProxyPrefixes()
 	}
 	if c.Now == nil {
 		c.Now = time.Now
@@ -202,4 +235,29 @@ func envBool(getenv func(string) string, name string, fallback bool) (bool, erro
 		return false, fmt.Errorf("%s 需為 true 或 false", name)
 	}
 	return v, nil
+}
+
+func parseProxyPrefixes(raw string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, part := range strings.Split(raw, ",") {
+		s := strings.TrimSpace(part)
+		if s == "" {
+			continue
+		}
+		if strings.Contains(s, "/") {
+			p, err := netip.ParsePrefix(s)
+			if err != nil {
+				return nil, fmt.Errorf("無效 CIDR %q", s)
+			}
+			out = append(out, p)
+			continue
+		}
+		addr, err := netip.ParseAddr(s)
+		if err != nil {
+			return nil, fmt.Errorf("無效 IP %q", s)
+		}
+		addr = addr.Unmap()
+		out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return out, nil
 }

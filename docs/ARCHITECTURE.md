@@ -21,7 +21,7 @@ SideEye 採用單一純 Go 核心（`CGO_ENABLED=0`，`go 1.27.3`）搭配超薄
 | `assets/characters/` | 角色包定義與視覺資源（預設 `default/character.json` 為向量保底皮膚） | 離線完成產圖與去背，執行檔不內建任何 AI 切圖模型；PNG 載入失敗自動退回向量皮膚 | 預設向量角色包已納入測試；PNG 6 張差分規劃於 M3 |
 | `internal/spike/uiprobe/` | 第三方依賴探針（`mygo`、`mygoui`、`modernc.org/sqlite`） | 確保交叉編譯涵蓋原生視窗與 SQLite 符號，不讓 `cmd/sideeye` 骨架造成「編譯通過但相依不可用」的假象 | 已完成三平台編譯驗證；與 `internal/spike/windowprobe` 一併保留到 M2 落地後清理 |
 | `internal/spike/windowprobe/` | 透明穿透與 `Panel` 焦點 Spike（GUI，只在有桌面的環境執行） | 與 `uiprobe` 分開，不動核心套件；以守衛程式驗證鍵盤歸還，並量測 `phys_footprint`、CPU 與 FPS | macOS 實測完成（見 4.2 與 `MYGO_SPIKE_NOTES.md` 7.5），Windows 11 待補測；M2 落地後清理 |
-| `cmd/sideeye-web/`、`internal/web/` 與 `web/` | 公開 Web Demo 體驗殼（獨立 HTTP 伺服器、免金鑰劇本回放、零工具沙盒代理、每日限流與 `embed.FS` 單頁前端） | 單向引用核心審查管線，由 `scripts/harness-lint.sh` 機械確認 `cmd/sideeye` 零反向 import；不保存對話內容、只保留記憶體內匿名計數 | 無頭後端、單頁前端與 `httptest` 測試已實作；瀏覽器視覺檢視與公開部署待實測 |
+| `cmd/sideeye-web/`、`internal/web/` 與 `web/` | 公開 Web Demo 體驗殼（獨立 HTTP 伺服器、免金鑰劇本回放、零工具沙盒代理、每日限流與 `embed.FS` 單頁前端） | 單向引用核心審查管線，由 `scripts/harness-lint.sh` 機械確認 `cmd/sideeye` 零反向 import；對話僅於當前會話記憶體暫存並於閒置逾時清除（不寫入永久對話資料庫，僅保留匿名計數）；`SIDEEYE_WEB_TRUST_PROXY` 僅限部署於受信任反向代理之後啟用 | 無頭後端、單頁前端與 `httptest` 測試已實作；瀏覽器視覺檢視與公開部署待實測 |
 
 ### 1.2 內部依賴方向、寫入邊界與安裝規則
 
@@ -106,7 +106,7 @@ SideEye 規劃同時服務日常本機開發與公開的零安裝試用，兩條
 | 視窗與互動模型 | 雙視窗：無框置頂桌寵小窗（透明視窗繪製與 `SetInputRegion` 點擊穿透已在 macOS 實測通過，Windows 11 待實測）＋ 點擊氣泡才開的獨立 Detail Card 視窗（採 `Panel`；macOS 實測前景維持原 app，但桌寵視窗會短暫取得鍵盤，需要守衛把鍵盤還給原 app，代價是約 250 至 284 毫秒閃爍，Windows 11 待實測） | 瀏覽器單頁整合聊天區、網頁版向量眼睛與側邊 Detail Card |
 | 事件來源 | 真實宿主 Coding Agent（Codex CLI、OMP，後續預留 Claude Code 與 Antigravity） | 2 至 3 個預置盲點劇本（預錄主 Agent 步驟＋即時審查）＋ 受控自由對話 |
 | 工具與寫入邊界 | 永遠唯讀、no tools；寫入僅限 `~/.sideeye/`、使用者明確指定的匯出目錄（含只產草稿的 Harness 反哺），以及 `sideeye setup` 主動寫入宿主 adapter 設定檔的唯一例外 | 沙盒 Web Agent 零工具：無檔案系統、無對外網路、無程式執行能力 |
-| 持久化與隱私 | 本機 `~/.sideeye/sideeye.db` 儲存稽核步驟與專案決策帳本；知識庫 Markdown 與 Harness 草稿輸出至指定目錄 | 公開版不持久化對話內容，回饋按鈕結果只留在該 session 的畫面狀態；僅保留匿名計數統計，並於頁面揭露輸入送往第三方模型 |
+| 持久化與隱私 | 本機 `~/.sideeye/sideeye.db` 儲存稽核步驟與專案決策帳本；知識庫 Markdown 與 Harness 草稿輸出至指定目錄 | 公開版對話僅在當前會話記憶體暫存並於閒置逾時後自動清除（不寫入永久對話資料庫），回饋按鈕結果只留在該 session 的畫面狀態；僅保留匿名計數統計，並於頁面揭露輸入送往第三方模型 |
 | 成本與故障保護 | 使用者自備環境變數或 `~/.sideeye/` 金鑰 | 服務端設整個公開期間總花費上限、硬性每日上限與單一 IP／Session 輪數與併發限流（數字待決定）；額度用完時，劇本模式退回標示「示範回放」的預錄結果，自由對話顯示「額度用完」狀態並引導改試有標示的預錄劇本回放；模型暫停或呼叫失敗時，劇本模式切換「示範回放」，自由對話顯示「模型服務暫時不可用」狀態並引導改試預錄劇本回放或稍後再試 |
 | 依賴方向限制 | 嚴禁 import `cmd/sideeye-web` 或 `web/` | 只單向引用 `internal/observer` 與共用審查管線，不修改核心行為 |
 

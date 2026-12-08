@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"mime"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -33,12 +35,14 @@ type AnonymousStats struct {
 
 // Server 封裝公開體驗殼的 HTTP handler、限流器、沙盒會話管理與匿名統計。
 type Server struct {
-	cfg     Config
-	assets  fs.FS
-	limiter *DailyLimiter
-	sandbox *sandboxManager
-	origins map[string]bool
-	mux     *http.ServeMux
+	cfg           Config
+	assets        fs.FS
+	limiter       *DailyLimiter
+	replayLimiter *MinuteLimiter
+	replaySem     chan struct{}
+	sandbox       *sandboxManager
+	origins       map[string]bool
+	mux           *http.ServeMux
 
 	statsMu       sync.Mutex
 	replayCount   int64
@@ -58,11 +62,13 @@ func NewServer(cfg Config) (*Server, error) {
 		origins[o] = true
 	}
 	s := &Server{
-		cfg:     cfg,
-		assets:  assets,
-		limiter: NewDailyLimiter(cfg.IPDailyLimit, cfg.GlobalDailyLimit),
-		sandbox: newSandboxManager(cfg),
-		origins: origins,
+		cfg:           cfg,
+		assets:        assets,
+		limiter:       NewDailyLimiter(cfg.IPDailyLimit, cfg.GlobalDailyLimit),
+		replayLimiter: NewMinuteLimiter(cfg.ReplayPerMinLimit),
+		replaySem:     make(chan struct{}, cfg.ReplayMaxConcurrency),
+		sandbox:       newSandboxManager(cfg),
+		origins:       origins,
 		feedbackCount: map[string]int64{
 			"archive":        0,
 			"knew_this":      0,
@@ -88,10 +94,11 @@ func (s *Server) Handler() http.Handler {
 }
 
 // HTTPServer 回傳已設定完整讀寫與連線逾時的 *http.Server。
+// WriteTimeout 預留單輪最多 4 次序列模型呼叫（主代理 + Stage 1 + Stage 2 + Critic）與緩衝時間（預設 75s）。
 func (s *Server) HTTPServer() *http.Server {
-	writeTimeout := s.cfg.LLMTimeout*3 + 10*time.Second
-	if writeTimeout < 30*time.Second {
-		writeTimeout = 30 * time.Second
+	writeTimeout := s.cfg.LLMTimeout*4 + 15*time.Second
+	if writeTimeout < 45*time.Second {
+		writeTimeout = 45 * time.Second
 	}
 	return &http.Server{
 		Addr:              s.cfg.Addr,
@@ -158,6 +165,38 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+func (s *Server) clientIP(r *http.Request) string {
+	return ClientIPWithProxies(r, s.cfg.TrustProxy, s.cfg.TrustedProxyPrefixes)
+}
+
+// verifyJSONPost 防禦簡單跨站表單 POST（text/plain、application/x-www-form-urlencoded）
+// 與未核准的跨站 Origin，避免外部網站消耗訪客 IP 配額。
+func (s *Server) verifyJSONPost(w http.ResponseWriter, r *http.Request) bool {
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		if !s.originAllowed(origin, r.Host) {
+			writeJSONError(w, http.StatusForbidden, "forbidden_origin", "不允許來自此來源的跨站請求")
+			return false
+		}
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		writeJSONError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type 必須為 application/json")
+		return false
+	}
+	return true
+}
+
+func (s *Server) originAllowed(origin, reqHost string) bool {
+	if s.origins[origin] {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return false
+	}
+	return reqHost != "" && strings.EqualFold(u.Host, reqHost)
+}
+
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "只允許 GET 請求")
@@ -177,7 +216,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	ip := ClientIP(r, s.cfg.TrustProxy)
+	ip := s.clientIP(r)
 	now := s.cfg.Now().UTC()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"live_chat_enabled":   s.cfg.LLM != nil,
@@ -211,6 +250,9 @@ func (s *Server) handleReplay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	if !s.verifyJSONPost(w, r) {
+		return
+	}
 	var req replayRequest
 	if !s.decodeRequest(w, r, &req) {
 		return
@@ -221,6 +263,20 @@ func (s *Server) handleReplay(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_request", "請指定 scenario_id")
 		return
 	}
+
+	ip := s.clientIP(r)
+	if !s.replayLimiter.Allow(ip, s.cfg.Now().UTC()) {
+		writeJSONError(w, http.StatusTooManyRequests, "replay_rate_limited", "劇本回放請求過於頻繁，請稍候再試")
+		return
+	}
+	select {
+	case s.replaySem <- struct{}{}:
+		defer func() { <-s.replaySem }()
+	default:
+		writeJSONError(w, http.StatusTooManyRequests, "replay_busy", "目前同時回放人數較多，請稍候再試")
+		return
+	}
+
 	res, err := RunScenario(r.Context(), req.ScenarioID, req.Voice, s.cfg.Now)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid_scenario", err.Error())
@@ -244,6 +300,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	if !s.verifyJSONPost(w, r) {
+		return
+	}
 	var req chatRequest
 	if !s.decodeRequest(w, r, &req) {
 		return
@@ -271,7 +330,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ip := ClientIP(r, s.cfg.TrustProxy)
+	ip := s.clientIP(r)
 	now := s.cfg.Now().UTC()
 
 	if s.cfg.LLM == nil {
@@ -288,32 +347,15 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sess, err := s.sandbox.getOrCreate(sessionID, now)
-	if err != nil {
-		writeJSON(w, http.StatusOK, ChatTurnResponse{
-			Mode:           "degraded",
-			Degraded:       true,
-			DegradedReason: "upstream_unavailable",
-			Message:        "沙盒會話暫時無法建立，請改試免金鑰示範劇本回放",
-			SuggestReplay:  true,
-			TurnsMax:       s.cfg.SessionMaxTurns,
-			Quota:          s.limiter.Snapshot(ip, now),
-		})
-		return
-	}
-
-	// 先檢查單 session 輪數上限，避免超限請求白扣每日配額。
-	sess.mu.Lock()
-	turnsUsed := sess.turns
-	sess.mu.Unlock()
-	if turnsUsed >= s.cfg.SessionMaxTurns {
+	// 唯讀檢查既有會話是否已達輪數上限：不建立新會話、不開 SQLite、不驅逐他人，也不白扣每日配額。
+	if turnsUsed, exists := s.sandbox.sessionTurns(sessionID, now); exists && turnsUsed >= s.cfg.SessionMaxTurns {
 		writeJSON(w, http.StatusTooManyRequests, ChatTurnResponse{
 			Mode:           "degraded",
 			Degraded:       true,
 			DegradedReason: "session_limit_exceeded",
 			Message:        "本次沙盒對話已達輪數上限，可改試免金鑰示範劇本回放或開啟新對話",
 			SuggestReplay:  true,
-			SessionID:      sess.id,
+			SessionID:      sessionID,
 			TurnsUsed:      turnsUsed,
 			TurnsMax:       s.cfg.SessionMaxTurns,
 			Quota:          s.limiter.Snapshot(ip, now),
@@ -321,6 +363,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 配額核准必須早於 getOrCreate，避免超額 IP 用隨機 session_id 建立 SQLite 並擠掉他人會話。
 	quota, denial := s.limiter.AllowAndConsume(ip, now)
 	if denial != QuotaAllowed {
 		reasonMsg := "今日單一連線額度已用完，請改試免金鑰示範劇本回放"
@@ -333,15 +376,30 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			DegradedReason: string(denial),
 			Message:        reasonMsg,
 			SuggestReplay:  true,
-			SessionID:      sess.id,
-			TurnsUsed:      turnsUsed,
+			SessionID:      sessionID,
 			TurnsMax:       s.cfg.SessionMaxTurns,
 			Quota:          quota,
 		})
 		return
 	}
 
+	sess, err := s.sandbox.getOrCreate(sessionID, now)
+	if err != nil {
+		writeJSON(w, http.StatusOK, ChatTurnResponse{
+			Mode:           "degraded",
+			Degraded:       true,
+			DegradedReason: "upstream_unavailable",
+			Message:        "沙盒會話暫時無法建立，請改試免金鑰示範劇本回放",
+			SuggestReplay:  true,
+			TurnsMax:       s.cfg.SessionMaxTurns,
+			Quota:          quota,
+		})
+		return
+	}
+	defer sess.release()
+
 	resp, err := s.sandbox.runTurn(r.Context(), sess, msg, voice)
+	s.sandbox.touch(sess.id, s.cfg.Now().UTC())
 	if err != nil {
 		writeJSON(w, http.StatusOK, ChatTurnResponse{
 			Mode:           "degraded",
@@ -350,7 +408,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			Message:        "模型服務暫時不可用，請改試免金鑰示範劇本回放或稍後再試",
 			SuggestReplay:  true,
 			SessionID:      sess.id,
-			TurnsUsed:      turnsUsed,
+			TurnsUsed:      sess.turnCount(),
 			TurnsMax:       s.cfg.SessionMaxTurns,
 			Quota:          quota,
 		})
@@ -384,6 +442,9 @@ func (s *Server) handleFeedback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	if !s.verifyJSONPost(w, r) {
+		return
+	}
 	var req feedbackRequest
 	if !s.decodeRequest(w, r, &req) {
 		return
