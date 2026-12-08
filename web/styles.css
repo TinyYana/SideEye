@@ -179,8 +179,8 @@ button[disabled] { opacity: 0.5; cursor: default; }
 }
 .tui-row { display: flex; width: 112px; height: 8px; line-height: 8px; white-space: pre; }
 .tui-cell { display: block; flex: none; width: 4px; height: 8px; line-height: 8px; text-align: center; overflow: hidden; }
-.pet[data-sleeping="true"] { opacity: 0.6; pointer-events: none; transition: opacity 250ms var(--ease), transform 250ms var(--ease); }
-.pet[data-sleeping="true"]:not([data-skin="tui"]) { transform: scale(0.75); transform-origin: right bottom; }
+.pet[data-sleeping="true"] { opacity: 0.6; pointer-events: none; transition: opacity 250ms var(--ease); }
+.pet[data-sleeping="true"]:not([data-skin="tui"]) { transform: scale(0.75); transform-origin: right bottom; transition: opacity 250ms var(--ease), transform 250ms var(--ease); }
 .bubble { max-width: 280px; background: var(--bg-2); border: var(--hair) solid var(--line-strong); border-radius: 14px 14px 4px 14px; box-shadow: var(--shadow); animation: pop-in 200ms var(--ease); }
 .bubble[hidden], .popover[hidden] { display: none; }
 .bubble-text { display: block; width: 100%; min-height: 44px; padding: 10px 14px; border: 0; background: transparent; text-align: left; font-size: 14px; border-radius: inherit; }

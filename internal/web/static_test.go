@@ -694,8 +694,18 @@ func TestStylesFollowDesignRules(t *testing.T) {
 	if tuiPetRule == nil || !strings.Contains(tuiPetRule[1], "overflow: visible") {
 		t.Errorf(".tui-pet must set overflow: visible with top padding so ahoge is never clipped on bounce")
 	}
-	if !strings.Contains(css, `.pet[data-sleeping="true"]:not([data-skin="tui"])`) {
-		t.Errorf("sleep scale(0.75) must exclude TUI skin so integer pixels stay seam-free")
+	sleepShared := regexp.MustCompile(`\.pet\[data-sleeping="true"\]\s*\{([^}]*)\}`).FindStringSubmatch(css)
+	if sleepShared == nil || !strings.Contains(sleepShared[1], "opacity") || strings.Contains(sleepShared[1], "transform") {
+		t.Errorf("shared .pet[data-sleeping=\"true\"] rule must only transition opacity, never transform")
+	}
+	sleepNonTUI := regexp.MustCompile(`\.pet\[data-sleeping="true"\]:not\(\[data-skin="tui"\]\)\s*\{([^}]*)\}`).FindStringSubmatch(css)
+	if sleepNonTUI == nil || !strings.Contains(sleepNonTUI[1], "scale(0.75)") || !strings.Contains(sleepNonTUI[1], "transform 250ms") {
+		t.Errorf("non-TUI sleep rule must isolate scale(0.75) and transform transition")
+	}
+	for _, m := range regexp.MustCompile(`\.tui-[^{]*\{([^}]*)\}`).FindAllStringSubmatch(css, -1) {
+		if strings.Contains(m[1], "transition") {
+			t.Errorf("TUI rules must not declare transform/scale transitions: %s", m[1])
+		}
 	}
 	if !strings.Contains(css, `.tui-pet { padding: 16px 3px 0; }`) {
 		t.Errorf("narrow mobile .tui-pet top padding must be >= 16px to clear -16px bounce")
