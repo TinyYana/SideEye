@@ -101,3 +101,96 @@ func TestBitmapsCacheKeyedByName(t *testing.T) {
 		t.Error("沒有名稱時不快取也不 panic")
 	}
 }
+
+func spriteOp(name string, alpha float32, img image.Image) pet.Op {
+	return pet.Op{Kind: pet.OpSprite, R: pet.Rect{W: 512, H: 512}, Image: img, Name: name, Alpha: alpha}
+}
+
+// 位圖快取只留本幀用到的與 renderer 仍保留的：crossfade 結束後立刻丟掉舊姿勢並請 GC 歸還記憶體，
+// 常駐數量任何時刻都不超過 2。
+func TestBitmapsPrunedToFrameAndRetain(t *testing.T) {
+	reclaimed := 0
+	old := reclaim
+	reclaim = func() { reclaimed++ }
+	defer func() { reclaim = old }()
+
+	c := bitmaps{}
+	imgs := map[string]image.Image{}
+	for _, n := range pet.FrameNames {
+		imgs[n] = solid(8, 8)
+	}
+	frame := func(retain []string, names ...string) pet.Frame {
+		f := pet.Frame{Retain: retain}
+		for i, n := range names {
+			a := float32(1)
+			if i == 1 {
+				a = 0.5
+			}
+			f.Ops = append(f.Ops, spriteOp(n, a, imgs[n]))
+		}
+		return f
+	}
+	steps := []struct {
+		f    pet.Frame
+		want int
+	}{
+		{frame([]string{"calm"}, "calm"), 1},
+		{frame([]string{"calm", "curious"}, "calm", "curious"), 2}, // crossfade
+		{frame([]string{"curious"}, "curious"), 1},                 // 結束：calm 被釋放
+		{frame([]string{"blink", "curious"}, "blink"), 2},          // 眨眼：curious 仍由 renderer 保留
+		{frame([]string{"blink", "curious"}, "curious"), 2},
+		{frame([]string{"alert", "curious"}, "curious", "alert"), 2},
+		{pet.Frame{}, 0}, // 退回向量：全部釋放
+	}
+	for i, s := range steps {
+		render(t, s.f, c)
+		if len(c) != s.want {
+			t.Fatalf("步驟 %d：位圖 %d 張，應為 %d", i, len(c), s.want)
+		}
+	}
+	if reclaimed < 3 {
+		t.Errorf("丟掉位圖後應請求歸還記憶體，只呼叫 %d 次", reclaimed)
+	}
+}
+
+// 畫過兩次後會丟掉 CPU 拷貝（ReleasePixels）；之後仍要能正確畫出，也不能因此 panic。
+func TestBitmapStillDrawsAfterReleasePixels(t *testing.T) {
+	c := bitmaps{}
+	f := pet.Frame{Ops: []pet.Op{spriteOp("a", 1, solid(32, 32))}, Retain: []string{"a"}}
+	for i := 0; i < 4; i++ {
+		img := render(t, f, c)
+		if !painted(img, int(pet.CharX+pet.CharSize/2), int(pet.CharY+pet.CharSize/2)) {
+			t.Fatalf("第 %d 次繪製沒有像素", i+1)
+		}
+	}
+	if c["a"].draws < 2 {
+		t.Errorf("應已記錄畫過 %d 次", c["a"].draws)
+	}
+}
+
+// 折線（眉、呆毛、閉眼）走 StrokePolyline。
+func TestPolylineIsDrawn(t *testing.T) {
+	f := pet.Frame{Ops: []pet.Op{{Kind: pet.OpPolyline, Pts: []pet.Point{{X: 64, Y: 256}, {X: 256, Y: 192}, {X: 448, Y: 256}}, Stroke: pet.TokHair, StrokeW: 24, Alpha: 1}}}
+	img := render(t, f, bitmaps{})
+	if !painted(img, int(pet.CharX+pet.CharSize/2), int(pet.CharY+pet.CharSize*0.375)) {
+		t.Error("折線頂點附近沒有像素")
+	}
+	if painted(img, int(pet.CharX+pet.CharSize/2), int(pet.CharY)+4) {
+		t.Error("折線上方不該有像素")
+	}
+	render(t, pet.Frame{Ops: []pet.Op{{Kind: pet.OpPolyline, Pts: []pet.Point{{X: 1, Y: 1}}}}}, bitmaps{}) // 頂點不足不 panic
+}
+
+// VectorRenderer 四個 mood 都能無頭畫出：角色中心有像素、四角透明，不 panic。
+func TestVectorRendererPaintsEveryMood(t *testing.T) {
+	for _, m := range []pet.Mood{pet.Calm, pet.SideEye, pet.Curious, pet.Alert} {
+		f := pet.NewVectorRenderer(1).Render(pet.RenderInput{Mood: m, ReduceMotion: true, Accent: pet.TokTomato9})
+		img := render(t, f, bitmaps{})
+		if !painted(img, int(pet.CharX+pet.CharSize/2), int(pet.CharY+pet.CharSize*0.45)) {
+			t.Errorf("%v 角色中心沒有像素", m)
+		}
+		if painted(img, 2, 2) || painted(img, pet.WindowW-2, 2) {
+			t.Errorf("%v 角色框外應保持透明", m)
+		}
+	}
+}

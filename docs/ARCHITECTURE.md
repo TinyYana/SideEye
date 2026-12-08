@@ -17,7 +17,7 @@ SideEye 採用單一純 Go 核心（`CGO_ENABLED=0`，`go 1.27.3`）搭配超薄
 | `internal/jsonx/` | SideEye 自有 schema 的嚴格 JSON 解碼器 | 強制位元組上限、拒絕未知欄位與尾隨雜訊；上游 adapter 原始輸入先寬鬆解碼再正規化，嚴格模式只套用於內部 schema | 已實作並有單元測試 |
 | `internal/observer/` | 雙階段審查輸出契約（`Stage1`、`Stage2`、`Evidence`）、四層精度防線與 Critic 審核 | 現行契約檢查 `signal` 證據筆數（>= 1）、`kind`（`transcript` 或 `git_diff`）、非空 `ref` 與 `quote`、`heads_up` 必備 `verify_action`、`hook_line` 上限 40 字 | Stage 1/2、prompt、Provider 邊界、Layer 2 逐字核對／過期／抑噪閘門與 Layer 3 Critic 已實作並有測試 |
 | `internal/eval/` | Layer 4 離線黃金集回測：內嵌 25 份合成脫敏案例，依序驅動 adapter、`audit.Store`、`pipeline` 的 Stage 1/2、Layer 2 閘門與 Layer 3 Critic | 只有模型輸出由確定性回放 Provider 提供，`--live` 才切真模型；預設資料集固定 5 類 × 5 份，CLI 與測試都斷言三項硬門檻 | 已實作並有測試；內建黃金集實測見 2.4 與 4.3 |
-| `internal/pet/` | 角色包契約（`character.json`）、6 張 `512×512` PNG 驗證、4 級 `Mood` 狀態機、`CharacterRenderer` 表現層介面與兩種 renderer（向量 Q 版保底、Sprite 差分）、無頭 `Controller`（氣泡生命週期、15 至 20 FPS 排程、輸入區域、焦點歸還）與 `FocusGuard` | 狀態機由外部傳入時間，`NextChange()` 回報 `side_eye` 與 `curious` 的下次自動降級時間（`calm` 與 `alert` 不排程自動降級；依設計規範，`calm` 待機仍保留呼吸與隨機眨眼，無動畫、視窗遮蔽或 `sleep` 才停止排程更新）；支援免圖檔 `vector_eyes` 保底皮膚；renderer 只輸出純資料繪製指令，不依賴 mygo、視窗或時鐘，所以 `pet` 可被 Web 殼與 eval 引用而不帶原生視窗依賴 | 契約、狀態機、兩種 renderer、控制器與焦點守衛已實作並有無頭測試；PNG 皮膚的實機載入、FPS 與記憶體待實測 |
+| `internal/pet/` | 角色包契約（`character.json`）、6 張 `512×512` PNG 驗證、4 級 `Mood` 狀態機、`CharacterRenderer` 表現層介面與兩種 renderer（向量 Q 版保底、Sprite 差分）、無頭 `Controller`（氣泡生命週期、15 至 20 FPS 排程、輸入區域、焦點歸還）與 `FocusGuard` | 狀態機由外部傳入時間，`NextChange()` 回報 `side_eye` 與 `curious` 的下次自動降級時間（`calm` 與 `alert` 不排程自動降級；依設計規範，`calm` 待機仍保留呼吸與隨機眨眼，無動畫、視窗遮蔽或 `sleep` 才停止排程更新）；支援免圖檔 `vector_eyes` 保底皮膚；renderer 只輸出純資料繪製指令，不依賴 mygo、視窗或時鐘，所以 `pet` 可被 Web 殼與 eval 引用而不帶原生視窗依賴 | 契約、狀態機、兩種 renderer、控制器與焦點守衛已實作並有無頭測試；PNG 皮膚按需解碼（常駐至多 2 張）已實作並有無頭測試，修復後的 `phys_footprint` 與待機 CPU 待實機複測 |
 | `internal/ledger/` | Detail Card 回饋列的四個出口（歸檔、我原本就知道、這是誤報、忽略）與專案級決策帳本 | 單次操作有 context 逾時；匯出用 `O_EXCL` 加跨程序檔案鎖，不覆寫既有檔案；去識別化剝除家目錄與常見密鑰格式；資料庫失敗時移除自己剛建立的匯出檔 | 已實作並有 `t.TempDir()` 測試 |
 | `internal/gui/` | mygo 與 mygoui 綁定：透明桌寵視窗（角色加短氣泡）與 Detail Card 視窗；把視窗事件轉成 `pet.Controller` 呼叫，把 `Painter` 呼叫對應到繪製指令 | 只有 `cmd/sideeye` 可引用；UI 執行緒不做資料庫與檔案 I/O，回饋在背景 goroutine 執行後經 `RunOnMain` 回主執行緒 | 編譯與無頭邏輯測試通過（文案、色票、卡片模型）；有頭行為待實測 |
 | `assets/characters/` | 角色包定義與視覺資源（預設 `default/character.json` 為向量保底皮膚） | 離線完成產圖與去背，執行檔不內建任何 AI 切圖模型；PNG 載入失敗自動退回向量皮膚 | 預設向量角色包已納入測試；PNG 6 張差分規劃於 M3 |
@@ -147,7 +147,7 @@ SideEye 規劃同時服務日常本機開發與公開的零安裝試用，兩條
 
 | 量測項目 | 對應里程碑 | 設計目標 | macOS (`darwin/arm64`) 實測值 | Windows 11 (`windows/amd64`) 實測值 | 截圖／錄影證據路徑 | 狀態 |
 |---|---|---|---|---|---|---|
-| 常駐待機記憶體（`phys_footprint`） | M1 末段 Spike | `< 50 MB`，口徑為 `phys_footprint`，RSS 只供參考 | 待機 31 至 32 MB（peak 36 至 39 MB）；呼吸動畫 39 MB；開卡 34 至 39 MB | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | macOS 達標，Windows 待實測 |
+| 常駐待機記憶體（`phys_footprint`） | M1 末段 Spike | `< 50 MB`，口徑為 `phys_footprint`，RSS 只供參考 | 待機 31 至 32 MB（peak 36 至 39 MB）；呼吸動畫 39 MB；開卡 34 至 39 MB | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 與 10 | macOS 向量模式達標；Sprite 模式 M2 實機 49 至 55 MB 超標，修復待複測；Windows 待實測 |
 | 待機畫面更新與 CPU 佔用 | M1 末段 Spike | 事件驅動或 15 至 20 FPS；記錄 Windows 15.6 ms 輪詢成本 | 待機 CPU 0.0%（max 0.3%）、FPS 0，事件驅動成立；呼吸動畫平均 CPU 8.6%，M2 須節流到 15 至 20 FPS | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | macOS 待機達標，Windows 待實測 |
 | 動畫與拖曳互動 FPS | M1 末段 Spike | 60 FPS，結束後降回待機 | 呼吸動畫 60.0 FPS；拖曳 FPS 與結束後降回待機未量測 | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | 部分實測，其餘待實測 |
 | 透明背景與 `SetInputRegion` 穿透 | M1 末段 Spike | 區域外點擊穿透後方視窗、區域內可拖曳、移動無殘影 | 通過：背景完全透明，圓外點擊穿透到後方 app，呼吸模式同樣成立；hover 在方塊外 (410,310) 才變 false | 待實測 | `MYGO_SPIKE_NOTES.md` 7.5 | macOS 通過，Windows 待實測 |

@@ -133,6 +133,7 @@ func (w winAdapter) IsVisible() bool      { return w.w.IsVisible() }
 func (w winAdapter) IsFocused() bool      { return w.w.IsFocused() }
 func (w winAdapter) Position() (int, int) { return w.w.Position() }
 func (w winAdapter) SetPosition(x, y int) { w.w.SetPosition(x, y) }
+func (w winAdapter) SetSize(cw, ch int)   { w.w.SetSize(cw, ch) }
 func (w winAdapter) Update(fn func())     { w.w.Update(fn) }
 
 type env struct{}
@@ -200,13 +201,15 @@ func (a *App) drain() {
 	a.mu.Unlock()
 }
 
-func (a *App) openCard(b pet.Bubble) {
+func (a *App) openCard(b pet.Bubble) int {
 	a.mu.Lock()
 	a.cur, a.hasCur = a.cards[b.SessionID], true
+	h := CardHeight(NewCardModel(a.cur))
 	a.busy, a.errMsg = false, ""
 	a.cardGen++
 	a.mu.Unlock()
 	a.refresh()
+	return h
 }
 
 // petView 建置桌寵視窗：透明背景，角色與氣泡都畫在視窗內，輸入區域只涵蓋它們。
@@ -244,8 +247,8 @@ func (a *App) petView(c *ui.Context) {
 
 		if b := v.Bubble; b.Visible {
 			box := ui.Row(c).Absolute().Left(float32(b.Rect.X)).Top(float32(b.Rect.Y)+b.DY).Size(float32(b.Rect.W), float32(b.Rect.H)).
-				Background(uiColor(pet.TokSlate2, dark, 1)).Radius(12).Border(0.5, uiColor(pet.TokSlate6, dark, 1)).
-				Padding(0, 16).Gap(10).AlignItems(ui.Center).Opacity(b.Alpha).Cursor(ui.CursorPointer)
+				Background(uiColor(pet.TokBubbleBg, dark, 1)).Radius(12).Border(1, uiColor(pet.TokBubbleEdge, dark, 1)).
+				Padding(0, 16, 0, 32).AlignItems(ui.Center).Opacity(b.Alpha).Cursor(ui.CursorPointer)
 			box.ObserveInput(func(ev ui.InputEvent) {
 				if ev.Kind == ui.InputPointerDown {
 					a.ctrl.PointerDown() // 比 FocusGuard 的焦點事件早到，避免點擊氣泡被當成搶焦點
@@ -254,8 +257,13 @@ func (a *App) petView(c *ui.Context) {
 			_, h := box.PressedButton()
 			held = held || h
 			box.Children(func() {
-				ui.Box(c).Size(8, 8).Background(uiColor(b.Accent, dark, 1)).Radius(4)
-				ui.Text(c, b.Text).FontSize(sizeBody).TextColor(uiColor(pet.TokSlate12, dark, 1)).Grow(1).MaxLines(1).Ellipsis("…")
+				// 語意標記點：高嚴重度改為方形，不只靠顏色區分（對齊 Detail Card 的標記）。
+				// 標記點在氣泡左上角，文字從它右側開始。
+				dot := ui.Box(c).Absolute().Left(12).Top(12).Size(10, 10).Background(uiColor(b.Accent, dark, 1)).Radius(5)
+				if b.Accent == pet.TokTomato9 {
+					dot.Radius(2)
+				}
+				ui.Text(c, b.Text).FontSize(sizeBody).TextColor(uiColor(pet.TokBubbleText, dark, 1)).Grow(1).MaxLines(1).Ellipsis("…")
 			})
 			clicked = clicked || box.Clicked()
 		}

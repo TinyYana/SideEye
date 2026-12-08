@@ -4,6 +4,7 @@
 package gui
 
 import (
+	"math"
 	"strings"
 
 	"github.com/TinyYana/SideEye/internal/ledger"
@@ -74,8 +75,8 @@ func NewCardModel(c ledger.Card) CardModel {
 	default:
 		m.TagLabel, m.TagTextToken, m.Marker = labelHeadsUp, pet.TokAmber11, Marker{Token: pet.TokAmber9}
 	}
-	if s.Severity == "high" {
-		m.Marker = Marker{Token: pet.TokTomato9, Square: true}
+	if s.Severity == "high" { // 標記點與標籤字同為 tomato，不再紅方塊配橘黃字
+		m.Marker, m.TagTextToken = Marker{Token: pet.TokTomato9, Square: true}, pet.TokTomato11
 	}
 	for _, ev := range s.Evidence {
 		m.Evidence = append(m.Evidence, EvidenceLine{Ref: ev.Ref, Quote: ev.Quote})
@@ -87,4 +88,42 @@ func NewCardModel(c ledger.Card) CardModel {
 func BubbleFor(c ledger.Card) pet.Bubble {
 	s := c.Signal
 	return pet.Bubble{SessionID: c.SessionID, Text: s.HookLine, Mood: s.Mood, Tag: s.Tag, Severity: s.Severity}
+}
+
+// CardHeight 依內容估出卡片視窗高度（DIP），限制在 pet.CardMinH 與 pet.CardH 之間；
+// 超長內容靠卡片內捲動。字寬以全形一個字級、半形 0.55 個字級估算，估不準時最差是捲動或底部略有空白。
+func CardHeight(m CardModel) int {
+	const (
+		contentW = pet.CardW - 2*20
+		gap      = 14
+		fixed    = 2*20 + 22 + 1 + 36 + 4*gap // 上下內距、標題列、兩條細線、按鈕列、五個區塊的四個間距
+	)
+	lines := func(s string, size float32) int {
+		n := 0
+		for _, para := range strings.Split(s, "\n") {
+			var w float32
+			for _, r := range para {
+				if r < 0x2E80 {
+					w += size * 0.55
+				} else {
+					w += size
+				}
+			}
+			n += max(1, int(math.Ceil(float64(w/contentW))))
+		}
+		return n
+	}
+	h := fixed
+	section := func(body int) { h += gap + int(sizeSmall*1.5) + 4 + body }
+	section(lines(m.Attribution, sizeBody) * 21)
+	section(lines(m.Explain, sizeBody) * 21)
+	if m.Verify != "" {
+		section(lines(m.Verify, sizeBody) * 21)
+	}
+	ev := 0
+	for _, e := range m.Evidence {
+		ev += lines(e.Ref, sizeSmall)*18 + lines(e.Quote, sizeBody)*21
+	}
+	section(ev)
+	return pet.ClampCardH(h)
 }

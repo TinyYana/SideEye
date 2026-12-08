@@ -74,15 +74,15 @@ type Character struct {
 // MaxFrameBytes 限制單張差分 PNG 的檔案大小，避免誤指到巨大檔案時整檔讀入。
 const MaxFrameBytes = 4 << 20
 
-// Load 讀取角色包目錄，驗證契約，並確認每張 PNG 存在且為 512×512。
+// Load 讀取角色包目錄，驗證契約，並確認每張 PNG 存在、為 512×512 且像素資料完整。
 func Load(dir string) (*Character, error) {
-	c, _, err := LoadFrames(dir)
+	c, _, err := loadCharacter(dir)
 	return c, err
 }
 
-// LoadFrames 與 Load 相同，並回傳已解碼的差分圖（vector_eyes 沒有 frames 時為空）。
-// 圖只解碼一次，供 SpriteRenderer 直接使用。
-func LoadFrames(dir string) (*Character, map[string]image.Image, error) {
+// loadCharacter 與 Load 相同，並回傳每張差分的檔案路徑（vector_eyes 沒有 frames 時為空）。
+// 驗證時一次只解碼一張並立即丟棄：啟動後不常駐任何像素，SpriteRenderer 在要畫時才按需解碼。
+func loadCharacter(dir string) (*Character, map[string]string, error) {
 	f, err := os.Open(filepath.Join(dir, "character.json"))
 	if err != nil {
 		return nil, nil, err
@@ -96,19 +96,19 @@ func LoadFrames(dir string) (*Character, map[string]image.Image, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	frames := make(map[string]image.Image, len(c.Frames))
+	paths := make(map[string]string, len(c.Frames))
 	for _, name := range FrameNames {
 		file, ok := c.Frames[name]
 		if !ok {
 			continue
 		}
-		img, err := decodeFrame(filepath.Join(dir, file), c.Canvas)
-		if err != nil {
+		path := filepath.Join(dir, file)
+		if _, err := decodeFrame(path, c.Canvas); err != nil {
 			return nil, nil, fmt.Errorf("frames.%s（%s）：%w", name, file, err)
 		}
-		frames[name] = img
+		paths[name] = path
 	}
-	return c, frames, nil
+	return c, paths, nil
 }
 
 func decodeFrame(path string, canvas int) (image.Image, error) {

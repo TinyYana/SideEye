@@ -45,6 +45,9 @@ func TestCardModelFollowsDesignOrderAndLabels(t *testing.T) {
 	if h.Marker.Token != pet.TokTomato9 || !h.Marker.Square || h.Attribution != "雙方共同決定" {
 		t.Errorf("高嚴重度要換色也換形狀：%+v", h)
 	}
+	if h.TagTextToken != pet.TokTomato11 {
+		t.Errorf("高嚴重度標籤字要與 tomato 標記同色系：%s", h.TagTextToken)
+	}
 	c := testCard(observer.TagHeadsUp, "low", observer.AttrUser)
 	c.Signal.VerifyAction = ""
 	if NewCardModel(c).Verify != "" {
@@ -143,5 +146,22 @@ func TestNoAdHocColorsOrGradients(t *testing.T) {
 				t.Errorf("%s 不得使用 %s", f, banned)
 			}
 		}
+	}
+}
+
+// 卡片高度依內容：短內容收緊、長內容封頂，且永遠在可用範圍內。
+func TestCardHeightFitsContent(t *testing.T) {
+	short := CardHeight(NewCardModel(testCard(observer.TagHeadsUp, "medium", observer.AttrMainAgent)))
+	if short >= pet.CardH || short < pet.CardMinH {
+		t.Errorf("短內容應收緊到 [%d,%d)：%d", pet.CardMinH, pet.CardH, short)
+	}
+	c := testCard(observer.TagHeadsUp, "medium", observer.AttrMainAgent)
+	c.Signal.ExplainMD = strings.Repeat("很長的說明。", 200)
+	if got := CardHeight(NewCardModel(c)); got != pet.CardH {
+		t.Errorf("超長內容應封頂在 %d：%d", pet.CardH, got)
+	}
+	c.Signal.ExplainMD = strings.Repeat("很長的說明。", 20)
+	if mid := CardHeight(NewCardModel(c)); mid <= short {
+		t.Errorf("內容變長高度應增加：%d 對 %d", mid, short)
 	}
 }

@@ -16,10 +16,19 @@ const (
 	TokAmber9   Token = "amber9"   // heads_up 標記
 	TokAmber11  Token = "amber11"  // heads_up 文字
 	TokTomato9  Token = "tomato9"  // 高嚴重度標記
+	TokTomato11 Token = "tomato11" // 高嚴重度文字
 	TokInk      Token = "ink"      // 角色輪廓與瞳孔（固定為 slate 12 淺色值）
 	TokEyeWhite Token = "eyewhite" // 眼白（固定為 slate 1 淺色值）
-	TokFace     Token = "face"     // 頭部填色（固定為 slate 3 淺色值）
-	TokBody     Token = "body"     // 身體填色（固定為 slate 6 淺色值）
+	// 向量角色的固定色票：深青髮色、暖膚色與暖橘服裝互補，亮暗兩種桌面都清楚。
+	TokHair   Token = "hair"   // 髮、眉、呆毛（深青）
+	TokSkin   Token = "skin"   // 臉、耳、手
+	TokCheek  Token = "cheek"  // 臉頰紅暈
+	TokOutfit Token = "outfit" // 衣服（暖橘）
+	TokCollar Token = "collar" // 領口
+	// 氣泡固定為深色：桌寵視窗透明，氣泡要在淺色與深色桌面上都清楚，不跟隨系統亮暗。
+	TokBubbleBg   Token = "bubblebg"   // 深石板黑底
+	TokBubbleEdge Token = "bubbleedge" // 微亮邊框，讓深色氣泡在深色桌面上也有輪廓
+	TokBubbleText Token = "bubbletext" // 亮白文字
 )
 
 // Color 是不透明的 sRGB 色值。
@@ -39,10 +48,18 @@ var palette = map[Token]pair{
 	TokAmber9:   {Color{0xff, 0xc5, 0x3d}, Color{0xff, 0xc5, 0x3d}},
 	TokAmber11:  {Color{0x9e, 0x5c, 0x00}, Color{0xff, 0xca, 0x16}},
 	TokTomato9:  {Color{0xe5, 0x4d, 0x2e}, Color{0xe5, 0x4d, 0x2e}},
+	TokTomato11: {Color{0xd1, 0x34, 0x15}, Color{0xff, 0x97, 0x7d}},
 	TokInk:      {Color{0x1c, 0x20, 0x24}, Color{0x1c, 0x20, 0x24}},
 	TokEyeWhite: {Color{0xfc, 0xfc, 0xfd}, Color{0xfc, 0xfc, 0xfd}},
-	TokFace:     {Color{0xf0, 0xf0, 0xf3}, Color{0xf0, 0xf0, 0xf3}},
-	TokBody:     {Color{0xd9, 0xd9, 0xe0}, Color{0xd9, 0xd9, 0xe0}},
+	TokHair:     {Color{0x1f, 0x4d, 0x5a}, Color{0x1f, 0x4d, 0x5a}},
+	TokSkin:     {Color{0xff, 0xe3, 0xd2}, Color{0xff, 0xe3, 0xd2}},
+	TokCheek:    {Color{0xff, 0x9c, 0x9a}, Color{0xff, 0x9c, 0x9a}},
+	TokOutfit:   {Color{0xf0, 0x8a, 0x4b}, Color{0xf0, 0x8a, 0x4b}},
+	TokCollar:   {Color{0xff, 0xf7, 0xed}, Color{0xff, 0xf7, 0xed}},
+
+	TokBubbleBg:   {Color{0x16, 0x1a, 0x22}, Color{0x16, 0x1a, 0x22}},
+	TokBubbleEdge: {Color{0x64, 0x6f, 0x83}, Color{0x64, 0x6f, 0x83}},
+	TokBubbleText: {Color{0xf4, 0xf6, 0xfa}, Color{0xf4, 0xf6, 0xfa}},
 }
 
 // Resolve 回傳 token 在指定亮暗下的色值；未知 token 回傳 slate 12，避免畫出看不見的元素。
