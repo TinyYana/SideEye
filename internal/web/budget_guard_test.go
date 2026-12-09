@@ -676,7 +676,7 @@ func TestConcurrentChatAndRemediateBudgetContention(t *testing.T) {
 		defer srv.Close()
 
 		seedRec := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(seedRec, newJSONPost("/api/chat", `{"message":"建立待補修訊號"}`))
+		srv.Handler().ServeHTTP(seedRec, newJSONPost("/api/chat", `{"message":"建立需要補修的訊號"}`))
 		if seedRec.Code != http.StatusOK {
 			t.Fatalf("seed status = %d, body = %s", seedRec.Code, seedRec.Body.String())
 		}

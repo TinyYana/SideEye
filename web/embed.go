@@ -5,5 +5,5 @@ import "embed"
 
 // Assets 包含零外部相依的單頁靜態前端檔案。
 //
-//go:embed index.html styles.css app.js flow.js stream.js drawer.js pet.js skins.js sprite.js custom.js theme.js favicon.svg
+//go:embed index.html styles.css app.js flow.js stream.js drawer.js native.js pet.js skins.js sprite.js custom.js theme.js favicon.svg
 var Assets embed.FS

@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -70,6 +71,7 @@ type Config struct {
 	noTestRunner         bool          // 僅測試：不套用替身執行器，驗證沒有 omp 時的降級
 	ompExtraEnv          []string      // 僅測試：替身 omp 行程的額外環境
 	testRunner           turnRunner    // 僅測試：以替身取代真實 omp 執行器
+	MediaDir             string        // SIDEEYE_WEB_MEDIA_DIR：桌面插件實機影片與截圖目錄（選填，空值不提供媒體）
 	CharacterFS          fs.FS         // 以角色包目錄為根；nil 時用內嵌的預設角色
 	TrustProxy           bool
 	TrustCFHeader        bool
@@ -122,6 +124,7 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	cfg.OmpBin = strings.TrimSpace(getenv("SIDEEYE_WEB_OMP_BIN"))
 	cfg.OmpWorkDir = strings.TrimSpace(getenv("SIDEEYE_WEB_WORK_DIR"))
 	cfg.OmpGoBin = strings.TrimSpace(getenv("SIDEEYE_WEB_GO_BIN"))
+	cfg.MediaDir = strings.TrimSpace(getenv("SIDEEYE_WEB_MEDIA_DIR"))
 	if cfg.OmpMaxConcurrent, err = envPositiveInt(getenv, "SIDEEYE_WEB_OMP_MAX_CONCURRENT", DefaultOmpMaxConcurrent); err != nil {
 		return Config{}, err
 	}
@@ -221,6 +224,12 @@ func (c *Config) normalize() error {
 		c.CampaignBudgetUSD = DefaultCampaignBudgetUSD
 	}
 	c.UsageStatePath = strings.TrimSpace(c.UsageStatePath)
+	if c.MediaDir = strings.TrimSpace(c.MediaDir); c.MediaDir != "" {
+		if !filepath.IsAbs(c.MediaDir) {
+			return fmt.Errorf("SIDEEYE_WEB_MEDIA_DIR 必須是絕對路徑")
+		}
+		c.MediaDir = filepath.Clean(c.MediaDir)
+	}
 	if c.ReplayPerMinLimit <= 0 {
 		c.ReplayPerMinLimit = DefaultReplayPerMinLimit
 	}

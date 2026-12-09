@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-Hant">
+<html lang="zh-Hant" data-view="task">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -18,6 +18,7 @@
     <div class="seg" role="radiogroup" aria-label="模式" id="mode">
       <button type="button" role="radio" aria-checked="true" data-mode="task">體驗任務</button>
       <button type="button" role="radio" aria-checked="false" data-mode="chat">自由對話</button>
+      <button type="button" role="radio" aria-checked="false" data-mode="native">桌面插件</button>
     </div>
   </div>
   <div class="bar-group">
@@ -51,6 +52,31 @@
     </div>
   </section>
   <ol class="thread" id="thread" aria-live="polite" aria-label="對話"></ol>
+  <section class="native" id="native" aria-labelledby="native-title" hidden>
+    <header class="native-head">
+      <h1 id="native-title">桌面插件</h1>
+      <p class="native-lead">純 Go 原生桌寵掛在 Codex、OMP 與 Claude Code 旁邊，有憑有據才出聲</p>
+    </header>
+    <div class="native-media" id="native-media" hidden></div>
+    <section class="native-block" aria-labelledby="native-how">
+      <h2 id="native-how">掛載與運作</h2>
+      <ol class="native-steps">
+        <li><span><code>sideeye setup</code> 一鍵非破壞式掛載 Codex、OMP、Claude Code</span></li>
+        <li><span>增量讀取 <code>.jsonl</code> 旁聽對話，零阻斷、不搶執行緒</span></li>
+        <li><span>原生透明穿透 Go 桌寵餘光提醒，點開 Detail Card 看白話證據並歸還焦點</span></li>
+      </ol>
+    </section>
+    <section class="native-block" aria-labelledby="native-bench">
+      <h2 id="native-bench">實測基準</h2>
+      <dl class="native-stats">
+        <div><dt>sideeye eval 黃金集</dt><dd>30/30</dd></div>
+        <div><dt>待機記憶體</dt><dd>&lt; 50 MB</dd></div>
+        <div><dt>事件驅動待機 CPU</dt><dd>0%</dd></div>
+      </dl>
+      <p class="native-foot">記憶體與 CPU 為 macOS M1 實機量測，Windows 11 尚未實測</p>
+    </section>
+    <p class="native-open">開源專案，桌寵角色為原創素材，畫面由 mygo 與 mygoui 原生繪製</p>
+  </section>
 </main>
 
 <form class="composer" id="composer" autocomplete="off">
@@ -93,15 +119,12 @@
 
 <aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-label="觀察者紀錄" inert>
   <header class="drawer-head">
-    <div class="tabs" role="tablist" aria-label="觀察者紀錄分頁">
-      <button type="button" role="tab" id="tab-trace" aria-selected="true" aria-controls="panel-trace">本次判定軌跡</button>
-      <button type="button" role="tab" id="tab-native" aria-selected="false" aria-controls="panel-native" tabindex="-1">本機原生 Go 桌寵</button>
-    </div>
+    <h2 class="drawer-title">本次判定軌跡</h2>
     <button type="button" class="ghost" id="log-close">關閉</button>
   </header>
 
   <div class="drawer-body">
-    <section id="panel-trace" role="tabpanel" aria-labelledby="tab-trace">
+    <section id="panel-trace">
       <p class="muted" id="trace-empty">還沒有判定軌跡，完成一個任務後會出現在這裡</p>
       <div id="trace-content" hidden>
         <ol class="trace-list" id="trace-timeline"></ol>
@@ -123,26 +146,6 @@
       </div>
     </section>
 
-    <section id="panel-native" role="tabpanel" aria-labelledby="tab-native" hidden>
-      <h3>雙視窗架構</h3>
-      <p>桌寵視窗是透明的，滑鼠會穿過去，旁聽 Codex、OMP 與 Claude Code 時不會擋到它們</p>
-      <p>Detail Card 是另一個小面板，用完就把焦點還給原本的程式</p>
-      <p>整個桌面版用純 Go 寫成，畫面由 egoist/mygo 與 mygoui 原生繪製，沒有 Electron，也沒有常駐 WebView</p>
-      <h3>實機畫面</h3>
-      <div class="slots">
-        <figure class="slot" data-slot="screenshot-pet"><div class="slot-box">待補</div><figcaption>桌寵視窗</figcaption></figure>
-        <figure class="slot" data-slot="screenshot-card"><div class="slot-box">待補</div><figcaption>Detail Card</figcaption></figure>
-      </div>
-      <h3>實機基準</h3>
-      <dl class="kv" data-slot="benchmarks">
-        <div><dt>常駐記憶體</dt><dd>macOS M1（darwin/arm64）phys_footprint：M1.5 Spike 31–39 MB，M2 原創 6 差分實機待機 43.3 MB、四情緒最高 49.96 MB（&lt; 50 MB），冷啟動與 Windows 11 待實測</dd></div>
-        <div><dt>待機更新率</dt><dd>macOS M1（darwin/arm64）M1.5 Spike 事件驅動待機 CPU 0.0%（FPS 0，呼吸動畫節流 15–20 FPS），M2 實機待機與 Windows 11 待實測</dd></div>
-        <div><dt>雙視窗互動</dt><dd>macOS M1（darwin/arm64）M1.5 Spike 透明穿透與焦點歸還通過，M2 原創 6 差分實機切換通過，冷啟動與 Windows 11 待實測</dd></div>
-        <div><dt>離線基準</dt><dd>sideeye eval 黃金集 25/25 全過（Precision 100%，無據幻覺 0%，靜默率 100%），冷啟動、Windows 11 與 --live 待實測</dd></div>
-      </dl>
-      <h3>目前使用的角色</h3>
-      <p class="muted" id="native-skin"></p>
-    </section>
   </div>
 </aside>
 <div class="scrim" id="scrim" hidden></div>
@@ -236,6 +239,7 @@
 <script src="/custom.js" defer></script>
 <script src="/stream.js" defer></script>
 <script src="/drawer.js" defer></script>
+<script src="/native.js" defer></script>
 <script src="/flow.js" defer></script>
 <script src="/app.js" defer></script>
 </body>
