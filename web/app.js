@@ -80,6 +80,7 @@
     var sw = $('observer-switch');
     sw.setAttribute('aria-checked', String(state.observer));
     $('observer-state').textContent = state.observer ? '開' : '關';
+    document.documentElement.dataset.observer = state.observer ? 'on' : 'off';
     if (!state.observer && SE.flow && SE.flow.cancelObserver) SE.flow.cancelObserver();
     if (SE.pet && SE.pet.setSleeping) SE.pet.setSleeping(!state.observer);
     if (!state.observer) SE.thread.unhighlight();

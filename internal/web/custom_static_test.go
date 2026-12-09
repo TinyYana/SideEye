@@ -88,6 +88,48 @@ func TestTUIThemeIsAFullDarkTerminalSkin(t *testing.T) {
 	}
 }
 
+// 換模式要重排而不是藏字：TUI 的頂欄、輸入列、氣泡與證據彈窗各有自己的終端編排，
+// 桌寵換邊或換尺度時錨點與淨空跟著走
+func TestTUIReflowsLayoutInsteadOfHidingText(t *testing.T) {
+	css := readWeb(t, "styles.css")
+	block := tuiThemeBlock(t, css)
+	for _, want := range []string{
+		`.seg button::before { content: "["; }`, `.switch::before { content: "○"`, `.switch[aria-checked="true"]::before { content: "●"`,
+		`.bar .ghost::before { content: ":"`, `.field::before { content: "語氣"`, `.bar-group > * + * { box-shadow: inset var(--hair) 0 0 var(--line); }`,
+		`.task { display: grid; grid-template-columns: 3ch 1fr;`, `.say { display: grid; grid-template-columns: 2ch 1fr;`, `.msg-user { display: grid; grid-template-columns: 2ch 1fr;`,
+		`.ln::before { content: " "; display: inline-block; width: 3ch;`, `.tool-stat { margin-left: auto; }`,
+		`.composer { padding-top: 8px;`, `border-top: var(--hair) solid var(--line-strong);`, `.composer button::before { content: "["; }`,
+		`.bubble::before { content: "SideEye ↘"`, `html[data-theme="tui"][data-dock="left"] .bubble::before { content: "↙ SideEye"`,
+		`.pop-body > div { display: grid; grid-template-columns: 5.5em 1fr;`, `.pop-actions { grid-template-columns: auto auto auto;`,
+		`.bar-group:last-child::before { content: ""; order: 1; flex-basis: 100%;`,
+	} {
+		if !strings.Contains(block, want) {
+			t.Errorf("tui theme lost a real layout rule %q", want)
+		}
+	}
+	// 只有 2D 專用的裝飾箭頭可以在 TUI 關掉，文字內容不能用 display: none 拿掉
+	for _, m := range regexp.MustCompile(`([^{}\n]+)\{[^}]*display:\s*none`).FindAllStringSubmatch(block, -1) {
+		if sel := strings.TrimSpace(m[1]); !strings.HasSuffix(sel, "::after") {
+			t.Errorf("tui rule %q hides content with display: none instead of reflowing it", sel)
+		}
+	}
+	// 氣泡與證據彈窗的淨空跟桌寵實際尺寸連動，不寫死高度或單側
+	for _, want := range []string{
+		"max-height: calc(100vh - var(--pet-h) - 48px)",
+		"bottom: calc(var(--pet-h) + 12px)",
+		".bubble { max-width: min(280px, calc(var(--pet-w) + 12px)); }",
+		`html[data-dock="left"] .popover { right: auto; left: 0; }`,
+		`html[data-dock="left"] .composer { padding-right: 20px; padding-left: calc(var(--pet-w) + 44px); }`,
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("styles.css lost the pet-linked clearance rule %q", want)
+		}
+	}
+	if !strings.Contains(readWeb(t, "app.js"), "document.documentElement.dataset.observer") {
+		t.Error("app.js must expose the observer on/off state on the root for the theme to react")
+	}
+}
+
 func TestThemeSwitchWiring(t *testing.T) {
 	pet := readWeb(t, "pet.js")
 	if !strings.Contains(pet, "rootData('theme', skinKey)") {
