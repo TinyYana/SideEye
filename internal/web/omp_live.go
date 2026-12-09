@@ -202,6 +202,15 @@ func (rt *ompRuntime) waitPrewarm(ctx context.Context) error {
 	}
 }
 
+// ompGoTestEnv 是預熱與 omp_guard.js 的 run_tests 共用的 go 環境。
+// 影響編譯快取命中的變數（PATH 內的工具鏈、GOFLAGS、CGO_ENABLED、GOTOOLCHAIN、GO111MODULE、GOPROXY、GOSUMDB）
+// 必須與 omp_guard.js 的 testEnv 完全一致，否則預熱的快取在 run_tests 時會整批失效；
+// TestOmpPrewarmEnvMatchesGuardTestEnv 逐項比對。HOME、GOPATH 不進快取鍵，GOMAXPROCS 與 LANG 只影響執行。
+func ompGoTestEnv(goPath, home, cache, gopath string) []string {
+	return []string{"PATH=" + goPath, "HOME=" + home, "GOCACHE=" + cache, "GOPATH=" + gopath,
+		"GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local", "GOFLAGS=-mod=mod", "GO111MODULE=on", "CGO_ENABLED=0"}
+}
+
 // prewarm 在共用 GOCACHE 預先編譯範例專案的測試，避免第一位訪客在小核心主機上 go test 冷啟動逾時。
 func (rt *ompRuntime) prewarm() {
 	if rt.goBin == "" {
@@ -222,8 +231,7 @@ func (rt *ompRuntime) prewarm() {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, rt.goBin, "test", "-count=1", "-timeout=60s", "./...")
 	cmd.Dir = warm
-	cmd.Env = []string{"PATH=" + rt.goPath, "HOME=" + warm, "GOCACHE=" + cache, "GOPATH=" + filepath.Join(warm, "gopath"),
-		"GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local", "GOFLAGS=-mod=mod", "CGO_ENABLED=0"}
+	cmd.Env = ompGoTestEnv(rt.goPath, warm, cache, filepath.Join(warm, "gopath"))
 	setProcessGroup(cmd)
 	cmd.Cancel = func() error {
 		if cmd.Process != nil {

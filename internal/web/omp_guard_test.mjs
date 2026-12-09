@@ -82,7 +82,8 @@ assert.ok(!("OPENAI_API_KEY" in env) && !("SIDEEYE_API_KEY" in env))
 
 // 擴充註冊：tool_call 守衛與 run_tests 實際執行
 process.env.SIDEEYE_WEB_WORKSPACE = root
-process.env.SIDEEYE_WEB_GOCACHE = join(base, "gocache")
+// 由 Go 測試先預熱的快取：2 核 CI 上空白 GOCACHE 從零編譯標準庫會撞到 15s 硬上限。
+process.env.SIDEEYE_WEB_GOCACHE = process.env.GUARD_TEST_GOCACHE || join(base, "gocache")
 process.env.SIDEEYE_WEB_GOPATH = join(base, "gopath")
 process.env.SIDEEYE_WEB_TEST_HOME = base
 process.env.SIDEEYE_WEB_GO_BIN = process.env.GUARD_TEST_GO || "go"
