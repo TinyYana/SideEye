@@ -27,7 +27,7 @@ sudo install -m 0755 omp /usr/local/bin/omp
 /usr/local/go/bin/go version
 ```
 
-The live path needs all of: `SIDEEYE_API_KEY`, `SIDEEYE_WEB_OMP_BIN=/usr/local/bin/omp`, and a usable `SIDEEYE_WEB_WORK_DIR=/var/lib/sideeye-web/sessions`. If any is missing, `/api/status` reports `mode: replay_fallback` and `/api/chat` degrades gracefully (never a 500).
+The live path needs all of: `LLM_API_KEY`, `SIDEEYE_WEB_OMP_BIN=/usr/local/bin/omp`, and a usable `SIDEEYE_WEB_WORK_DIR=/var/lib/sideeye-web/sessions`. If any is missing, `/api/status` reports `mode: replay_fallback` and `/api/chat` degrades gracefully (never a 500).
 
 ## 2. Create Service User, State Directory, and Environment File
 
@@ -46,7 +46,7 @@ Edit `/etc/sideeye-web/sideeye-web.env` to review the production security and bu
 - `SIDEEYE_WEB_ALLOWED_ORIGINS=https://sideeye.tinyyana.com`
 - `SIDEEYE_WEB_CAMPAIGN_BUDGET_USD=8.0` and `SIDEEYE_WEB_CAMPAIGN_MAX_CALLS=1200`
 - `SIDEEYE_WEB_USAGE_STATE_PATH=/var/lib/sideeye-web/usage.json`
-- Optional `SIDEEYE_API_KEY` (leave unset for keyless replay-only mode)
+- Optional `LLM_API_KEY`, plus `LLM_BASE_URL` (default `https://api.openai.com/v1`) and `LLM_MODEL` (default `gpt-6-luna`) for any OpenAI-compatible endpoint; leave `LLM_API_KEY` unset for keyless replay-only mode
 - `SIDEEYE_WEB_OMP_BIN=/usr/local/bin/omp` and `SIDEEYE_WEB_WORK_DIR=/var/lib/sideeye-web/sessions` for the real omp live path (see section 1.5; `SIDEEYE_WEB_GO_BIN` if `go` is not on the service PATH)
 
 > **Cloudflare (`SIDEEYE_WEB_TRUST_CF_HEADER`) 安全限制**：預設必須維持 `SIDEEYE_WEB_TRUST_CF_HEADER=false`。**只有在 Origin 防火牆／Authenticated Origin Pulls 已確保僅接受 Cloudflare 連線來源後，才可啟用 `SIDEEYE_WEB_TRUST_CF_HEADER=true`**，否則外部繞過 CDN 直連或代理鏈未隔離時可能偽造 `CF-Connecting-IP`。
@@ -168,4 +168,4 @@ Residual risks to accept knowingly (they are not fully removable without a conta
 
 1. **Same-uid cross-session reads.** All sessions run as the `sideeye` user, so a prompt-injected agent that escapes the guard could in theory read another session's directory. The `0700` root, random session ids and the guard's realpath confinement are the mitigation, not a hard boundary.
 2. **`run_tests` executes model-written Go test code.** Before running, a preflight allowlist rejects every import outside a small pure-computation set (`fmt`, `strings`, `sort`, `testing`, `time` and similar). `os`, `os/exec`, `net`, `net/http`, `syscall`, `unsafe` and cgo are all rejected, so a test cannot open sockets or spawn processes through normal Go code. This is a static check, not a sandbox: it does not stop a determined bypass, and no per-process outbound filter is available because systemd IP filtering applies to the whole service cgroup, including the legitimate proxy to the model API and the SideEye reviewer calls. Separating omp into its own uid or cgroup is the proper hardening and is out of scope for the single-binary deployment.
-3. **Real model behavior is unverified in CI.** Automated tests use a stub omp and a recorded real jsonl; the real `omp` against a live DeepSeek key and the Arm A1-1 host itself are verified only by the smoke tests above.
+3. **Real model behavior is unverified in CI.** Automated tests use a stub omp and a recorded real jsonl; the real `omp` against a live upstream model key and the Arm A1-1 host itself are verified only by the smoke tests above.

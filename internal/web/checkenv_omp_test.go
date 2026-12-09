@@ -26,7 +26,7 @@ func TestCheckEnvReportsOmpAndWorkDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	work := filepath.Join(dir, "state", "sessions") // 尚未建立：只檢查最近上層可寫，且不得建立
-	base := map[string]string{"SIDEEYE_API_KEY": "sk-test-never-print", "SIDEEYE_WEB_USAGE_STATE_PATH": filepath.Join(dir, "usage.json")}
+	base := map[string]string{"LLM_API_KEY": "sk-test-never-print", "SIDEEYE_WEB_USAGE_STATE_PATH": filepath.Join(dir, "usage.json")}
 	with := func(kv ...string) map[string]string {
 		m := map[string]string{}
 		for k, v := range base {

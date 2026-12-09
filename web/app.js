@@ -202,9 +202,7 @@
           dry_wit: '我在右下角看著，有事會叫你',
           mentor: '我在右下角看著，需要時會提醒你'
         };
-        var de = document.documentElement;
-        var corner = de && de.dataset && de.dataset.dock === 'left' ? '左下角' : '右下角';
-        SE.pet.say((greet[state.voice] || greet.dry_wit).replace('右下角', corner), { ms: 4800 });
+        SE.pet.say(greet[state.voice] || greet.dry_wit, { ms: 4800, corner: true });
       }
     });
   }

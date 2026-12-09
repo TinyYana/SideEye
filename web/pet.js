@@ -16,6 +16,7 @@
   var SIZES = { wide: [168, 224, 280], narrow: [104, 128, 140] }; // 精巧、標準、放大
   var LEVEL = { compact: 0, standard: 1, large: 2 };
   var scaleKey = 'standard', dock = 'right', previewTimer = 0;
+  var bubbleCorner = null; // 開場氣泡原文：切換停靠側時改寫成當前那一側
 
   var st = { mood: 'calm', reaction: null, sleeping: false, blink: false, breath: 0, bounce: 0, mouth: 0, lookX: 0, lookY: 0, dt: 0.016 };
   var target = { x: 0, y: 0 };
@@ -152,16 +153,23 @@
   function hideBubble() {
     clearTimeout(timers.hide);
     timers.talkUntil = 0;
+    bubbleCorner = null;
     if (!bubble) return;
     bubble.hidden = true;
     bubbleText.textContent = '';
+  }
+
+  // 只換「左下角／右下角」這個詞，其餘文案保持原樣
+  function cornerText(text) {
+    return text.replace(/[左右]下角/, dock === 'left' ? '左下角' : '右下角');
   }
 
   function say(text, opts) {
     if (st.sleeping || !bubble) return;
     opts = opts || {};
     clearTimeout(timers.hide);
-    bubbleText.textContent = text;
+    bubbleCorner = opts.corner ? text : null;
+    bubbleText.textContent = opts.corner ? cornerText(text) : text;
     bubble.hidden = !text || !popover.hidden;
     var talk = Math.max(800, Math.min(2400, text.length * 80));
     timers.talkUntil = now() + talk;
@@ -263,6 +271,8 @@
     rootData('dock', dock === 'left' ? 'left' : '');
     if (!root) return;
     root.dataset.dock = dock;
+    // 角色已經換邊，開場氣泡還開著就同步改寫角落，不留下「右下角」的字
+    if (bubbleCorner && bubble && !bubble.hidden) bubbleText.textContent = cornerText(bubbleCorner);
     // 換邊後清掉拖曳留下的位置，回到停靠邊的預設距離
     root.style.removeProperty('left');
     root.style.removeProperty('right');

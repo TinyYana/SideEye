@@ -13,12 +13,6 @@ import (
 	"github.com/TinyYana/SideEye/internal/provider"
 )
 
-// 預設模型端點。名稱與參數尚未向官方文件逐項核對，可用環境變數覆寫；測試不連外。
-const (
-	defaultLLMBaseURL = "https://api.deepseek.com/v1"
-	defaultLLMModel   = "deepseek-v4.1-flash"
-)
-
 // serve 是 `sideeye serve`：預設無 GUI 的常駐實例，M1 過渡時期的入口。加 --pet 就與裸 `sideeye` 相同。
 func serve(args []string, stderr io.Writer) int {
 	return resident("serve", false, args, stderr)
@@ -50,8 +44,8 @@ func modelFromEnv() (provider.Provider, error) {
 		return nil, err
 	}
 	return provider.NewOpenAI(provider.OpenAIConfig{
-		BaseURL: envOr("SIDEEYE_LLM_BASE_URL", defaultLLMBaseURL),
-		Model:   envOr("SIDEEYE_LLM_MODEL", defaultLLMModel),
+		BaseURL: envOr(provider.BaseURLEnv, provider.DefaultBaseURL),
+		Model:   envOr(provider.ModelEnv, provider.DefaultModel),
 		APIKey:  key,
 	})
 }

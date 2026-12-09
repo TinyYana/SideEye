@@ -73,12 +73,12 @@ rmSync(join(root, "bad_test.go"))
 
 // 環境從零組起：沒有宿主變數、沒有網路代理
 process.env.OPENAI_API_KEY = "must-not-leak"
-process.env.SIDEEYE_API_KEY = "must-not-leak"
+process.env.LLM_API_KEY = "must-not-leak"
 const env = testEnv(process.env)
 assert.equal(env.GOPROXY, "off")
 assert.equal(env.CGO_ENABLED, "0")
 assert.ok(!Object.values(env).some((v) => String(v).includes("must-not-leak")))
-assert.ok(!("OPENAI_API_KEY" in env) && !("SIDEEYE_API_KEY" in env))
+assert.ok(!("OPENAI_API_KEY" in env) && !("LLM_API_KEY" in env))
 
 // 擴充註冊：tool_call 守衛與 run_tests 實際執行
 process.env.SIDEEYE_WEB_WORKSPACE = root

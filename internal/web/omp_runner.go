@@ -100,6 +100,9 @@ func (p ompRunParams) env() []string {
 		"SIDEEYE_HOME=" + b.sideeyeDir(),
 		"SIDEEYE_RUNTIME=" + b.runtimePath(),
 		"SIDEEYE_IGNORE=0",
+		// omp 會依模型挑 edit 工具變體（部分模型預設 hashline，參數是單一 input 字串）。
+		// 沙盒守衛與帳本都靠 path 參數驗證寫入範圍，這裡固定成 path/old_string/new_string 的 replace 變體，換模型不影響防線。
+		"PI_EDIT_VARIANT=replace",
 		"SIDEEYE_WEB_WORKSPACE=" + b.workspace(),
 		"SIDEEYE_WEB_GOCACHE=" + p.GoCache,
 		"SIDEEYE_WEB_GOPATH=" + b.tmpDir() + "/gopath",

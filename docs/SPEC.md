@@ -132,7 +132,7 @@ type CharacterRenderer interface {
 
 ## 3. 雙階段審查管線
 
-模型：DeepSeek V4.1 Flash，經 OpenAI-compatible 抽象呼叫。模型與推理參數的說法尚未向官方文件逐項核對，Provider 層實作前要先核對（見 3.2）。
+模型：`gpt-6-luna`，經 OpenAI-compatible 抽象呼叫，預設端點 `https://api.openai.com/v1`。端點、模型與金鑰分別用中性的 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY` 設定，可指向任一 OpenAI-compatible 服務；實際可用模型名稱與推理參數以供應商當期文件為準（見 3.2）。
 
 ### 3.1 階段
 
@@ -156,7 +156,7 @@ Stage 2 輸出欄位：`status`、`tag`、`attribution`、`severity`、`mood`、
 - Stage 1 與 Stage 2 的系統提示不同，各自維護前綴，不共用快取。
 - Provider 層獨立處理推理強度映射，上層只表達 `effort: low | high`（Stage 1 為 `low`，Stage 2 為 `high`）：
   - 上層只用概念檔位（`low`、`high`，另可擴充 `max`），不寫死任何供應商的數值。
-  - 實際欄位與可用值依各供應商 API 映射：DeepSeek 官方文件公布的是 `reasoning_effort` 的字串值與別名映射，不含數值刻度。
+  - 實際欄位與可用值依各供應商 API 映射：預設走 OpenAI-compatible 的 `reasoning_effort` 字串值（`low`、`high`）；`LLM_BASE_URL` 換到其他 OpenAI-compatible 供應商時仍送同一組概念檔位，由該供應商決定接受的取值。
   - 支援數值刻度（例如 1 至 100）的第三方 provider，數值由該 provider 自己的說明與映射表決定，不沿用官方字串。
   - 以上映射尚未對最新官方與供應商文件逐項核對，Provider 實作前先核對。
 
