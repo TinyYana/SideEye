@@ -167,7 +167,7 @@ $hits"
 hygiene "個人絕對路徑" '/Users/[^/]+|\\/Users\\/|[A-Za-z]:(\\+|/)Users(\\+|/)|/home/[a-z]|\\/home\\/|tinyyana_agent'
 hygiene "個人機器與內部代號" 'MacBook|Mac ?mini|iMac|/Volumes/|冴|紬|(^|[^[:alnum:]])Sae([^[:alnum:]]|$)|Tsumugi|task_[0-9a-f]{12}|orca_session'
 hygiene "私人信箱" 'i:@(gmail|outlook|hotmail|live|msn|icloud)\.com|@yahoo\.|@(proton\.me|protonmail\.(com|ch)|pm\.me)'
-hygiene "課程詞彙（正式報告外）" 'NTUCOOL|期末專題|評審|教授|同學|HAII' ':(exclude)docs/report/*.md'
+hygiene "課程詞彙" 'NTUCOOL|期末專題|評審|教授|同學|HAII'
 hygiene "學號與個人識別" '學號'
 hygiene "私有工具依賴" 'agent-kit|verify\.mjs|agent-checks\.json'
 hygiene "單人化文案" '待 TinyYana|等 TinyYana|只用 TinyYana|由 TinyYana'

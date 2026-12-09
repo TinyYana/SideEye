@@ -17,3 +17,6 @@ coverage.*
 # 秘密
 .env*
 !.env.example
+
+# 本機草稿與截圖，不入公開倉
+docs/report/
