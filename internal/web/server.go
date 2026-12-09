@@ -16,6 +16,7 @@ import (
 
 	charassets "github.com/TinyYana/SideEye/assets"
 	"github.com/TinyYana/SideEye/internal/jsonx"
+	"github.com/TinyYana/SideEye/internal/observer"
 	webassets "github.com/TinyYana/SideEye/web"
 )
 
@@ -32,11 +33,13 @@ var staticAssets = map[string]staticAsset{
 	"drawer.js":   {"application/javascript; charset=utf-8", "public, max-age=300"},
 	"skins.js":    {"application/javascript; charset=utf-8", "public, max-age=300"},
 	"sprite.js":   {"application/javascript; charset=utf-8", "public, max-age=300"},
+	"custom.js":   {"application/javascript; charset=utf-8", "public, max-age=300"},
+	"theme.js":    {"application/javascript; charset=utf-8", "public, max-age=300"},
 	"favicon.svg": {"image/svg+xml", "public, max-age=86400"},
 	"favicon.ico": {"image/svg+xml", "public, max-age=86400"},
 }
 
-const cspHeader = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'"
+const cspHeader = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'"
 
 var validFeedbackActions = map[string]bool{
 	"archive":        true,
@@ -286,7 +289,7 @@ func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 					"mode":            "degraded",
 					"degraded":        true,
 					"degraded_reason": "internal_unavailable",
-					"message":         "服務暫時異常，請切換免金鑰示範劇本回放或稍後再試",
+					"message":         "服務暫時出了問題，稍後再試，或先看預錄的體驗任務",
 					"suggest_replay":  true,
 				})
 			}
@@ -536,6 +539,10 @@ type chatRequest struct {
 	Voice          string `json:"voice,omitempty"`
 	Observe        *bool  `json:"observe,omitempty"`         // false 時 SideEye 關閉，不啟動審查管線
 	SideEyeEnabled *bool  `json:"sideeye_enabled,omitempty"` // 與 observe 同義，優先採用
+	// 訪客自訂：送進 SideEye Core 的審查上下文，只影響旁觀者，不碰 omp 沙盒與預算
+	CustomTone   string   `json:"custom_tone,omitempty"`
+	Sensitivity  string   `json:"sensitivity,omitempty"`
+	ProjectRules string `json:"project_rules,omitempty"`
 }
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
@@ -557,7 +564,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if n := utf8.RuneCountInString(msg); n > s.cfg.MaxInputRunes {
-		writeJSONError(w, http.StatusBadRequest, "input_too_long", "輸入超過長度上限")
+		writeJSONError(w, http.StatusBadRequest, "input_too_long", "訊息太長，縮短一點再送")
 		return
 	}
 	voice := strings.TrimSpace(req.Voice)
@@ -574,7 +581,18 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.runLiveTurn(w, r, liveTurn{sessionID: sessionID, msg: msg, voice: voice, observe: resolveObserve(req.SideEyeEnabled, req.Observe), stream: r.URL.Query().Get("stream") == "1"})
+	prefs, err := observer.ParsePreferences(req.Sensitivity, req.CustomTone, req.ProjectRules)
+	if err != nil {
+		var pe *observer.PrefError
+		if errors.As(err, &pe) {
+			writeJSONError(w, http.StatusBadRequest, pe.Code, pe.Msg)
+			return
+		}
+		writeJSONError(w, http.StatusBadRequest, "invalid_request", "自訂設定不合法")
+		return
+	}
+
+	s.runLiveTurn(w, r, liveTurn{sessionID: sessionID, msg: msg, voice: voice, observe: resolveObserve(req.SideEyeEnabled, req.Observe), stream: r.URL.Query().Get("stream") == "1", prefs: &prefs})
 }
 
 type liveTurn struct {
@@ -583,7 +601,8 @@ type liveTurn struct {
 	voice       string
 	observe     bool
 	remediation bool
-	stream      bool // ?stream=1：以 NDJSON 即時串流事件，最後一行是 done
+	stream      bool                  // ?stream=1：以 NDJSON 即時串流事件，最後一行是 done
+	prefs       *observer.Preferences // 非 nil 時覆寫這個會話的旁觀者偏好；補修回合為 nil，沿用上一輪
 }
 
 // runLiveTurn 是自由對話與補修共用的回合流程：先唯讀確認輪數，再扣配額，最後才建立或取得會話並執行。
@@ -614,7 +633,7 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 			Mode:           "degraded",
 			Degraded:       true,
 			DegradedReason: "no_api_key",
-			Message:        "目前未設定模型金鑰，自由沙盒暫不開放，請改試免金鑰示範劇本回放",
+			Message:        "自由對話目前沒有接上模型，先試試預錄的體驗任務",
 			SuggestReplay:  true,
 			SessionID:      sessionID,
 			SessionToken:   existingTok,
@@ -630,7 +649,7 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 			Mode:           "degraded",
 			Degraded:       true,
 			DegradedReason: "no_omp",
-			Message:        "即時主代理尚未啟用，請改試免金鑰示範劇本回放",
+			Message:        "即時主代理還沒開，先試試預錄的體驗任務",
 			SuggestReplay:  true,
 			SessionID:      sessionID,
 			SessionToken:   existingTok,
@@ -647,7 +666,7 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 			Mode:           "degraded",
 			Degraded:       true,
 			DegradedReason: "session_limit_exceeded",
-			Message:        "本次沙盒對話已達輪數上限，可改試免金鑰示範劇本回放或開啟新對話",
+			Message:        "這段對話的輪數用完了，可以改試體驗任務，或重新整理開一段新的",
 			SuggestReplay:  true,
 			SessionID:      sessionID,
 			SessionToken:   existingTok,
@@ -668,7 +687,7 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 				Mode:           "degraded",
 				Degraded:       true,
 				DegradedReason: "omp_busy",
-				Message:        "即時主代理目前都在忙，請稍後再試，或先體驗免金鑰示範劇本回放",
+				Message:        "主代理現在都在忙，等一下再試，或先看預錄的體驗任務",
 				SuggestReplay:  true,
 				SessionID:      sessionID,
 				SessionToken:   existingTok,
@@ -694,7 +713,7 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 			Mode:           "degraded",
 			Degraded:       true,
 			DegradedReason: "internal_unavailable",
-			Message:        "配額狀態暫時無法寫入，請改試免金鑰示範劇本回放或稍後再試",
+			Message:        "額度暫時記不下來，稍後再試，或先看預錄的體驗任務",
 			SuggestReplay:  true,
 			SessionID:      sessionID,
 			SessionToken:   existingTok,
@@ -739,7 +758,7 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 			Mode:           "degraded",
 			Degraded:       true,
 			DegradedReason: "upstream_unavailable",
-			Message:        "沙盒會話暫時無法建立，請改試免金鑰示範劇本回放",
+			Message:        "這段對話暫時開不起來，先看預錄的體驗任務吧",
 			SuggestReplay:  true,
 			SessionID:      targetID,
 			SessionToken:   tok,
@@ -749,6 +768,9 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 		return
 	}
 	defer sess.release()
+	if lt.prefs != nil {
+		sess.pipe.SetPreferences(sess.id, *lt.prefs)
+	}
 	turnCtx := withTurnMeter(r.Context(), meter)
 	sw := newTurnStream(w, lt.stream, s.turnWriteWindow())
 	resp, err := s.sandbox.runner.runTurn(turnCtx, sess, msg, voice, lt.observe, lt.remediation, sw.emit)
@@ -760,7 +782,7 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 			Mode:           "degraded",
 			Degraded:       true,
 			DegradedReason: "upstream_unavailable",
-			Message:        "模型服務暫時不可用，請改試免金鑰示範劇本回放或稍後再試",
+			Message:        "模型暫時連不上，稍後再試，或先看預錄的體驗任務",
 			SuggestReplay:  true,
 			SessionID:      sess.id,
 			SessionToken:   tok,
@@ -801,13 +823,13 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 func quotaDenialMessage(denial QuotaDenial) string {
 	switch denial {
 	case QuotaPersistFailed:
-		return "配額狀態暫時無法寫入，請改試免金鑰示範劇本回放或稍後再試"
+		return "額度暫時記不下來，稍後再試，或先看預錄的體驗任務"
 	case QuotaCampaignBudgetExceeded, QuotaCampaignCallsExceeded:
-		return "活動期間自由對話總額度已用完，請改試免金鑰示範劇本回放"
+		return "活動期間的自由對話額度用完了，先看預錄的體驗任務"
 	case QuotaGlobalExceeded:
-		return "全站今日自由對話額度已用完，請改試免金鑰示範劇本回放"
+		return "今天全站的自由對話額度用完了，先看預錄的體驗任務"
 	default:
-		return "今日單一連線額度已用完，請改試免金鑰示範劇本回放"
+		return "你今天的自由對話額度用完了，先看預錄的體驗任務"
 	}
 }
 

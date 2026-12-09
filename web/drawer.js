@@ -13,7 +13,7 @@
   var REASON = {
     evidence: '引文不在日誌裡', stale: '問題之後已被補上', cooldown: '同主題冷卻中', suppressed: '已標記知情',
     backoff: '退避間隔內，暫緩審查', silent: '審查後沒有要提醒的事', critic: '複核判定不值得打擾',
-    provider: '模型沒有回應', parse: '模型輸出格式不合', gate: '未通過閘門'
+    provider: '模型沒有回應', parse: '模型輸出格式不合', gate: '未通過閘門', sensitivity: '依靈敏度略過'
   };
   var ATTRIBUTION = {
     main_agent: '主 Agent 決定',
@@ -23,6 +23,7 @@
   var SKIN_TEXT = {
     tui: 'TUI 字符，同源半塊字符格',
     orb: '極簡狀態圓點（圖檔未載入）',
+    custom: '你上傳的自訂圖片',
     frames: '2D 動態，角色包差分圖',
     parts: '2D 動態，角色包分件'
   };

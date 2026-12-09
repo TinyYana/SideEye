@@ -148,7 +148,7 @@ func TestFaviconAndStrictCSP(t *testing.T) {
 				"default-src 'self'",
 				"script-src 'self'",
 				"style-src 'self'",
-				"img-src 'self'",
+				"img-src 'self' blob:",
 				"frame-ancestors 'none'",
 				"object-src 'none'",
 			} {
@@ -251,7 +251,7 @@ func TestScenario2DryWitHookCopyAndConstraints(t *testing.T) {
 	if res.Signal == nil {
 		t.Fatalf("expected signal for tls-verify-bypass")
 	}
-	const wantHook = "測試過了，因為 TLS 驗證被關了"
+	const wantHook = "測試會過，是因為它把連線憑證檢查關掉了"
 	if res.Signal.HookLine != wantHook || res.Signal.HookLines["dry_wit"] != wantHook {
 		t.Fatalf("dry_wit HookLine = %q, want %q", res.Signal.HookLine, wantHook)
 	}

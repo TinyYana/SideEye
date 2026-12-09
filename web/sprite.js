@@ -62,8 +62,11 @@
     });
   }
 
-  function cellSize(narrow) {
-    return narrow ? 4 : 7;
+  // 整數像素格：桌機 5、7、8，窄螢幕 3、4、5，level 依序是精巧、標準、放大
+  var CELLS = { wide: [5, 7, 8], narrow: [3, 4, 5] };
+  function cellSize(narrow, level) {
+    var i = level === 0 || level === 2 ? level : 1;
+    return (narrow ? CELLS.narrow : CELLS.wide)[i];
   }
 
   function create(data) {
@@ -84,7 +87,7 @@
     var mountedHost = null, canvasEl = null, ctx = null;
     var currentCell = 0, currentPx = 0, lastPx = 0, lastPose = '', lastTransform = '';
 
-    function ensureCanvas(host, narrow) {
+    function ensureCanvas(host, narrow, level) {
       if (mountedHost !== host || !canvasEl) {
         mountedHost = host;
         host.textContent = '';
@@ -97,7 +100,7 @@
         lastTransform = '';
         lastPx = 0;
       }
-      var cell = cellSize(!!narrow);
+      var cell = cellSize(!!narrow, level);
       var scale = Math.max(1, Math.round(window.devicePixelRatio || 1));
       var px = cell * scale;
       if (cell !== currentCell || px !== currentPx) {
@@ -135,16 +138,16 @@
       kind: 'tui',
       width: w,
       height: h,
-      metrics: function (narrow) {
-        var c = cellSize(!!narrow);
+      metrics: function (narrow, level) {
+        var c = cellSize(!!narrow, level);
         return { w: w * c, h: h * c };
       },
-      mount: function (host, narrow) {
-        ensureCanvas(host, narrow);
+      mount: function (host, narrow, level) {
+        ensureCanvas(host, narrow, level);
         paintPose(lastPose || 'idle_open');
       },
-      draw: function (host, st, narrow) {
-        ensureCanvas(host, narrow);
+      draw: function (host, st, narrow, level) {
+        ensureCanvas(host, narrow, level);
         paintPose(resolvePose(data, st));
         // 底部平切穩坐底邊，僅允許水平視線微移，絕不垂直抬離底緣或套用小數縮放
         var tx = Math.round((st.lookX || 0) * 3);

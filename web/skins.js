@@ -193,6 +193,45 @@
     }).catch(function () { return null; });
   }
 
+  // 訪客自己的圖片：map 是 表情 key → 已解碼的 Image，缺的表情退回待機圖或任何一張
+  // 嚴重提醒維持 curious 那張，不被說話閃幀蓋掉
+  function createCustom(map) {
+    var any = null;
+    Object.keys(map).forEach(function (k) { any = any || map[k]; });
+    function pick(st) {
+      var key = 'idle_open';
+      if (st.sleeping || st.blink) key = 'idle_blink';
+      else if (st.reaction === 'smug') key = 'smug';
+      else if (st.mood === 'side_eye') key = 'side_eye';
+      else if (st.mood === 'curious' || st.mood === 'alert') key = 'curious';
+      else if (st.mouth > 0.5) key = 'talk_open';
+      return map[key] || map.idle_open || any;
+    }
+    return {
+      kind: 'custom',
+      metrics: function (size) { return { w: size, h: size }; },
+      draw: function (ctx, st, size, dpr) {
+        var img = pick(st);
+        var s = size * dpr;
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, s, s);
+        if (!img) return;
+        var iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+        if (!iw || !ih) return;
+        var fit = Math.min(s / iw, s / ih), w = iw * fit, h = ih * fit;
+        var b = st.bounce || 0;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.globalAlpha = st.sleeping ? 0.8 : 1;
+        // 沿底緣中央呼吸與微彈，圖片底邊貼著畫布底部
+        ctx.translate(s / 2 + (st.lookX || 0) * 3 * dpr, s);
+        ctx.scale(1 - 0.015 * b, 1 + 0.015 * (st.breath || 0) + 0.04 * b);
+        ctx.drawImage(img, -w / 2, -h, w, h);
+        ctx.globalAlpha = 1;
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+      }
+    };
+  }
+
   function loadTUI(manifest) {
     if (!manifest || !manifest.tui) return Promise.resolve(null);
     return fetch(manifest.tui)
@@ -201,5 +240,5 @@
       .catch(function () { return null; });
   }
 
-  SE.skins = { createOrb: createOrb, loadTUI: loadTUI, loadFrames: loadFrames, loadParts: loadParts };
+  SE.skins = { createOrb: createOrb, createCustom: createCustom, loadTUI: loadTUI, loadFrames: loadFrames, loadParts: loadParts };
 })();

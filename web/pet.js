@@ -13,6 +13,9 @@
   var skinKey = '2d';
   var skin = null;
   var dpr = 1, size = 224;
+  var SIZES = { wide: [168, 224, 280], narrow: [104, 128, 140] }; // 精巧、標準、放大
+  var LEVEL = { compact: 0, standard: 1, large: 2 };
+  var scaleKey = 'standard', dock = 'right', previewTimer = 0;
 
   var st = { mood: 'calm', reaction: null, sleeping: false, blink: false, breath: 0, bounce: 0, mouth: 0, lookX: 0, lookY: 0, dt: 0.016 };
   var target = { x: 0, y: 0 };
@@ -23,14 +26,30 @@
   function reduce() { return motionMq.matches; }
   function now() { return performance.now(); }
 
+  function rootData(key, value) {
+    var d = document.documentElement;
+    if (!d || !d.dataset) return;
+    if (value) d.dataset[key] = value; else delete d.dataset[key];
+  }
+  // 桌寵實際佔的寬高交給樣式表，輸入列與內容區才知道要讓出多少空間
+  function footprint(w, h) {
+    var d = document.documentElement;
+    if (!d || !d.style) return;
+    d.style.setProperty('--pet-w', w + 'px');
+    d.style.setProperty('--pet-h', h + 'px');
+  }
+
   function layout() {
     var narrow = narrowMq.matches;
+    var lvl = LEVEL[scaleKey];
     dpr = Math.min(window.devicePixelRatio || 1, 3);
     if (skin && skin.kind === 'tui') {
       if (canvas) canvas.hidden = true;
       if (tuiEl) {
         tuiEl.hidden = false;
-        skin.mount(tuiEl, narrow);
+        skin.mount(tuiEl, narrow, lvl);
+        var tm = skin.metrics(narrow, lvl);
+        footprint(tm.w + (narrow ? 6 : 8), tm.h + 16);
       }
       dirty = true;
       return;
@@ -38,7 +57,8 @@
     if (tuiEl) tuiEl.hidden = true;
     if (canvas) {
       canvas.hidden = false;
-      size = narrow ? 128 : 224;
+      size = (narrow ? SIZES.narrow : SIZES.wide)[lvl];
+      footprint(size, size);
       var m = skin.metrics(size);
       canvas.width = Math.round(m.w * dpr);
       canvas.height = Math.round(m.h * dpr);
@@ -52,7 +72,7 @@
 
   function pickSkin() {
     if (skinKey === 'tui') return skins.tui || skins.orb;
-    return skins.parts || skins.frames || skins.orb;
+    return skins.custom || skins.parts || skins.frames || skins.orb;
   }
 
   function schedule() {
@@ -91,7 +111,7 @@
     st.lookY += (ty - st.lookY) * k;
 
     if (skin.kind === 'tui') {
-      if (tuiEl) skin.draw(tuiEl, st, narrowMq.matches);
+      if (tuiEl) skin.draw(tuiEl, st, narrowMq.matches, LEVEL[scaleKey]);
     } else if (ctx) {
       skin.draw(ctx, st, size, dpr);
     }
@@ -180,6 +200,7 @@
   function setSkin(key) {
     skinKey = key === 'tui' ? 'tui' : '2d';
     if (root) root.dataset.skin = skinKey;
+    rootData('theme', skinKey);
     if (!root) return skinKey;
     skin = pickSkin();
     layout();
@@ -187,18 +208,23 @@
     return skin.kind;
   }
 
+  function edge() { return dock === 'left' ? 'left' : 'right'; }
+
   function wireDrag() {
-    // 嚴格鎖定 bottom: 0，只允許沿螢幕底邊水平滑動（完全忽略 Y 軸位移）
-    var sx = 0, startRight = 28, moved = false;
-    function clampRight(val, w) {
-      var maxRight = Math.max(8, window.innerWidth - w - 8);
-      return Math.max(8, Math.min(maxRight, Math.round(val)));
+    // 嚴格鎖定 bottom: 0，只允許沿螢幕底邊水平滑動（完全忽略 Y 軸位移）；停靠哪一側就量哪一側的距離
+    var sx = 0, startEdge = 28, moved = false;
+    function edgeNow() {
+      var r = root.getBoundingClientRect();
+      return Math.max(8, dock === 'left' ? r.left : window.innerWidth - r.right);
+    }
+    function clampEdge(val, w) {
+      var max = Math.max(8, window.innerWidth - w - 8);
+      return Math.max(8, Math.min(max, Math.round(val)));
     }
     body.addEventListener('pointerdown', function (e) {
       if (e.button !== 0) return;
-      var r = root.getBoundingClientRect();
       sx = e.clientX;
-      startRight = Math.max(8, window.innerWidth - r.right);
+      startEdge = edgeNow();
       moved = false;
       dragging = true;
       body.setPointerCapture(e.pointerId);
@@ -209,7 +235,7 @@
       if (!moved && Math.abs(dx) < 4) return;
       moved = true;
       var w = root.offsetWidth || root.getBoundingClientRect().width || 196;
-      root.style.setProperty('right', clampRight(startRight - dx, w) + 'px');
+      root.style.setProperty(edge(), clampEdge(startEdge + (dock === 'left' ? dx : -dx), w) + 'px');
       root.style.setProperty('bottom', '0px');
       schedule();
     });
@@ -217,14 +243,68 @@
     body.addEventListener('pointerup', end);
     body.addEventListener('pointercancel', end);
     window.addEventListener('resize', function () {
-      if (root.style.getPropertyValue('right')) {
-        var r = root.getBoundingClientRect();
-        var curRight = parseFloat(root.style.getPropertyValue('right'));
-        var w = root.offsetWidth || r.width || 196;
-        if (!isNaN(curRight)) root.style.setProperty('right', clampRight(curRight, w) + 'px');
+      var cur = parseFloat(root.style.getPropertyValue(edge()));
+      if (!isNaN(cur)) {
+        var w = root.offsetWidth || root.getBoundingClientRect().width || 196;
+        root.style.setProperty(edge(), clampEdge(cur, w) + 'px');
       }
       if (skin && skin.kind === 'tui') layout();
     });
+  }
+
+  // 自訂面板的外觀設定：尺度三檔、貼底停靠左右、訪客自己的圖片
+  function setScale(key) {
+    scaleKey = key in LEVEL ? key : 'standard';
+    rootData('petSize', scaleKey === 'standard' ? '' : scaleKey);
+    if (root) { layout(); schedule(); }
+  }
+  function setDock(side) {
+    dock = side === 'left' ? 'left' : 'right';
+    rootData('dock', dock === 'left' ? 'left' : '');
+    if (!root) return;
+    root.dataset.dock = dock;
+    // 換邊後清掉拖曳留下的位置，回到停靠邊的預設距離
+    root.style.removeProperty('left');
+    root.style.removeProperty('right');
+    dirty = true; schedule();
+  }
+  function setCustomImages(map) {
+    skins.custom = map && Object.keys(map).length ? SE.skins.createCustom(map) : null;
+    if (root) { skin = pickSkin(); layout(); schedule(); }
+    return skin ? skin.kind : 'orb';
+  }
+
+  // 試看表情：暫時喚醒桌寵展示一個狀態，結束後回到真實狀態（睡眠、提醒中的 mood）
+  var LOOKS = {
+    idle: ['calm', '我在旁邊看著'],
+    think: ['calm', '等一下，我再看一眼'],
+    side_eye: ['side_eye', '嗯，這步有點怪'],
+    notice: ['curious', '這件事你可能想知道'],
+    alert: ['alert', '先停一下，這裡有問題']
+  };
+  function endPreview() {
+    previewTimer = 0;
+    hideBubble();
+    st.reaction = null;
+    var obs = !SE.state || SE.state.observer;
+    setSleeping(!obs);
+    if (obs) setMood(SE.state && SE.state.signal ? SE.state.signal.mood : 'calm');
+  }
+  function preview(kind) {
+    if (!root) return;
+    clearTimeout(previewTimer);
+    hideBubble();
+    if (kind === 'sleep') {
+      setSleeping(true);
+    } else if (LOOKS[kind]) {
+      setSleeping(false);
+      st.reaction = null;
+      setMood(LOOKS[kind][0]);
+      say(LOOKS[kind][1], { ms: 4200 });
+    } else {
+      return;
+    }
+    previewTimer = setTimeout(endPreview, 4600);
   }
 
   function loadManifest(manifest) {
@@ -274,6 +354,7 @@
   SE.pet = {
     init: init, loadManifest: loadManifest, setSkin: setSkin, setMood: setMood, react: react, say: say, hideBubble: hideBubble,
     setSleeping: setSleeping, openPopover: openPopover, closePopover: closePopover,
+    setScale: setScale, setDock: setDock, setCustomImages: setCustomImages, preview: preview,
     mood: function () { return st.mood; },
     skinKind: function () { return skin ? skin.kind : 'orb'; }
   };

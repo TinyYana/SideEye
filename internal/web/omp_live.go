@@ -446,7 +446,7 @@ func (rt *ompRuntime) runTurn(ctx context.Context, sess *sandboxSession, userMsg
 	base := ChatTurnResponse{SessionID: sess.id, TurnsUsed: sess.turns, TurnsMax: m.cfg.SessionMaxTurns}
 	if sess.turns >= m.cfg.SessionMaxTurns {
 		base.Mode, base.Degraded, base.DegradedReason, base.SuggestReplay = "degraded", true, "session_limit_exceeded", true
-		base.Message = fmt.Sprintf("本次沙盒對話已達 %d 輪上限，可改試免金鑰示範劇本回放或開啟新對話", m.cfg.SessionMaxTurns)
+		base.Message = fmt.Sprintf("這段對話用完 %d 輪了，可以改試體驗任務，或重新整理開一段新的", m.cfg.SessionMaxTurns)
 		return base, nil
 	}
 	if err := rt.waitPrewarm(ctx); err != nil {
@@ -576,7 +576,7 @@ func (rt *ompRuntime) runTurn(ctx context.Context, sess *sandboxSession, userMsg
 		}
 		rt.logger.Warn("omp_turn_failed", slog.String("reason", ompCleanError(res)))
 		resp.Mode, resp.Degraded, resp.DegradedReason, resp.SuggestReplay = "degraded", true, reason, true
-		resp.Message = "主代理這一輪沒有在時限內完成，請改試免金鑰示範劇本回放或稍後再試"
+		resp.Message = "主代理這一輪沒在時限內做完，稍後再試，或先看預錄的體驗任務"
 		return resp, nil
 	}
 	if !observe {
