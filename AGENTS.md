@@ -13,6 +13,8 @@
 - 設定檔合併必須非破壞式且冪等，且只在使用者執行 `sideeye setup` 時寫入。
 - 邊界上的未知輸入（事件、LLM 輸出、`character.json`）只在擁有它的套件驗證一次。
 - `jsonx` 的嚴格模式（拒絕未知欄位）只用於 SideEye 自有 schema；上游 adapter 原始輸入寬鬆解碼，正規化成自有型別後再嚴格驗證。
+- 完整交付導向：交付完整可驗證的端到端系統，不以一次性展示殼替代正式產品；未合入或未實測項目誠實標註。
+- 避免造輪子：Web 端目標架構採隔離一次性工作區直連真實 `omp` 子程序與真實 SideEye Go Core（旁觀真實 `.jsonl`），網頁只作薄渲染層，不手寫假聊天模擬（此橋接尚未合入 `d2336ea`，現有體驗殼見目錄表）。
 
 ## 宿主相容規格
 
@@ -66,6 +68,8 @@
 | `docs/DESIGN_SYSTEM.md` | 審美、色彩排版、4 級打斷梯、雙語氣、差分圖與動效規格 |
 | `docs/MYGO_SPIKE_NOTES.md` | mygo、mygoui、sqlite 的實測版本與符號、未驗證項目 |
 | `docs/ASSETS_AND_LICENSES.md` | 素材、來源與授權總清冊；第三方聲明在根目錄 `THIRD_PARTY_NOTICES.md` |
+| `docs/report/PROJECT_PLAN.md` | 正式專題計畫書：研究問題、漸進揭露、架構圖、里程碑、實測與授權總覽 |
+| `docs/report/SYSTEM_SPEC.md` | 正式系統規格書：模組邊界、四層防線、安全隔離與實測基準追蹤 |
 
 規格與程式不一致時先改規格並說明，不要讓兩者悄悄分叉。規格標「待實測」的項目，實測前不當成事實使用。
 

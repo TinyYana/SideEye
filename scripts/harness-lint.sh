@@ -156,17 +156,19 @@ allow=()
 while IFS= read -r line; do
   case "$line" in ''|'#'*) ;; *) allow+=(":(exclude)$line") ;; esac
 done < scripts/public-hygiene.allow
-hygiene() { # 參數：標籤、regex（前綴 i: 表示忽略大小寫）
-  local flags=-InE re=$2 hits
+hygiene() { # 參數：標籤、regex（前綴 i: 表示忽略大小寫），其餘參數為額外 git pathspec 排除
+  local label=$1 re=$2 flags=-InE hits
+  shift 2
   case "$re" in i:*) flags=-InEi; re=${re#i:} ;; esac
-  hits=$(git grep $flags -e "$re" -- . "${allow[@]}" 2>/dev/null | cut -d: -f1,2)
-  [ -z "$hits" ] || bad "公開衛生（$1）命中，請改成中性寫法：
+  hits=$(git grep $flags -e "$re" -- . "${allow[@]}" "$@" 2>/dev/null | cut -d: -f1,2)
+  [ -z "$hits" ] || bad "公開衛生（${label}）命中，請改成中性寫法：
 $hits"
 }
 hygiene "個人絕對路徑" '/Users/[^/]+|\\/Users\\/|[A-Za-z]:(\\+|/)Users(\\+|/)|/home/[a-z]|\\/home\\/|tinyyana_agent'
 hygiene "個人機器與內部代號" 'MacBook|Mac ?mini|iMac|/Volumes/|冴|紬|(^|[^[:alnum:]])Sae([^[:alnum:]]|$)|Tsumugi|task_[0-9a-f]{12}|orca_session'
 hygiene "私人信箱" 'i:@(gmail|outlook|hotmail|live|msn|icloud)\.com|@yahoo\.|@(proton\.me|protonmail\.(com|ch)|pm\.me)'
-hygiene "課程與內部詞彙" 'NTUCOOL|期末專題|評審|教授|同學|學號|HAII'
+hygiene "課程詞彙（正式報告外）" 'NTUCOOL|期末專題|評審|教授|同學|HAII' ':(exclude)docs/report/*.md'
+hygiene "學號與個人識別" '學號'
 hygiene "私有工具依賴" 'agent-kit|verify\.mjs|agent-checks\.json'
 hygiene "單人化文案" '待 TinyYana|等 TinyYana|只用 TinyYana|由 TinyYana'
 
