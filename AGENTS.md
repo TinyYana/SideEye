@@ -68,8 +68,6 @@
 | `docs/DESIGN_SYSTEM.md` | 審美、色彩排版、4 級打斷梯、雙語氣、差分圖與動效規格 |
 | `docs/MYGO_SPIKE_NOTES.md` | mygo、mygoui、sqlite 的實測版本與符號、未驗證項目 |
 | `docs/ASSETS_AND_LICENSES.md` | 素材、來源與授權總清冊；第三方聲明在根目錄 `THIRD_PARTY_NOTICES.md` |
-| `docs/report/PROJECT_PLAN.md` | 正式專題計畫書：研究問題、漸進揭露、架構圖、里程碑、實測與授權總覽 |
-| `docs/report/SYSTEM_SPEC.md` | 正式系統規格書：模組邊界、四層防線、安全隔離與實測基準追蹤 |
 
 規格與程式不一致時先改規格並說明，不要讓兩者悄悄分叉。規格標「待實測」的項目，實測前不當成事實使用。
 
