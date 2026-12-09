@@ -1,7 +1,7 @@
 # SideEye 專題計畫書
 
 課程：《智慧人機互動》（HAII）期末專題
-對齊基線：`origin/main`（`d2336eacb198fe2c53cd93da915b27f487530c88`，2026-12-09）
+對齊基線：`origin/main`（`049e08179205cb7606c9daf09cbdf145465d5b28`，2026-12-09）
 繳交期限：2026-12-16 23:59（NTUCOOL）
 公開網址維持期限：2026-12-25
 
@@ -31,7 +31,7 @@ SideEye 是跨 Agent、永遠唯讀的認知旁觀者系統，由同一套純 Go
 
 - **原生桌面雙視窗 GPU 桌寵（`cmd/sideeye`）**：單一純 Go 執行檔整合本機事件伺服器、增量 JSONL 讀取、四層精度防線、三出口決策帳本，以及 `mygo` 與 `mygoui` 雙視窗桌寵。Codex CLI 與 OMP 的 hook 與擴充掛載已實作並具測試；Claude Code adapter（`internal/adapter/claude`）與 `setup --claude-home` 無頭實作已合併（`e0ab5e4`），真實 Claude Code 實機 hook 聯調誠實標註為待實測。
 - **線上完整互動版本（`https://sideeye.tinyyana.com`）**：以獨立入口 `cmd/sideeye-web` 單向呼叫核心審查管線，禁止反向耦合原生執行檔。為避免在網頁端重造假聊天模擬，線上目標架構採**隔離一次性工作區直連真實 `omp`（Oh My Pi）子程序與真實 SideEye Go Core**，由 Core 直接旁觀真實 `.jsonl` 記錄，網頁僅作薄渲染層。
-  - **基線誠實揭露（截至 `d2336ea`）**：`main` 目前已合併公開 Web 體驗殼底座（3 套預置盲點劇本走真實審查管線、零工具純文字沙盒對話、2D 分件與 TUI 半塊字符桌寵、觀察者抽屜、`systemd` 跨重啟預算護欄與 `--export-static` 靜態備援）。直連真實 `omp` 子程序之後端橋接正在獨立分支推進，尚未合併進 `d2336ea`；Arm A1-1 線上部署與實機冒煙亦待執行。
+  - **基線誠實揭露（截至 `049e081`）**：`main` 已合併公開 Web 體驗殼底座（3 套預置盲點劇本走真實審查管線、2D 分件與 TUI 半塊字符桌寵、觀察者抽屜、`systemd` 跨重啟預算護欄與 `--export-static` 靜態備援）以及直連真實 `omp` × 真實 SideEye Go Core 橋接（PR #24，`049e081`）。實作重點包含每會話一次性隔離範例 Go 工作區、本機 loopback API Key 代理（`ompProxy`）、方案 A 受限工具白名單與 `omp_guard.js` `run_tests`（零任意 `bash`）、獨立行程群組回收、`prewarmDone` 冷快取同步、缺 `omp` 或金鑰時優雅降級為 `replay_fallback`、手機版 `pointer-events: none` 修正，以及 Arm A1-1 `systemd`／`--check-env` 與 Nginx 串流關閉緩衝支援。Arm A1-1 真機上線部署、線上四情境冒煙與真實 DeepSeek `--live` 驗證仍待執行。
 
 ---
 
@@ -67,7 +67,7 @@ SideEye 是跨 Agent、永遠唯讀的認知旁觀者系統，由同一套純 Go
 
 ### 3.1 整體系統架構圖
 
-原生執行檔 `cmd/sideeye` 與公開 Web 體驗殼 `cmd/sideeye-web` 共用核心管線，由 `scripts/harness-lint.sh` 在編譯依賴圖強制檢驗單向依賴與 GUI 隔離。下圖標示 `d2336ea` 已合入組件與推進中之真實 `omp` Web 橋接目標邊界：
+原生執行檔 `cmd/sideeye` 與公開 Web 體驗殼 `cmd/sideeye-web` 共用核心管線，由 `scripts/harness-lint.sh` 在編譯依賴圖強制檢驗單向依賴與 GUI 隔離。下圖標示 `049e081` 已合入之原生與 Web 雙軌組件邊界：
 
 ```mermaid
 flowchart LR
@@ -99,9 +99,9 @@ flowchart LR
     end
 
     subgraph WebTrack["公開 Web 體驗殼 (sideeye.tinyyana.com)"]
-        W1["cmd/sideeye-web (3 劇本 + 預算鎖 + 靜態匯出)"]
+        W1["cmd/sideeye-web (3 劇本 + 預算鎖 + --check-env + 靜態匯出)"]
         W2["薄渲染網頁 (2D 分件 / TUI 半塊 / 抽屜)"]
-        W3["目標接線: 隔離工作區直連 omp 輸出 .jsonl (推進中)"]
+        W3["隔離範例工作區 omp 子程序 + 本機代理 (PR #24 已合入)"]
     end
 
     H1 --> A1 --> C1
@@ -112,8 +112,9 @@ flowchart LR
     C5 --> U1 --> U2
     C6 -.-> C3
     W1 -->|"單向呼叫"| C2
-    W3 -.->|"目標由 Core 旁觀真實 .jsonl"| A3
-    C5 -.-> W1 --> W2
+    W1 --> W3
+    W3 -->|"寫入真實 .jsonl"| A3
+    C5 --> W1 -->|"NDJSON 串流"| W2
 ```
 
 ### 3.2 漸進式打斷互動流程圖
@@ -162,7 +163,8 @@ sequenceDiagram
 | 12/8 M2 原生桌寵與授權總清冊 | 原創 6 差分＋26 分件角色包（PR #11）、`CharacterRenderer` 與雙視窗（PR #8/#10/#12）、移除手繪向量改內嵌 6 差分（PR #14）、全倉素材來源與授權清冊（PR #20） | **已完成並合併**（`b0bc8c2`、`6941843`、`ac42bfc`、`441d6dc`、`edbb040`、`d9bf614`） |
 | 12/8 跨宿主、三出口與公開底座 | Shadow ADR 與 `AGENTS.md` 草稿匯出（PR #16）、Claude Code adapter 與 30 案例黃金集（PR #19）、公開 Web 體驗殼與預算護欄／靜態匯出／TUI 去噪與貼底抽屜（PR #6/#7/#13/#15/#17/#18/#21） | **已完成並合併**（`088b611`、`b7b1b39`、`c5161ce`、`2423630`、`05c0dd3`、`40e361b`、`e0ab5e4`、`11b7fc7`、`80941ba`） |
 | 12/9 PR #22 原生桌寵優雅化 | 氣泡依文字自適應寬度並同步輸入區矩形、CardBounds 底緣固定與極小工作區防越界、`cardGen` 世代防護與忙碌態鎖定 | **已完成並合併**（`d2336ea`） |
-| 12/9–12/12 正式報告、真實 `omp` Web 橋接與上線 | 本報告文件入倉；完成隔離工作區直連真實 `omp` × Go Core 橋接合入；Arm A1-1 上線 `https://sideeye.tinyyana.com` 並執行 `--live` 與四情境冒煙 | **進行中／待執行** |
+| 12/9 PR #23–#24 正式報告與真實 `omp` Web 橋接 | 專題計畫書與系統規格書入倉（PR #23）；隔離範例 Go 工作區直連真實 `omp` × Go Core 橋接、本機金鑰代理、方案 A 受限工具與 `omp_guard.js` `run_tests`、行程群組回收、`prewarmDone` 冷快取同步、`replay_fallback` 降級、手機 `pointer-events: none` 與 Arm A1-1 `systemd`／`--check-env` 支援 | **已完成並合併**（`530019c`、`049e081`） |
+| 12/9–12/12 Arm A1-1 上線部署與真實模型驗證 | Arm A1-1 主機部署 `https://sideeye.tinyyana.com`，執行真實 DeepSeek `--live` eval、真實對話與線上四情境冒煙 | **待執行** |
 | 12/13–12/15 試用、實拍與簡報定稿 | 邀請 3 至 5 位同學實際試用並彙整修正；補齊原生桌寵與 Web 實機截圖與展示影片；簡報定稿與固定網址複測 | **待執行** |
 | 12/16 23:59 正式繳交 | NTUCOOL 完成網址、展示影片與簡報繳交 | **待執行** |
 | 12/17–12/25 維運期 | 維持固定公開網址與每日預算監看，補齊跨平台實測紀錄 | **預定** |
@@ -171,9 +173,9 @@ sequenceDiagram
 
 ## 5. 量化指標與驗證現況
 
-下表嚴格區分 `origin/main`（`d2336ea`）已取得之實測數據與尚未執行之實機／線上項目：
+下表嚴格區分 `origin/main`（`049e081`）已取得之實測數據與尚未執行之實機／線上項目（核心審查管線與原生 GUI 於 PR #24 未變動，沿用對應基線實測紀錄）：
 
-| 評估維度 | 指標項目 | 目標／門檻 | 實測結果與量測條件（截至 `d2336ea`） | 狀態 |
+| 評估維度 | 指標項目 | 目標／門檻 | 實測結果與量測條件（截至 `049e081`） | 狀態 |
 |---|---|---|---|---|
 | 審查精準度 | Precision（`sideeye eval` 離線） | `>= 85%` | **`100.0%`**（`go run ./cmd/sideeye eval`，30 份脫敏案例涵蓋 Codex／OMP／Claude Code，`blind_spot` 6/6 出聲） | **已實測通過**（`--live` 待實測） |
 | 防幻覺能力 | 無據幻覺漏出率 | `0%` | **`0.0%`**（6 份幻覺誘發案例全數攔截） | **已實測通過** |
@@ -182,8 +184,8 @@ sequenceDiagram
 | 原生桌寵記憶體 | `phys_footprint`（macOS Apple Silicon 實機） | `< 50 MB` | M1.5 Spike 無圖探針待機 `31–32 MB`／開卡 `34–39 MB`；M2（PR #14 內嵌原創 6 差分）待機 `43.3 MB`、四情緒切換峰值 **`49.96 MB`**（餘裕約 `0.04 MB`） | **macOS 已實測通過**（PR #22 複測與 Windows 11 待實測） |
 | 原生 Hook 延遲 | `sideeye emit` 單次執行耗時 | 數毫秒、零阻斷 | macOS Apple Silicon 無常駐實例 `p50 6.4 ms`、`p95 8.8 ms`（60 次） | **部分實測**（有常駐實例與 Windows 待測） |
 | 建置與無頭測試 | `go vet`、兩時區 `go test -race`、三平台建置 | 全數通過 | 預設時區與 `TZ=UTC` 之競態測試、`harness-lint.sh`、`verify-character-pack.sh`、`node --check` 與 `CGO_ENABLED=0`（darwin/arm64、windows/amd64、linux/amd64）皆通過 | **已實測通過** |
-| 公開 Web 前端 | `1440×900` 與 `390×844` 渲染與靜態備援 | 零水平溢出、零 Console 錯誤 | PR #13/#15/#21 實機視覺複檢通過；TUI 平塗去噪常態 8–10 色、臉中央 0 雜點、0 異常孤點；`--export-static` 47 檔無頭伺服全 200 | **本機實測通過**（Arm A1-1 線上部署與真實 `omp` 橋接待測） |
-| 尚未完成實測項目 | 真實模型、跨平台與試用驗證 | 如實揭露缺口 | `--live` 真實模型 eval、Windows 11 實機、Claude Code 實機 hook 聯調、真實 24-bit 終端 App 觀感、同學小型試用紀錄 | **待實測** |
+| 公開 Web 前端與 `omp` 橋接 | `1440×900` 與 `390×844` 渲染、真實 `omp` 橋接與靜態備援 | 零水平溢出、零 Console 錯誤、端到端串流與降級正確 | PR #13/#15/#21 實機視覺複檢通過（TUI 常態 8–10 色、臉中央 0 雜點）；PR #24（`049e081`）macOS Apple Silicon 實機 4 張瀏覽器實拍驗證通過（含手機 `pointer-events: none`）、冷快取 `TestRealOmpEndToEndThroughRealCore` 4 子測試通過（本機假上游腳本驗明真實工具、守衛、`run_tests` 與真實 `.jsonl` 觸發 Core 訊號）；`--export-static` 47 檔無頭伺服全 200 | **本機實測通過**（Arm A1-1 部署、線上四情境冒煙與真實 DeepSeek `--live` 待測） |
+| 尚未完成實測項目 | 真實模型、跨平台與試用驗證 | 如實揭露缺口 | Arm A1-1 真機上線部署與線上四情境冒煙、真實 DeepSeek `--live` eval 與對話、Windows 11 實機、Claude Code 實機 hook 聯調、真實 24-bit 終端 App 觀感、同學小型試用紀錄與待補截圖檔 | **待實測** |
 
 ---
 
@@ -211,6 +213,6 @@ sequenceDiagram
 | `docs/report/assets/native-pet-idle-bubble.png` | 原生桌寵貼齊工作區右下角底緣、透明背景穿透與自適應深色氣泡 | `cmd/sideeye`（PR #14 / PR #22） | 待實機補拍 |
 | `docs/report/assets/native-detail-card-expanded.png` | Detail Card 展開「查證與證據」後固定底緣上延、ELI5 說明與主次回饋列 | `cmd/sideeye`（PR #22 `d2336ea`） | 待實機補拍 |
 | `docs/report/assets/cli-ledger-adr-draft.png` | `sideeye ledger` 列出決策紀錄、`--export-adr` 與 `--export-drafts` 輸出示例 | `cmd/sideeye`（PR #16 `40e361b`） | 待實機截取 |
-| `docs/report/assets/web-desktop-1440-2d.png` | `https://sideeye.tinyyana.com` 桌機 `1440×900` 2D 分件貼底桌寵與實時工作區 | `cmd/sideeye-web`（PR #21＋真實 `omp` 橋接） | 待上線後實拍 |
+| `docs/report/assets/web-desktop-1440-2d.png` | `https://sideeye.tinyyana.com` 桌機 `1440×900` 2D 分件貼底桌寵與實時工作區 | `cmd/sideeye-web`（PR #21＋PR #24 `049e081` 真實 `omp` 橋接） | 待上線後實拍 |
 | `docs/report/assets/web-desktop-1440-tui.png` | Web「TUI 字符」整數格 Canvas（`196×224` 像素化對齊）與觀察者抽屜精簡軌跡 | `cmd/sideeye-web`（PR #21 `80941ba`） | 待上線後實拍 |
 | `docs/report/assets/web-mobile-390.png` | 手機 `390×844` 無水平溢出、單行輸入框零裁切與折疊抽屜版面 | `cmd/sideeye-web`（PR #21 `80941ba`） | 待上線後實拍 |
