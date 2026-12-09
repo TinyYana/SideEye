@@ -27,7 +27,7 @@ func readWeb(t *testing.T, name string) string {
 	return string(data)
 }
 
-var webFiles = []string{"index.html", "styles.css", "app.js", "flow.js", "stream.js", "drawer.js", "pet.js", "skins.js", "sprite.js"}
+var webFiles = []string{"index.html", "styles.css", "app.js", "flow.js", "stream.js", "drawer.js", "pet.js", "skins.js", "sprite.js", "custom.js", "theme.js"}
 
 func TestWebFilesAreFreeOfSlopAndLeaks(t *testing.T) {
 	// 課程與內部詞彙由 scripts/harness-lint.sh 全庫強制攔截，這裡只檢查前端介面用語與不安全寫法。
@@ -113,7 +113,7 @@ func TestInteractionCopyAndSessionId(t *testing.T) {
 			t.Errorf("flow.js missing %s", want)
 		}
 	}
-	for _, want := range []string{"套用變更", "先停下來檢查", "開啟 SideEye 重跑一次看看它怎麼救場"} {
+	for _, want := range []string{"套用變更", "先停下來檢查", "開著 SideEye 再跑一次"} {
 		if !strings.Contains(flow+stream, want) {
 			t.Errorf("missing decision copy %q", want)
 		}
@@ -218,9 +218,14 @@ func TestWebDiffContrastMeetsWCAGAA(t *testing.T) {
 	if darkSplit < 0 {
 		t.Fatalf("styles.css missing dark color-scheme block")
 	}
+	tuiSplit := strings.Index(css, `html[data-theme="tui"] {`)
+	if tuiSplit < darkSplit {
+		t.Fatalf("styles.css missing html[data-theme=\"tui\"] block after the dark block")
+	}
 	themes := map[string]string{
 		"light": css[:darkSplit],
-		"dark":  css[darkSplit:],
+		"dark":  css[darkSplit:tuiSplit],
+		"tui":   css[tuiSplit:],
 	}
 	varRe := regexp.MustCompile(`--(add-bg|add-text|del-bg|del-text):\s*(#[0-9a-fA-F]{6})`)
 	for theme, block := range themes {
@@ -754,8 +759,8 @@ func TestStylesFollowDesignRules(t *testing.T) {
 		t.Errorf("#pet-canvas, .tui-canvas must use var(--pet-contour-filter) instead of literal filter that overrides dark mode")
 	}
 	midDesktopRule := regexp.MustCompile(`(?s)@media \(min-width: 641px\) and \(max-width: 1288px\)\s*\{(.*?)\n\}`).FindStringSubmatch(css)
-	if midDesktopRule == nil || !strings.Contains(midDesktopRule[1], ".composer { padding-right: 268px; }") {
-		t.Errorf("mid-width desktop media query must reserve 268px right padding on .composer for grounded 224px pet")
+	if midDesktopRule == nil || !strings.Contains(midDesktopRule[1], ".composer { padding-right: calc(var(--pet-w) + 44px); }") {
+		t.Errorf("mid-width desktop media query must reserve the live pet footprint (--pet-w + 44px) on .composer")
 	}
 	tuiPetRule := regexp.MustCompile(`\.tui-pet\s*\{([^}]*)\}`).FindStringSubmatch(css)
 	if tuiPetRule == nil || !strings.Contains(tuiPetRule[1], "overflow: visible") {
@@ -1355,7 +1360,7 @@ const flush = () => new Promise(r => setTimeout(r, 20));
   // 3. 自由對話在靜態模式顯示友善說明並引導切換 3 套預錄劇本，絕不呼叫 /api/chat
   st.sandbox.window.SE.setMode('chat');
   assert.strictEqual(st.dom.byId['chat-hint'].hidden, false);
-  assert.ok(st.dom.byId['chat-hint'].textContent.includes('靜態備援模式：目前提供免後端預錄示範回放，無法呼叫即時模型'));
+  assert.ok(st.dom.byId['chat-hint'].textContent.includes('離線模式只播預錄示範'));
   assert.strictEqual(st.dom.byId['composer-input'].disabled, true);
   assert.strictEqual(st.dom.byId['composer-send'].disabled, true);
   assert.strictEqual(st.dom.byId['chat-fallback'].hidden, false);
@@ -1377,7 +1382,7 @@ const flush = () => new Promise(r => setTimeout(r, 20));
   decideBtnsOff[0].click(); // 套用變更
   await flush();
   assert.ok(st.dom.byId['thread'].textContent.includes('剛才沒有被注意到的事'), 'SideEye off apply must show retro');
-  const rerunBtn = st.dom.byId['thread'].querySelectorAll('button').find(b => b.textContent.includes('開啟 SideEye 重跑一次看看它怎麼救場'));
+  const rerunBtn = st.dom.byId['thread'].querySelectorAll('button').find(b => b.textContent.includes('開著 SideEye 再跑一次'));
   assert.ok(rerunBtn, 'retro must offer rerun with SideEye button');
   rerunBtn.click();
   for (let i = 0; i < 16; i++) await flush();

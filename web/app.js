@@ -33,8 +33,8 @@
     if (state.mode === 'chat' && !state.live) {
       hint.hidden = false;
       hint.textContent = state.staticBackup
-        ? '靜態備援模式：目前提供免後端預錄示範回放，無法呼叫即時模型'
-        : '自由對話目前沒有開放，請改用體驗任務';
+        ? '離線模式只播預錄示範，自由對話要連上伺服器才能用'
+        : '自由對話暫時沒開，先試試體驗任務';
       if (fallback) fallback.hidden = !state.staticBackup;
     } else {
       hint.hidden = true;
@@ -43,7 +43,7 @@
     $('composer-input').disabled = state.mode === 'chat' && !state.live;
     $('composer-send').disabled = $('composer-input').disabled;
     if (state.staticBackup) {
-      $('composer-input').placeholder = '靜態備援模式：請切換至體驗任務選取預錄劇本';
+      $('composer-input').placeholder = '挑個體驗任務';
     }
   }
 
@@ -62,7 +62,7 @@
     });
     if (!state.scenarios.length) {
       var li2 = document.createElement('li');
-      li2.className = 'empty-note'; li2.textContent = '任務清單沒有載入，重新整理後再試';
+      li2.className = 'empty-note'; li2.textContent = '任務沒載進來，重新整理再試一次';
       ul.appendChild(li2);
     }
   }
@@ -80,6 +80,7 @@
     var sw = $('observer-switch');
     sw.setAttribute('aria-checked', String(state.observer));
     $('observer-state').textContent = state.observer ? '開' : '關';
+    document.documentElement.dataset.observer = state.observer ? 'on' : 'off';
     if (!state.observer && SE.flow && SE.flow.cancelObserver) SE.flow.cancelObserver();
     if (SE.pet && SE.pet.setSleeping) SE.pet.setSleeping(!state.observer);
     if (!state.observer) SE.thread.unhighlight();
@@ -93,8 +94,8 @@
       if (!state.live) {
         $('chat-hint').hidden = false;
         $('chat-hint').textContent = state.staticBackup
-          ? '靜態備援模式：目前提供免後端預錄示範回放，無法呼叫即時模型，請從上方選一個體驗任務'
-          : '自由對話目前沒有開放，請從上方選一個體驗任務';
+          ? '離線模式只播預錄示範，先從上面挑一個體驗任務'
+          : '自由對話暫時沒開，先從上面挑一個體驗任務';
         return;
       }
       SE.setMode('chat');
@@ -117,13 +118,18 @@
     if (window.ResizeObserver) new ResizeObserver(set).observe(c);
   }
 
+  // 外觀切換：整頁主題與桌寵皮膚同步，並記進自訂設定
+  SE.applySkin = function (k, persist) {
+    k = k === 'tui' ? 'tui' : '2d';
+    radio($('skin'), 'skin', k);
+    SE.drawer.setSkinKind(SE.pet.setSkin(k));
+    if (persist !== false && SE.custom) SE.custom.saveSkin(k);
+  };
+
   function wireControls() {
     wireRadio($('mode'), 'mode', function (m) { if (m !== state.mode) SE.setMode(m); });
     if ($('chat-fallback-btn')) $('chat-fallback-btn').addEventListener('click', function () { SE.setMode('task'); });
-    wireRadio($('skin'), 'skin', function (k) {
-      radio($('skin'), 'skin', k);
-      SE.drawer.setSkinKind(SE.pet.setSkin(k));
-    });
+    wireRadio($('skin'), 'skin', function (k) { SE.applySkin(k); });
     $('observer-switch').addEventListener('click', function () { SE.setObserver(!state.observer); });
     $('voice').addEventListener('change', function (e) {
       state.voice = e.target.value;
@@ -147,6 +153,7 @@
       getSessionGen: function () { return SE.flow.sessionGen(); }
     });
     wireControls();
+    if (SE.custom) SE.custom.init();
     trackComposerHeight();
     state.onChange = renderEmpty;
     renderEmpty();
@@ -195,7 +202,9 @@
           dry_wit: '我在右下角看著，有事會叫你',
           mentor: '我在右下角看著，需要時會提醒你'
         };
-        SE.pet.say(greet[state.voice] || greet.dry_wit, { ms: 4800 });
+        var de = document.documentElement;
+        var corner = de && de.dataset && de.dataset.dock === 'left' ? '左下角' : '右下角';
+        SE.pet.say((greet[state.voice] || greet.dry_wit).replace('右下角', corner), { ms: 4800 });
       }
     });
   }

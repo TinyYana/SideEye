@@ -96,6 +96,7 @@ type session struct {
 	watchlist  []observer.WatchItem
 	lastReview int64
 	every      int64 // 使用者按「忽略」後的動態退避間隔；0 表示用 Config.ReviewEvery
+	prefs      observer.Preferences
 }
 
 // New 建立 pipeline，補上預設值。store 為必填。
@@ -314,7 +315,7 @@ func (p *Pipeline) stage1(ctx context.Context, s *session, prompt string) {
 	}
 	callCtx, cancel := context.WithTimeout(ctx, p.cfg.Stage1Timeout)
 	defer cancel()
-	resp, err := p.cfg.LLM.Complete(callCtx, observer.BuildStage1(p.locked(s.steps), prompt))
+	resp, err := p.cfg.LLM.Complete(callCtx, observer.BuildStage1With(p.locked(s.steps), prompt, s.prefs))
 	if err != nil {
 		return
 	}
@@ -340,7 +341,7 @@ func (p *Pipeline) stage2(ctx context.Context, s *session, reason string) (Resul
 	s.lastReview = count
 	steps := p.locked(s.steps)
 	callCtx, cancel := context.WithTimeout(ctx, p.cfg.Stage2Timeout)
-	resp, err := p.cfg.LLM.Complete(callCtx, observer.BuildStage2(steps, s.watchlist, reason))
+	resp, err := p.cfg.LLM.Complete(callCtx, observer.BuildStage2With(steps, s.watchlist, reason, s.prefs))
 	cancel()
 	if err != nil {
 		res.Dropped = "provider"
@@ -357,8 +358,13 @@ func (p *Pipeline) stage2(ctx context.Context, s *session, reason string) (Resul
 	}
 	s.watchlist = removeResolved(s.watchlist, sig.ResolvedWatchlistIDs)
 	src := newEvidenceSource(ctx, s.steps, s.cwd, p.cfg.Diff)
-	if err := p.cfg.Gate.Check(s.id, sig, src); err != nil {
+	if err := p.cfg.Gate.CheckWithCooldown(s.id, sig, src, s.prefs.CooldownFor(p.cfg.Gate.Cooldown)); err != nil {
 		res.Dropped = dropReason(err)
+		return res, nil
+	}
+	// 靈敏度只在確定性閘門之後收斂，不繞過逐字證據、過期與 Critic
+	if !s.prefs.AllowsSignal(sig) {
+		res.Dropped = "sensitivity"
 		return res, nil
 	}
 	criticCtx, criticCancel := context.WithTimeout(ctx, p.cfg.CriticTimeout)
@@ -499,6 +505,14 @@ func (p *Pipeline) SetReviewEvery(sessionID string, n int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.every = max(n, 0)
+}
+
+// SetPreferences 設定某個 session 的訪客偏好；之後的 Stage 1／Stage 2 都會帶上。
+func (p *Pipeline) SetPreferences(sessionID string, prefs observer.Preferences) {
+	s := p.session(sessionID)
+	s.mu.Lock()
+	s.prefs = prefs
+	s.mu.Unlock()
 }
 
 // Suppress 把 topic_key 加入 Layer 2 的抑噪名單（使用者按「我原本就知道」）。

@@ -99,6 +99,7 @@
       code.appendChild(el('span', 'ln ' + cls, text || ' '));
     });
     if (entry.kind === 'diff') sum.appendChild(el('span', 'tool-stat', '+' + add + ' −' + del));
+    if (entry.kind !== 'diff' && lines.some(function (t) { return classify(t, entry.kind) === 'del'; })) d.dataset.status = 'fail';
     d.appendChild(sum);
     d.appendChild(code);
     return d;
@@ -183,7 +184,7 @@
       p.appendChild(el('code', '', info.verify_action));
       box.appendChild(p);
     }
-    box.appendChild(button('開啟 SideEye 重跑一次看看它怎麼救場', 'primary', onRerun));
+    box.appendChild(button('開著 SideEye 再跑一次', 'primary', onRerun));
     turn.append(box);
     return box;
   }

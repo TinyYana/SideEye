@@ -50,6 +50,12 @@ func NewGate(cooldown time.Duration) *Gate {
 // Check 依序做逐字證據與過期檢查，再確認同一 session 沒有仍在冷卻期的重複。
 // 通過後由呼叫端在實際送出提醒時 Mark。
 func (g *Gate) Check(sessionID string, sig *Stage2, src EvidenceSource) error {
+	return g.CheckWithCooldown(sessionID, sig, src, g.Cooldown)
+}
+
+// CheckWithCooldown 與 Check 相同，但這次檢查用呼叫端指定的冷卻（積極提醒縮短）。
+// 逐字證據與過期檢查完全不受影響。
+func (g *Gate) CheckWithCooldown(sessionID string, sig *Stage2, src EvidenceSource, cooldown time.Duration) error {
 	if sig == nil || sig.Status != StatusSignal {
 		return nil
 	}
@@ -76,7 +82,7 @@ func (g *Gate) Check(sessionID string, sig *Stage2, src EvidenceSource) error {
 	if g.Suppressed(sig.TopicKey) {
 		return fmt.Errorf("%w：%s", ErrSuppressed, NormalizeKey(sig.TopicKey))
 	}
-	return g.cooldown(sessionID, sig)
+	return g.cooldown(sessionID, sig, cooldown)
 }
 
 // Suppress 把 topic_key 加入抑噪名單：使用者按「我原本就知道」之後，該主題不再出聲。
@@ -114,13 +120,13 @@ func (g *Gate) Mark(sessionID string, sig *Stage2) {
 }
 
 // cooldown 只檢查，不記錄。
-func (g *Gate) cooldown(sessionID string, sig *Stage2) error {
+func (g *Gate) cooldown(sessionID string, sig *Stage2, window time.Duration) error {
 	now := g.now()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.prune(now)
 	for _, key := range cooldownKeys(sessionID, sig) {
-		if at, ok := g.seen[key]; ok && now.Sub(at) < g.Cooldown {
+		if at, ok := g.seen[key]; ok && now.Sub(at) < window {
 			return fmt.Errorf("%w：%s", ErrCooldown, key)
 		}
 	}

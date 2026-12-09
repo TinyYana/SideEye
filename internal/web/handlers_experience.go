@@ -238,7 +238,7 @@ func writeSessionAuthError(w http.ResponseWriter, status sessionAuthStatus) {
 		writeJSONError(w, http.StatusUnauthorized, "missing_token", "缺少會話憑證")
 		return
 	}
-	writeJSONError(w, http.StatusForbidden, "invalid_token", "會話憑證無效或已過期")
+	writeJSONError(w, http.StatusForbidden, "invalid_token", "這段對話已失效，重新整理再開一段")
 }
 
 // serveReplay 執行預錄任務或補修回合。先完成參數與劇本驗證及既有憑證檢查，確認成功才建立新會話憑證，
@@ -274,14 +274,14 @@ func (s *Server) serveReplay(w http.ResponseWriter, r *http.Request, scenarioID,
 		}
 	}
 	if !s.replayLimiter.Allow(s.clientIP(r), now) {
-		writeJSONError(w, http.StatusTooManyRequests, "replay_rate_limited", "請求過於頻繁，請稍候再試")
+		writeJSONError(w, http.StatusTooManyRequests, "replay_rate_limited", "請求太頻繁，等一下再試")
 		return
 	}
 	select {
 	case s.replaySem <- struct{}{}:
 		defer func() { <-s.replaySem }()
 	default:
-		writeJSONError(w, http.StatusTooManyRequests, "replay_busy", "目前同時執行的人數較多，請稍候再試")
+		writeJSONError(w, http.StatusTooManyRequests, "replay_busy", "現在人比較多，等一下再試")
 		return
 	}
 	var (
@@ -380,7 +380,7 @@ func (s *Server) handleFeedback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.lightLimiter.Allow(s.clientIP(r), now) {
-		writeJSONError(w, http.StatusTooManyRequests, "rate_limited", "操作過於頻繁，請稍候再試")
+		writeJSONError(w, http.StatusTooManyRequests, "rate_limited", "操作太頻繁，等一下再試")
 		return
 	}
 	snap, tok, authSt, reject := s.visitors.authorizeAndApplyFeedback(req.SessionID, presented, req.Action, req.TopicKey, now)
@@ -527,12 +527,12 @@ func (s *Server) handleObserverLog(w http.ResponseWriter, r *http.Request) {
 	}
 	now := s.cfg.Now().UTC()
 	if !s.lightLimiter.Allow(s.clientIP(r), now) {
-		writeJSONError(w, http.StatusTooManyRequests, "rate_limited", "操作過於頻繁，請稍候再試")
+		writeJSONError(w, http.StatusTooManyRequests, "rate_limited", "操作太頻繁，等一下再試")
 		return
 	}
 	snap, ok := s.visitors.verifySnapshot(id, token, now)
 	if !ok {
-		writeJSONError(w, http.StatusForbidden, "invalid_token", "會話憑證無效或已過期")
+		writeJSONError(w, http.StatusForbidden, "invalid_token", "這段對話已失效，重新整理再開一段")
 		return
 	}
 	writeJSON(w, http.StatusOK, snap)

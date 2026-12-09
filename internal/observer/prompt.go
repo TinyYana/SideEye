@@ -40,7 +40,8 @@ const (
 規則：
 - tag 只能是 you_should_know 或 heads_up；attribution 只能是 user、main_agent、shared；severity 只能是 low、medium、high；mood 只能是 calm、side_eye、curious、alert。
 - heads_up 一定要有 verify_action。
-- hook_line 最多 40 字，氣泡只放一行。
+- hook_line 最多 40 字，氣泡只放一行。要讓沒看過前文的人一次看懂：寫出主代理做了什麼，以及實際後果。不要只丟縮寫、術語或沒頭沒尾的結論。
+- title 直接說發生了什麼；explain_md 第一句用白話講清楚主代理做了什麼、省了哪一步與套用後的風險，再接 STEP 與原文線索。保持精煉，不寫教學長文。
 - evidence.kind 只能是 transcript 或 git_diff。transcript 的 ref 用 STEP k；git_diff 的 ref 用 repo 相對檔案路徑。
 - quote 必須逐字出現在 ref 指到的稽核日誌或 git diff，不得改寫、翻譯或省略。
 - 沒有逐字證據就不要輸出 signal。
@@ -73,7 +74,12 @@ func AuditBlock(steps []LockedStep) string {
 
 // BuildStage1 組出 prompt_submit 的 Stage 1 呼叫。使用者指令位於尾段。
 func BuildStage1(steps []LockedStep, prompt string) provider.Request {
-	user := AuditBlock(steps) +
+	return BuildStage1With(steps, prompt, Preferences{})
+}
+
+// BuildStage1With 與 BuildStage1 相同，另把訪客偏好以不可信資料區段附在稽核日誌之後。
+func BuildStage1With(steps []LockedStep, prompt string, prefs Preferences) provider.Request {
+	user := AuditBlock(steps) + prefs.promptBlock() +
 		"\nUSER_PROMPT: " + prompt + "\n" +
 		stage1Instruction + "\n"
 	return provider.Request{
@@ -87,11 +93,16 @@ func BuildStage1(steps []LockedStep, prompt string) provider.Request {
 
 // BuildStage2 組出增量審查呼叫：系統提示、STEP 1..k，最後才是 Watchlist、原因與指令。
 func BuildStage2(steps []LockedStep, watchlist []WatchItem, reason string) provider.Request {
+	return BuildStage2With(steps, watchlist, reason, Preferences{})
+}
+
+// BuildStage2With 與 BuildStage2 相同，另附訪客偏好；預設偏好時輸出與 BuildStage2 逐位元組相同。
+func BuildStage2With(steps []LockedStep, watchlist []WatchItem, reason string, prefs Preferences) provider.Request {
 	if watchlist == nil {
 		watchlist = []WatchItem{}
 	}
 	watch, _ := json.Marshal(watchlist)
-	user := AuditBlock(steps) +
+	user := AuditBlock(steps) + prefs.promptBlock() +
 		"\nWATCHLIST: " + string(watch) + "\n" +
 		"REVIEW_REASON: " + reason + "\n" +
 		stage2Instruction + "\n"

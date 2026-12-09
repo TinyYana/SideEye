@@ -174,7 +174,7 @@
           mode: 'degraded',
           degraded: true,
           degraded_reason: 'static_backup',
-          message: '靜態備援模式：目前提供免後端預錄示範回放，無法呼叫即時模型',
+          message: '離線模式只播預錄示範，自由對話要連上伺服器才能用',
           suggest_replay: true
         },
         stale: stale
@@ -408,7 +408,8 @@
 
   function renderChat(resp, turn, token, prevSig, isRemediate, streamed) {
     turn.busy(false);
-    if (resp.quota) $('composer-input').placeholder = '描述一個開發任務（今日剩餘 ' + resp.quota.ip_remaining + ' 次）';
+    // 窄螢幕的輸入框被桌寵擠窄，剩餘次數放不進 placeholder 就不放
+    if (resp.quota) $('composer-input').placeholder = window.matchMedia('(max-width: 640px)').matches ? '描述開發任務' : '描述開發任務（今日剩餘 ' + resp.quota.ip_remaining + ' 次）';
     if (resp.degraded) {
       var hardStop = !!HARD_STOP[resp.degraded_reason];
       turn.say(resp.message || '自由對話暫時無法使用', token);
@@ -420,7 +421,7 @@
         turn.append(drow);
         if (observing()) {
           P.setMood(prevSig.mood);
-          P.say('上游暫時沒有回應，點我可重試補修', { sticky: true });
+          P.say('那邊暫時沒回應，點我重試補修', { sticky: true });
         }
       } else if (resp.suggest_replay) {
         turn.append(T.button('改用體驗任務', '', function () { SE.setMode('task'); }));
@@ -446,16 +447,16 @@
           state.signal = retrySig;
           var atCap = resp.turns_max > 0 && resp.turns_used >= resp.turns_max;
           if (atCap) {
-            explain(turn, '補修後仍有未確認的風險，本次對話已達輪數上限，可切換體驗任務或重新整理開始新對話');
+            explain(turn, '補修後還有沒確認的風險，這段對話的輪數用完了，改試體驗任務或重新整理再開一段');
           } else {
-            explain(turn, sig ? '補修後仍偵測到風險，可再次請主代理補修' : '這次審查尚未確認收斂，可再試一次補修');
+            explain(turn, sig ? '補修後還是有風險，可以再請主代理補修一次' : '這次沒能確認修好，可以再補修一次');
             if (retrySig) {
               var row = T.el('div', 'decide');
               row.appendChild(T.button('再次請主代理補修', 'primary', function () { remediate(); }));
               turn.append(row);
               if (!sig && observing()) {
                 P.setMood(retrySig.mood);
-                P.say('這次還沒確認修好，點我可再補修', { sticky: true });
+                P.say('還沒確認修好，點我再補修一次', { sticky: true });
               }
             }
           }
@@ -496,7 +497,11 @@
         explain(turn, '本輪變更 ' + ev.files.length + ' 個檔案：' + ev.files.map(function (f) { return f.path; }).join('、'));
       }
     }
-    apiStream('/api/chat', { session_id: state.session, message: msg, voice: state.voice, sideeye_enabled: state.observer }, onEvent).then(function (res) {
+    var chatBody = { session_id: state.session, message: msg, voice: state.voice, sideeye_enabled: state.observer };
+    // 自訂口吻、靈敏度與專案紅線只在自由對話帶給後端，後端會再驗證一次
+    var prefs = SE.custom ? SE.custom.chatPrefs() : {};
+    Object.keys(prefs).forEach(function (k) { chatBody[k] = prefs[k]; });
+    apiStream('/api/chat', chatBody, onEvent).then(function (res) {
       if (res.stale || reqGen !== sessionGen || reqSession !== state.session || !T.alive(token)) return;
       if (!res.ok && !res.data.mode) { turn.busy(false); explain(turn, res.data.message || '送出失敗，請稍後再試'); return; }
       return renderChat(res.data, turn, token, null, false, streamed);
@@ -511,8 +516,17 @@
     var tag = $('evidence-tag');
     tag.textContent = sig.tag === 'you_should_know' ? '該知道' : '留意';
     tag.dataset.tag = sig.tag;
-    $('evidence-what').textContent = sig.what_happened || '';
-    $('evidence-why').textContent = sig.why_it_matters || '';
+    // 彈窗是短欄位，模型寫的句尾句號一併去掉
+    var tidy = function (t) { return String(t || '').replace(/\u3002(?=\n|$)/g, ''); };
+    $('evidence-what').textContent = tidy(sig.what_happened);
+    var qs = (sig.evidence || []).slice(0, 2);
+    var qd = $('evidence-quote');
+    if (qd) {
+      qd.textContent = '';
+      qs.forEach(function (e) { var c = document.createElement('code'); c.textContent = e.quote; qd.appendChild(c); });
+      qd.parentNode.hidden = !qs.length;
+    }
+    $('evidence-why').textContent = tidy(sig.why_it_matters);
     $('evidence-verify').textContent = sig.verify_action || '';
     $('evidence-verify').parentNode.parentNode.hidden = !sig.verify_action;
     $('evidence-status').textContent = '';

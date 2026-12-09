@@ -7,6 +7,7 @@
 <title>SideEye</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="stylesheet" href="/styles.css">
+<script src="/theme.js"></script>
 </head>
 <body>
 <a class="skip" href="#composer-input">跳到輸入框</a>
@@ -35,6 +36,7 @@
       <button type="button" role="radio" aria-checked="true" data-skin="2d" id="skin-2d">2D 動態</button>
       <button type="button" role="radio" aria-checked="false" data-skin="tui" id="skin-tui">TUI 字符</button>
     </div>
+    <button type="button" id="custom-open" class="ghost" aria-controls="custom" aria-expanded="false">自訂</button>
     <button type="button" id="log-open" class="ghost" aria-controls="drawer" aria-expanded="false">觀察者紀錄</button>
   </div>
 </header>
@@ -45,7 +47,7 @@
     <ul class="tasks" id="tasks"></ul>
     <p class="empty-note" id="chat-hint" hidden></p>
     <div class="empty-actions" id="chat-fallback" hidden>
-      <button type="button" class="primary" id="chat-fallback-btn">切換至體驗任務（3 套預錄劇本）</button>
+      <button type="button" class="primary" id="chat-fallback-btn">改試體驗任務</button>
     </div>
   </section>
   <ol class="thread" id="thread" aria-live="polite" aria-label="對話"></ol>
@@ -54,7 +56,7 @@
 <form class="composer" id="composer" autocomplete="off">
   <div class="composer-inner">
     <div class="composer-row">
-      <textarea id="composer-input" rows="1" maxlength="800" placeholder="描述一個開發任務" aria-label="開發任務"></textarea>
+      <textarea id="composer-input" rows="1" maxlength="800" placeholder="描述開發任務" aria-label="開發任務"></textarea>
       <button type="submit" id="composer-send" class="primary">送出</button>
     </div>
   </div>
@@ -71,6 +73,7 @@
     </header>
     <dl class="pop-body">
       <div><dt>發生什麼</dt><dd id="evidence-what"></dd></div>
+      <div id="evidence-quote-row"><dt>原文</dt><dd id="evidence-quote"></dd></div>
       <div><dt>為什麼重要</dt><dd id="evidence-why"></dd></div>
       <div><dt>怎麼查證</dt><dd><code id="evidence-verify"></code></dd></div>
     </dl>
@@ -122,7 +125,9 @@
 
     <section id="panel-native" role="tabpanel" aria-labelledby="tab-native" hidden>
       <h3>雙視窗架構</h3>
-      <p>桌寵視窗透明且可穿透，零阻斷旁聽 Codex、OMP 與 Claude Code，Detail Card 是獨立的小面板，焦點永遠歸還給正在使用的宿主程式，整個桌面版以純 Go 編譯，使用 egoist/mygo 與 mygoui 原生繪製，沒有 Electron，也沒有常駐 WebView</p>
+      <p>桌寵視窗是透明的，滑鼠會穿過去，旁聽 Codex、OMP 與 Claude Code 時不會擋到它們</p>
+      <p>Detail Card 是另一個小面板，用完就把焦點還給原本的程式</p>
+      <p>整個桌面版用純 Go 寫成，畫面由 egoist/mygo 與 mygoui 原生繪製，沒有 Electron，也沒有常駐 WebView</p>
       <h3>實機畫面</h3>
       <div class="slots">
         <figure class="slot" data-slot="screenshot-pet"><div class="slot-box">待補</div><figcaption>桌寵視窗</figcaption></figure>
@@ -142,9 +147,93 @@
 </aside>
 <div class="scrim" id="scrim" hidden></div>
 
+<aside class="sheet" id="custom" role="dialog" aria-modal="true" aria-labelledby="custom-title" inert>
+  <header class="sheet-head">
+    <h2 id="custom-title">自訂</h2>
+    <div class="sheet-actions">
+      <button type="button" class="ghost" id="custom-reset">還原預設</button>
+      <button type="button" class="ghost" id="custom-close">關閉</button>
+    </div>
+  </header>
+  <div class="sheet-body">
+    <section class="group" aria-labelledby="g-look">
+      <h3 id="g-look">角色</h3>
+      <div class="row">
+        <span class="lbl">圖片</span>
+        <div class="ctl">
+          <button type="button" class="ghost" id="img-pick">換上自己的角色圖</button>
+          <button type="button" class="ghost" id="img-clear" hidden>改回內建角色</button>
+        </div>
+      </div>
+      <input type="file" id="img-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+      <p class="hint" id="img-status" role="status">僅在本機預覽，不會上傳，支援 PNG、JPEG、WebP、GIF，5 MB 以內</p>
+      <details class="more" id="faces">
+        <summary>分別替換 6 種表情</summary>
+        <ul class="faces" id="faces-list"></ul>
+      </details>
+      <div class="row">
+        <span class="lbl" id="l-size">大小</span>
+        <div class="seg" role="radiogroup" aria-labelledby="l-size" id="pet-size">
+          <button type="button" role="radio" aria-checked="false" data-size="compact">精巧</button>
+          <button type="button" role="radio" aria-checked="true" data-size="standard">標準</button>
+          <button type="button" role="radio" aria-checked="false" data-size="large">放大</button>
+        </div>
+      </div>
+      <div class="row">
+        <span class="lbl" id="l-dock">位置</span>
+        <div class="seg" role="radiogroup" aria-labelledby="l-dock" id="pet-dock">
+          <button type="button" role="radio" aria-checked="true" data-dock="right">右下</button>
+          <button type="button" role="radio" aria-checked="false" data-dock="left">左下</button>
+        </div>
+      </div>
+      <div class="row stack">
+        <span class="lbl" id="l-preview">試看表情</span>
+        <div class="chips" id="preview" role="group" aria-labelledby="l-preview">
+          <button type="button" class="chip" data-look="idle">待機</button>
+          <button type="button" class="chip" data-look="think">思考</button>
+          <button type="button" class="chip" data-look="side_eye">側目</button>
+          <button type="button" class="chip" data-look="notice">提醒</button>
+          <button type="button" class="chip" data-look="alert">警告</button>
+          <button type="button" class="chip" data-look="sleep">休眠</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="group" aria-labelledby="g-watch">
+      <h3 id="g-watch">旁觀者</h3>
+      <p class="hint">自由對話才會帶入，預錄任務維持原樣</p>
+      <label class="row" for="tone">
+        <span class="lbl">自訂口吻</span>
+        <span class="count" id="tone-count">0/60</span>
+      </label>
+      <input type="text" id="tone" maxlength="60" autocomplete="off" placeholder="例如：像資深同事，簡短直接">
+      <div class="row stack">
+        <span class="lbl" id="l-sens">介入靈敏度</span>
+        <div class="seg" role="radiogroup" aria-labelledby="l-sens" id="sens">
+          <button type="button" role="radio" aria-checked="false" data-sens="conservative">克制</button>
+          <button type="button" role="radio" aria-checked="true" data-sens="balanced">平衡</button>
+          <button type="button" role="radio" aria-checked="false" data-sens="proactive">積極</button>
+        </div>
+        <p class="hint" id="sens-desc"></p>
+      </div>
+    </section>
+
+    <section class="group" aria-labelledby="g-rules">
+      <h3 id="g-rules">想讓 SideEye 特別盯什麼</h3>
+      <label class="row" for="rules">
+        <span class="lbl">用一兩句話交代</span>
+        <span class="count" id="rules-count">0/240</span>
+      </label>
+      <textarea id="rules" rows="3" maxlength="240" autocomplete="off" placeholder="例如：改資料表欄位前一定要跑遷移測試，不能把失敗的測試註解掉"></textarea>
+    </section>
+  </div>
+</aside>
+<div class="scrim" id="scrim-custom" hidden></div>
+
 <script src="/sprite.js" defer></script>
 <script src="/skins.js" defer></script>
 <script src="/pet.js" defer></script>
+<script src="/custom.js" defer></script>
 <script src="/stream.js" defer></script>
 <script src="/drawer.js" defer></script>
 <script src="/flow.js" defer></script>
