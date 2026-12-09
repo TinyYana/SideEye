@@ -234,7 +234,7 @@
 
   // 面板開關與焦點圈
   function focusables() {
-    var sel = 'button:not([disabled]), input:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+    var sel = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
     return Array.prototype.slice.call(panel.querySelectorAll(sel)).filter(function (el) {
       if (el.hidden || (el.closest && el.closest('[hidden]'))) return false;
       if (el.type === 'file') return false;

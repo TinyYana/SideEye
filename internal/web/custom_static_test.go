@@ -317,3 +317,288 @@ assert.strictEqual(solo.kind, 'custom');
 		t.Fatalf("node customization logic test failed: %v\n%s", err, out)
 	}
 }
+
+// 自訂面板的焦點圈：Tab / Shift+Tab 必須進得了 #rules（textarea），也必須在面板兩端折返，
+// 而 hidden、file input 與折疊 <details> 內的按鈕不可以被誤收進圈內。
+func TestCustomPanelFocusTrapHeadlessDOM(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	t.Cleanup(cancel)
+	script := `
+const fs = require('fs'), assert = require('assert'), vm = require('vm');
+const customJS = fs.readFileSync('../../web/custom.js', 'utf8');
+
+function makeStyle() {
+  const m = {};
+  return {
+    setProperty(k, v) { m[k] = String(v); },
+    removeProperty(k) { delete m[k]; },
+    getPropertyValue(k) { return m[k] || ''; }
+  };
+}
+
+class El {
+  constructor(tag, id) {
+    this.tagName = tag.toUpperCase();
+    this.id = id || '';
+    this.className = '';
+    this.children = [];
+    this.parentNode = null;
+    this.dataset = {};
+    this.attrs = {};
+    this.listeners = {};
+    this.style = makeStyle();
+    this.hidden = false;
+    this.inert = false;
+    this.disabled = false;
+    this.type = '';
+    this.value = '';
+    this.open = false;
+    this._text = '';
+  }
+  get textContent() {
+    if (this.children.length === 0) return this._text;
+    return this.children.map(c => c.textContent).join('');
+  }
+  set textContent(v) {
+    this.children = [];
+    this._text = String(v === undefined || v === null ? '' : v);
+  }
+  appendChild(c) { c.parentNode = this; this.children.push(c); return c; }
+  setAttribute(k, v) {
+    this.attrs[k] = String(v);
+    if (k === 'tabindex') this.tabIndex = Number(v);
+  }
+  removeAttribute(k) { delete this.attrs[k]; }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
+  dispatchEvent(ev) { (this.listeners[ev.type] || []).forEach(fn => fn(ev)); }
+  focus() { doc.activeElement = this; }
+  contains(node) {
+    if (node === this) return true;
+    return this.children.some(c => c.contains(node));
+  }
+  closest(sel) {
+    let cur = this;
+    while (cur) {
+      if (sel === '[hidden]' && cur.hidden) return cur;
+      if (sel === 'details:not([open])' && cur.tagName === 'DETAILS' && !cur.open) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  // 只支援 custom.js 實際使用的選擇器；未知選擇器直接讓測試紅燈，避免假 DOM 靜默放行
+  querySelectorAll(sel) {
+    const parts = sel.split(',').map(s => s.trim());
+    const match = (c) => parts.some((p) => {
+      let m = /^(button|input|select|textarea):not\(\[disabled\]\)$/.exec(p);
+      if (m) return c.tagName === m[1].toUpperCase() && !c.disabled && c.getAttribute('disabled') === null;
+      if (p === 'summary') return c.tagName === 'SUMMARY';
+      if (p === '[tabindex]:not([tabindex="-1"])') {
+        const ti = c.getAttribute('tabindex');
+        return ti !== null && ti !== '-1';
+      }
+      m = /^(button|input)\[role="radio"\]$/.exec(p);
+      if (m) return c.tagName === m[1].toUpperCase() && c.getAttribute('role') === 'radio';
+      throw new Error('fake DOM: unsupported selector ' + p);
+    });
+    const out = [];
+    const walk = (n) => {
+      n.children.forEach(c => { if (match(c)) out.push(c); walk(c); });
+    };
+    walk(this);
+    return out;
+  }
+}
+
+const byId = {};
+function reg(tag, id) { const e = new El(tag, id); byId[id] = e; return e; }
+function add(parent, el) { parent.appendChild(el); return el; }
+
+const opener = reg('button', 'custom-open');
+opener.setAttribute('aria-expanded', 'false');
+const outsideAfter = reg('button', 'outside-after');
+const panel = reg('aside', 'custom');
+panel.inert = true;
+const scrim = reg('div', 'scrim-custom'); scrim.hidden = true;
+
+// select 與面板內其他控制項同一焦點圈：面板若補上下拉選單，不得逃出 Tab 圈。
+// 放在最前是 fixture 需要（唯一能驗到「select 被漏掉就會整個圈起錯」的位置），不影響真實 DOM 順序。
+const select = add(panel, reg('select', 'custom-fixture-select'));
+add(select, new El('option'));
+const head = add(panel, new El('header'));
+const reset = add(head, reg('button', 'custom-reset'));
+const close = add(head, reg('button', 'custom-close'));
+const body = add(panel, new El('div'));
+const imgPick = add(body, reg('button', 'img-pick'));
+const imgClear = add(body, reg('button', 'img-clear')); imgClear.hidden = true;
+const imgFile = add(body, reg('input', 'img-file')); imgFile.type = 'file'; imgFile.hidden = true;
+reg('p', 'img-status');
+const faces = add(body, reg('details', 'faces')); faces.open = false;
+const facesSummary = add(faces, new El('summary'));
+const facesList = add(faces, reg('ul', 'faces-list'));
+
+const sizeGroup = add(body, reg('div', 'pet-size'));
+['compact', 'standard', 'large'].forEach((v) => {
+  const b = add(sizeGroup, new El('button'));
+  b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', 'false'); b.dataset.size = v;
+});
+const dockGroup = add(body, reg('div', 'pet-dock'));
+['right', 'left'].forEach((v) => {
+  const b = add(dockGroup, new El('button'));
+  b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', 'true'); b.dataset.dock = v;
+});
+const preview = add(body, reg('div', 'preview'));
+['idle', 'think', 'side_eye', 'notice', 'alert', 'sleep'].forEach((v) => {
+  const b = add(preview, new El('button')); b.dataset.look = v;
+});
+const tone = add(body, reg('input', 'tone')); tone.type = 'text';
+reg('span', 'tone-count');
+const sensGroup = add(body, reg('div', 'sens'));
+['conservative', 'balanced', 'proactive'].forEach((v) => {
+  const b = add(sensGroup, new El('button'));
+  b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', 'true'); b.dataset.sens = v;
+});
+reg('p', 'sens-desc');
+const rules = add(body, reg('textarea', 'rules')); rules.value = '';
+reg('span', 'rules-count');
+
+const docListeners = {};
+const doc = {
+  activeElement: opener,
+  documentElement: { dataset: {} },
+  getElementById: (id) => byId[id] || null,
+  createElement: (tag) => new El(tag),
+  addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); }
+};
+function dispatchDoc(ev) { (docListeners[ev.type] || []).forEach(fn => fn(ev)); }
+
+const sandbox = {
+  window: null,
+  document: doc,
+  localStorage: { getItem: () => null, setItem: () => true, removeItem: () => {} },
+  console, setTimeout, clearTimeout,
+  Array, Object, JSON, String, Number, Error, Promise, Math
+};
+sandbox.window = sandbox;
+sandbox.window.addEventListener = () => {};
+sandbox.window.SE = {
+  pet: { setScale() {}, setDock() {}, setCustomImages() { return '2d'; } },
+  applySkin() {}
+};
+vm.createContext(sandbox);
+vm.runInContext(customJS, sandbox, { filename: 'custom.js' });
+const SE = sandbox.window.SE;
+
+// 瀏覽器預設 Tab 順序：原生可聚焦元素，跳過 hidden、disabled、tabindex="-1" 與折疊 details 內容
+function isHidden(el) {
+  let cur = el;
+  while (cur) { if (cur.hidden) return true; cur = cur.parentNode; }
+  return false;
+}
+function collapsedDetailsAncestor(el) {
+  let cur = el.parentNode;
+  while (cur) {
+    if (cur.tagName === 'DETAILS' && !cur.open) return cur;
+    cur = cur.parentNode;
+  }
+  return null;
+}
+function tabbable(el) {
+  if (isHidden(el)) return false;
+  const closed = collapsedDetailsAncestor(el);
+  if (closed && !(el.tagName === 'SUMMARY' && el.parentNode === closed)) return false;
+  if (el.disabled || el.getAttribute('disabled') !== null) return false;
+  const ti = el.getAttribute('tabindex');
+  if (ti === '-1') return false;
+  if (el.type === 'file') return true;
+  if (['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'SUMMARY'].includes(el.tagName)) return true;
+  return ti !== null && Number(ti) >= 0;
+}
+function panelTabOrder() {
+  const out = [];
+  const walk = (n) => n.children.forEach(c => { if (tabbable(c)) out.push(c); walk(c); });
+  walk(panel);
+  return out;
+}
+// 模擬瀏覽器 Tab：沒有 preventDefault 才移動焦點；位於面板末端就走到面板外
+function pressTab(shift) {
+  let prevented = false;
+  dispatchDoc({ type: 'keydown', key: 'Tab', shiftKey: !!shift, preventDefault() { prevented = true; } });
+  if (!prevented) {
+    const order = panelTabOrder();
+    const i = order.indexOf(doc.activeElement);
+    const next = i >= 0 ? order[i + (shift ? -1 : 1)] : undefined;
+    (next || outsideAfter).focus();
+  }
+  return prevented;
+}
+
+SE.custom.init();
+assert.strictEqual(panel.dataset.open, 'false');
+opener.dispatchEvent({ type: 'click' });
+assert.strictEqual(panel.dataset.open, 'true');
+assert.strictEqual(panel.inert, false);
+assert.strictEqual(scrim.hidden, false);
+assert.strictEqual(doc.activeElement, close);
+assert.strictEqual(doc.documentElement.dataset.sheet, 'open');
+
+const order = panelTabOrder();
+const faceButton = facesList.children[0].children[2];
+assert.strictEqual(order[0], select, 'fixture: native tab order must start at select');
+assert.strictEqual(order[order.length - 1], rules, 'textarea#rules must be the last control in the panel');
+assert.ok(order.includes(facesSummary), 'collapsed <details> summary must stay tabbable');
+assert.ok(!order.includes(imgClear) && !order.includes(imgFile), 'hidden / file inputs must not be tabbable');
+assert.ok(!order.includes(faceButton), 'collapsed <details> buttons must not be tabbable');
+
+// 隱藏與折疊項目不被焦點圈誤收：Tab 經過時維持原生順序
+imgPick.focus();
+assert.strictEqual(pressTab(false), false, 'img-pick -> summary must stay native');
+assert.strictEqual(doc.activeElement, facesSummary);
+assert.strictEqual(pressTab(false), false, 'summary -> first size radio must stay native');
+assert.strictEqual(doc.activeElement, sizeGroup.children[0]);
+
+// 展開 details 後，裡面的按鈕才進圈
+faces.open = true;
+facesSummary.focus();
+assert.strictEqual(pressTab(false), false);
+assert.strictEqual(doc.activeElement, faceButton, 'expanded face buttons must join the tab ring');
+faces.open = false;
+
+// #sens 正向 Tab 必須進 #rules，不得提前折返
+const sensButtons = sensGroup.children;
+sensButtons[sensButtons.length - 1].focus();
+assert.strictEqual(pressTab(false), false, 'Tab from #sens must reach #rules natively, not wrap early');
+assert.strictEqual(doc.activeElement, rules);
+
+// #rules 正向 Tab 折返到第一項，不逃到面板外
+assert.strictEqual(pressTab(false), true, 'Tab on #rules must be trapped at the panel edge');
+assert.strictEqual(doc.activeElement, select);
+
+// #rules 反向 Shift+Tab 回到最後一個靈敏度選項
+rules.focus();
+assert.strictEqual(pressTab(true), false, 'Shift+Tab from #rules must reach the previous radio natively');
+assert.strictEqual(doc.activeElement, sensButtons[sensButtons.length - 1]);
+
+// 第一項反向 Shift+Tab 折返到 #rules
+select.focus();
+assert.strictEqual(pressTab(true), true, 'Shift+Tab on the first control must be trapped');
+assert.strictEqual(doc.activeElement, rules);
+
+// Escape 關閉面板並把焦點還給 opener
+dispatchDoc({ type: 'keydown', key: 'Escape', preventDefault() {} });
+assert.strictEqual(panel.dataset.open, 'false');
+assert.strictEqual(panel.inert, true);
+assert.strictEqual(scrim.hidden, true);
+assert.strictEqual(doc.activeElement, opener);
+assert.strictEqual(doc.documentElement.dataset.sheet, undefined);
+`
+	cmd := exec.CommandContext(ctx, nodeBin, "-e", script)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("node custom focus trap test failed: %v\n%s", err, out)
+	}
+}
