@@ -90,7 +90,7 @@ flowchart TD
 ### 3.2 公開環境安全與資源隔離規格（Arm A1-1 與 `cmd/sideeye-web`）
 
 - **`systemd` 行程隔離（`deploy/systemd/sideeye-web.service`）**：以低權限 `User=sideeye`、`Group=sideeye` 執行，開啟 `NoNewPrivileges=true`、`PrivateTmp=true`、`ProtectSystem=strict`、`ProtectHome=true`、`ProtectKernelTunables=true`、`ProtectKernelModules=true`、`ProtectControlGroups=true`、`RestrictSUIDSGID=true`、`LockPersonality=true`，僅允許寫入 `ReadWritePaths=/var/lib/sideeye-web`，啟動前以 `ExecStartPre=/usr/local/bin/sideeye-web --check-env` 校驗設定。
-- **反向代理與隱私邊界（`deploy/nginx/sideeye.tinyyana.com.conf`）**：只監聽本機 `127.0.0.1:8080`；Nginx 關閉訪客紀錄（`access_log off;`）；伺服器設定嚴格 `Content-Security-Policy`；僅於驗證來自受信任本地反向代理 CIDR 時才解析轉發標頭，`SIDEEYE_WEB_TRUST_CF_HEADER` 預設維持 `false`（須確定源站防火牆或 Authenticated Origin Pulls 僅允許 Cloudflare 連線後才可啟用）；單 IP 限流對 IPv4 取 `/32`、對 IPv6 聚合至 `/64` 首碼並清除 zone。
+- **反向代理與隱私邊界（`deploy/nginx/sideeye.tinyyana.com.conf`）**：`sideeye-web` 僅監聽本機 `127.0.0.1:8080`，由 Nginx 反向代理對外提供 HTTPS 服務；Nginx 關閉訪客紀錄（`access_log off;`）；伺服器設定嚴格 `Content-Security-Policy`；僅於驗證來自受信任本地反向代理 CIDR 時才解析轉發標頭，`SIDEEYE_WEB_TRUST_CF_HEADER` 預設維持 `false`（須確定源站防火牆或 Authenticated Origin Pulls 僅允許 Cloudflare 連線後才可啟用）；單 IP 限流對 IPv4 取 `/32`、對 IPv6 聚合至 `/64` 首碼並清除 zone。
 - **沙盒執行安全與方案 A 目標隔離**：
   - 截至 `d2336ea`，公開 `/api/chat` 採零工具純文字沙盒（無檔案讀寫、無網路、無命令執行），對話僅存會話記憶體並於閒置逾時清除，頁面明確揭露輸入送往第三方模型。
   - 推進中之真實 `omp` × SideEye Go Core 線上橋接採用**方案 A 受限工具隔離**：禁止任意 `bash` 執行，為單次試用建立隔離一次性工作區並在結束後自動清理，確保真實 `.jsonl` 旁觀流程不外洩宿主環境或持久化殘留。

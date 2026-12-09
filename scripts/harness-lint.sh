@@ -161,7 +161,7 @@ hygiene() { # 參數：標籤、regex（前綴 i: 表示忽略大小寫），其
   shift 2
   case "$re" in i:*) flags=-InEi; re=${re#i:} ;; esac
   hits=$(git grep $flags -e "$re" -- . "${allow[@]}" "$@" 2>/dev/null | cut -d: -f1,2)
-  [ -z "$hits" ] || bad "公開衛生（$label）命中，請改成中性寫法：
+  [ -z "$hits" ] || bad "公開衛生（${label}）命中，請改成中性寫法：
 $hits"
 }
 hygiene "個人絕對路徑" '/Users/[^/]+|\\/Users\\/|[A-Za-z]:(\\+|/)Users(\\+|/)|/home/[a-z]|\\/home\\/|tinyyana_agent'
