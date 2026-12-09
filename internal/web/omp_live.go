@@ -92,6 +92,10 @@ type ompRuntime struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+
+	// prewarmDone 在 GOCACHE 預熱結束（成功、失敗或被 Close 取消）或根本不預熱時關閉。
+	// 回合在啟動 omp 前等它，避免首位回合的 run_tests 與冷預熱併發編譯同一個空快取而撞到 15s 上限。
+	prewarmDone chan struct{}
 }
 
 // newOmpRuntime 在 omp 與上游都已設定時建立執行環境；回傳 (nil, nil) 代表沒有設定，應走回放降級。
@@ -146,10 +150,14 @@ func newOmpRuntime(cfg Config, m *sandboxManager, logger *slog.Logger) (*ompRunt
 	if rt.turnMaxCost <= 0 {
 		rt.turnMaxCost = DefaultOmpTurnMaxCost
 	}
-	if !cfg.ompNoPrewarm {
+	rt.prewarmDone = make(chan struct{})
+	if cfg.ompNoPrewarm {
+		close(rt.prewarmDone)
+	} else {
 		rt.wg.Add(1)
 		go func() {
 			defer rt.wg.Done()
+			defer close(rt.prewarmDone)
 			rt.prewarm()
 		}()
 	}
@@ -169,6 +177,28 @@ func (rt *ompRuntime) tryAcquire() (release func(), ok bool) {
 		return func() { <-rt.sem }, true
 	default:
 		return nil, false
+	}
+}
+
+// waitPrewarm 等預熱結束才放行回合。受請求 ctx、伺服器關閉與單回合時限約束，不會無限卡住；
+// 回傳錯誤時呼叫端尚未啟動任何子程序，也沒有任何模型花費，預留額度會以零花費結算。
+func (rt *ompRuntime) waitPrewarm(ctx context.Context) error {
+	select {
+	case <-rt.prewarmDone:
+		return nil
+	default:
+	}
+	timer := time.NewTimer(rt.turnTimeout)
+	defer timer.Stop()
+	select {
+	case <-rt.prewarmDone:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-rt.ctx.Done():
+		return errors.New("伺服器關閉中")
+	case <-timer.C:
+		return errors.New("快取預熱逾時")
 	}
 }
 
@@ -410,6 +440,9 @@ func (rt *ompRuntime) runTurn(ctx context.Context, sess *sandboxSession, userMsg
 		base.Mode, base.Degraded, base.DegradedReason, base.SuggestReplay = "degraded", true, "session_limit_exceeded", true
 		base.Message = fmt.Sprintf("本次沙盒對話已達 %d 輪上限，可改試免金鑰示範劇本回放或開啟新對話", m.cfg.SessionMaxTurns)
 		return base, nil
+	}
+	if err := rt.waitPrewarm(ctx); err != nil {
+		return ChatTurnResponse{}, err
 	}
 	o := sess.omp.Load()
 	if o == nil {
