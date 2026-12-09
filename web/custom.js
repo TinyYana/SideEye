@@ -118,8 +118,7 @@
   function applyFaces() {
     var map = {};
     Object.keys(faces).forEach(function (k) { map[k] = faces[k].img; });
-    var kind = SE.pet.setCustomImages(map);
-    if (SE.drawer) SE.drawer.setSkinKind(kind);
+    SE.pet.setCustomImages(map);
     renderFaces();
   }
 

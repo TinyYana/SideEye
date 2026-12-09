@@ -27,7 +27,7 @@ func readWeb(t *testing.T, name string) string {
 	return string(data)
 }
 
-var webFiles = []string{"index.html", "styles.css", "app.js", "flow.js", "stream.js", "drawer.js", "pet.js", "skins.js", "sprite.js", "custom.js", "theme.js"}
+var webFiles = []string{"index.html", "styles.css", "app.js", "flow.js", "stream.js", "drawer.js", "native.js", "pet.js", "skins.js", "sprite.js", "custom.js", "theme.js"}
 
 func TestWebFilesAreFreeOfSlopAndLeaks(t *testing.T) {
 	// 課程與內部詞彙由 scripts/harness-lint.sh 全庫強制攔截，這裡只檢查前端介面用語與不安全寫法。
@@ -81,7 +81,7 @@ func TestMainStageHasNoBackendNarrationOrFakeLog(t *testing.T) {
 			t.Errorf(".pet container must stay frameless, found %s", prop)
 		}
 	}
-	for _, label := range []string{"體驗任務", "自由對話", "SideEye", "毒舌", "冷面", "導師", "2D 動態", "TUI 字符", "觀察者紀錄", "本次判定軌跡", "本機原生 Go 桌寵", "請主代理補修", "我原本就知道", "這是誤報", "略過", "發生什麼", "為什麼重要", "怎麼查證", "除錯資訊", "全程安靜"} {
+	for _, label := range []string{"體驗任務", "自由對話", "SideEye", "毒舌", "冷面", "導師", "2D 動態", "TUI 字符", "觀察者紀錄", "本次判定軌跡", "桌面插件", "請主代理補修", "我原本就知道", "這是誤報", "略過", "發生什麼", "為什麼重要", "怎麼查證", "除錯資訊", "全程安靜"} {
 		if !strings.Contains(html, label) {
 			t.Errorf("index.html missing control %q", label)
 		}
@@ -403,17 +403,10 @@ evidence.hidden = true;
 const logOpen = reg('button', 'log-open');
 const drawer = reg('aside', 'drawer');
 drawer.inert = true;
-const tabs = new El('div');
-const tabTrace = reg('button', 'tab-trace');
-tabTrace.setAttribute('role', 'tab'); tabTrace.setAttribute('aria-selected', 'true');
-const tabNative = reg('button', 'tab-native');
-tabNative.setAttribute('role', 'tab'); tabNative.setAttribute('aria-selected', 'false'); tabNative.setAttribute('tabindex', '-1');
 const logClose = reg('button', 'log-close');
-tabs.appendChild(tabTrace); tabs.appendChild(tabNative);
-drawer.appendChild(tabs); drawer.appendChild(logClose);
+drawer.appendChild(logClose);
 const panelTrace = reg('section', 'panel-trace');
-const panelNative = reg('section', 'panel-native'); panelNative.hidden = true;
-drawer.appendChild(panelTrace); drawer.appendChild(panelNative);
+drawer.appendChild(panelTrace);
 reg('p', 'trace-empty');
 const traceContent = reg('div', 'trace-content'); traceContent.hidden = true;
 const traceTimeline = reg('ol', 'trace-timeline'); traceTimeline.hidden = true;
@@ -430,7 +423,6 @@ reg('ul', 'trace-evidence');
 reg('div', 'trace-backoff');
 reg('p', 'trace-suppressed');
 reg('ol', 'trace-audit');
-reg('p', 'native-skin');
 const scrim = reg('div', 'scrim'); scrim.hidden = true;
 
 const docListeners = {};
@@ -647,20 +639,19 @@ vm.runInContext(drawerJS, sandbox);
   SE.drawer.open();
   assert.strictEqual(drawer.dataset.open, 'true');
   assert.strictEqual(drawer.inert, false);
-  assert.strictEqual(doc.activeElement, tabTrace);
+  assert.strictEqual(doc.activeElement, logClose);
   assert.strictEqual(pendingLogResolvers.length, 1);
 
-  // Shift+Tab from first focusable wraps to logClose
+  // 抽屜只有關閉鈕可聚焦：Shift+Tab 與 Tab 都留在抽屜內
   let prev1 = false;
   dispatchDoc({ type: 'keydown', key: 'Tab', shiftKey: true, preventDefault() { prev1 = true; } });
   assert.strictEqual(prev1, true);
   assert.strictEqual(doc.activeElement, logClose);
 
-  // Tab from last focusable wraps to tabTrace
   let prev2 = false;
   dispatchDoc({ type: 'keydown', key: 'Tab', shiftKey: false, preventDefault() { prev2 = true; } });
   assert.strictEqual(prev2, true);
-  assert.strictEqual(doc.activeElement, tabTrace);
+  assert.strictEqual(doc.activeElement, logClose);
 
   // 切換會話並呼叫 reset() 後，遲到的 s1 回應不得寫入新會話 DOM
   session = 's2'; gen = 1; tok = 'tok-s2';
@@ -973,34 +964,82 @@ func TestTUISleepCSSGuardRejectsRegressions(t *testing.T) {
 	}
 }
 
-func TestWebNativeBenchmarksCopyAlignment(t *testing.T) {
+func TestNativeTabMarkupAndCopy(t *testing.T) {
 	html := readWeb(t, "index.html")
-	nativeAt := strings.Index(html, `id="panel-native"`)
-	if nativeAt < 0 {
-		t.Fatalf("index.html missing #panel-native")
+	// 頂欄三項一級入口
+	modeAt := strings.Index(html, `id="mode"`)
+	if modeAt < 0 {
+		t.Fatalf("index.html missing #mode group")
 	}
-	panel := html[nativeAt:]
-	for _, want := range []string{
-		"M1.5 Spike",
-		"31–39 MB",
-		"phys_footprint",
-		"透明穿透與焦點歸還通過",
-		"15–20 FPS",
-		"M2 原創 6 差分實機",
-		"待機 43.3 MB",
-		"四情緒最高 49.96 MB",
-		"&lt; 50 MB",
-		"冷啟動",
-		"Windows 11",
-		"--live",
-		"待實測",
-	} {
-		if !strings.Contains(panel, want) {
-			t.Errorf("#panel-native missing aligned benchmark detail %q", want)
+	modeEnd := strings.Index(html[modeAt:], "</div>")
+	modeGroup := html[modeAt : modeAt+modeEnd]
+	for _, want := range []string{`data-mode="task">體驗任務`, `data-mode="chat">自由對話`, `data-mode="native">桌面插件`} {
+		if !strings.Contains(modeGroup, want) {
+			t.Errorf("mode group missing %q", want)
 		}
 	}
-	if strings.Contains(panel, "PR #14") {
-		t.Errorf("#panel-native should not expose internal PR numbers")
+	nativeAt := strings.Index(html, `id="native"`)
+	drawerAt := strings.Index(html, `<aside class="drawer"`)
+	if nativeAt < 0 || nativeAt > drawerAt {
+		t.Fatalf("index.html missing #native view before the drawer")
+	}
+	view := html[nativeAt:drawerAt]
+	for _, want := range []string{
+		"<span><code>sideeye setup</code> 一鍵非破壞式掛載 Codex、OMP、Claude Code</span>",
+		"<span>增量讀取 <code>.jsonl</code> 旁聽對話，零阻斷、不搶執行緒</span>",
+		"<span>原生透明穿透 Go 桌寵餘光提醒，點開 Detail Card 看白話證據並歸還焦點</span>",
+		"<dd>30/30</dd>", "<dd>&lt; 50 MB</dd>", "<dd>0%</dd>", "id=\"native-media\"",
+	} {
+		if !strings.Contains(view, want) {
+			t.Errorf("#native view missing %q", want)
+		}
+	}
+	// 媒體由 JS 依 media_available 動態建立，HTML 不放會 404 的 img 與 video
+	for _, bad := range []string{"<video", "<img", "/assets/media/"} {
+		if strings.Contains(html, bad) {
+			t.Errorf("index.html must not statically reference media (%q)", bad)
+		}
+	}
+	// 觀察者紀錄抽屜只剩紀錄本體，原生桌寵說明與佔位框都已移出
+	drawer := html[drawerAt:]
+	for _, gone := range []string{"tab-native", "panel-native", "role=\"tablist\"", "native-skin"} {
+		if strings.Contains(drawer, gone) {
+			t.Errorf("drawer must not keep %q", gone)
+		}
+	}
+	// 全部前端與 Go 原始碼零佔位框字樣與舊數字
+	banned := []string{"待" + "補", "25" + "/25"}
+	for _, name := range webFiles {
+		text := readWeb(t, name)
+		for _, b := range banned {
+			if strings.Contains(text, b) {
+				t.Errorf("%s still contains %q", name, b)
+			}
+		}
+	}
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
+			continue
+		}
+		data, err := os.ReadFile(e.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, b := range banned {
+			if strings.Contains(string(data), b) {
+				t.Errorf("%s contains %q", e.Name(), b)
+			}
+		}
+	}
+	css := readWeb(t, "styles.css")
+	for _, want := range []string{`html[data-view="native"] .composer { display: none; }`, `html[data-view="chat"] .empty {`, `html[data-theme="tui"][data-view="chat"] .empty h1 {`, `html[data-theme="tui"] .native-steps li::before { content: "0" counter(step) " ❯"; }`} {
+		if !strings.Contains(css, want) {
+			t.Errorf("styles.css missing %q", want)
+		}
 	}
 }
 
@@ -1040,7 +1079,7 @@ const bundleJSON = JSON.parse(bundleRaw);
 const modelJSON = JSON.parse(fs.readFileSync('../../assets/characters/default/keshin/model.json', 'utf8'));
 const tuiJSON = JSON.parse(fs.readFileSync('../../assets/characters/default/tui.json', 'utf8'));
 
-const scripts = ['sprite.js', 'skins.js', 'pet.js', 'stream.js', 'drawer.js', 'flow.js', 'app.js'].map(
+const scripts = ['sprite.js', 'skins.js', 'pet.js', 'stream.js', 'drawer.js', 'native.js', 'flow.js', 'app.js'].map(
   f => fs.readFileSync('../../web/' + f, 'utf8')
 );
 
@@ -1182,7 +1221,8 @@ function makeDOM() {
   const modeGroup = reg('div', 'mode');
   const btnModeTask = new El('button'); btnModeTask.setAttribute('role', 'radio'); btnModeTask.setAttribute('aria-checked', 'true'); btnModeTask.dataset.mode = 'task';
   const btnModeChat = new El('button'); btnModeChat.setAttribute('role', 'radio'); btnModeChat.setAttribute('aria-checked', 'false'); btnModeChat.dataset.mode = 'chat';
-  modeGroup.appendChild(btnModeTask); modeGroup.appendChild(btnModeChat);
+  const btnModeNative = new El('button'); btnModeNative.setAttribute('role', 'radio'); btnModeNative.setAttribute('aria-checked', 'false'); btnModeNative.dataset.mode = 'native';
+  modeGroup.appendChild(btnModeTask); modeGroup.appendChild(btnModeChat); modeGroup.appendChild(btnModeNative);
 
   const skinGroup = reg('div', 'skin');
   const btnSkin2d = reg('button', 'skin-2d'); btnSkin2d.setAttribute('role', 'radio'); btnSkin2d.setAttribute('aria-checked', 'true'); btnSkin2d.dataset.skin = '2d';
@@ -1194,6 +1234,8 @@ function makeDOM() {
   const voiceSel = reg('select', 'voice'); voiceSel.value = 'dry_wit';
 
   reg('section', 'empty');
+  reg('section', 'native').hidden = true;
+  reg('div', 'native-media').hidden = true;
   reg('ul', 'tasks');
   reg('p', 'chat-hint').hidden = true;
   const chatFallback = reg('div', 'chat-fallback'); chatFallback.hidden = true;
@@ -1230,13 +1272,8 @@ function makeDOM() {
 
   const logOpen = reg('button', 'log-open');
   const drawer = reg('aside', 'drawer'); drawer.inert = true;
-  const tabs = new El('div');
-  const tabTrace = reg('button', 'tab-trace'); tabTrace.setAttribute('role', 'tab'); tabTrace.setAttribute('aria-selected', 'true');
-  const tabNative = reg('button', 'tab-native'); tabNative.setAttribute('role', 'tab'); tabNative.setAttribute('aria-selected', 'false'); tabNative.tabIndex = -1;
-  tabs.appendChild(tabTrace); tabs.appendChild(tabNative);
-  drawer.appendChild(tabs); drawer.appendChild(reg('button', 'log-close'));
+  drawer.appendChild(reg('button', 'log-close'));
   reg('section', 'panel-trace');
-  reg('section', 'panel-native').hidden = true;
   reg('p', 'trace-empty');
   const traceContent = reg('div', 'trace-content'); traceContent.hidden = true;
   const traceTimeline = reg('ol', 'trace-timeline'); traceTimeline.hidden = true;
@@ -1251,7 +1288,6 @@ function makeDOM() {
   reg('div', 'trace-backoff');
   reg('p', 'trace-suppressed');
   reg('ol', 'trace-audit');
-  reg('p', 'native-skin');
   reg('div', 'scrim').hidden = true;
 
   const doc = {
@@ -1273,7 +1309,7 @@ function makeDOM() {
   };
 }
 
-function runEnv(staticMode) {
+function runEnv(staticMode, media) {
   const dom = makeDOM();
   if (staticMode) dom.setStaticMeta('./data/static-bundle.json');
   const fetched = [];
@@ -1300,7 +1336,7 @@ function runEnv(staticMode) {
         if (url === './assets/characters/default/tui.json') return Promise.resolve({ ok: true, status: 200, json: async () => tuiJSON });
         return Promise.resolve({ ok: false, status: 404, json: async () => ({}) });
       }
-      if (url === '/api/status') return Promise.resolve({ ok: true, status: 200, json: async () => ({ live_chat_enabled: false }) });
+      if (url === '/api/status') return Promise.resolve({ ok: true, status: 200, json: async () => (media === undefined ? { live_chat_enabled: false } : { live_chat_enabled: false, media_available: media }) });
       if (url === '/api/scenarios') return Promise.resolve({ ok: true, status: 200, json: async () => ({ scenarios: bundleJSON.scenarios }) });
       if (url === '/api/character') return Promise.resolve({ ok: true, status: 200, json: async () => ({ skin: 'vector_eyes', hold_ms: { side_eye: 1500, curious: 4000 } }) });
       return Promise.resolve({ ok: false, status: 404, json: async () => ({}) });
@@ -1337,6 +1373,81 @@ const flush = () => new Promise(r => setTimeout(r, 20));
   assert.strictEqual(online.fetched.some(u => u.includes('static-bundle.json')), false, 'online mode must never probe static-bundle.json');
   assert.strictEqual(online.consoleErrors.length, 0);
 
+  // 1b. 三種模式切換：task / chat / native，桌面插件視圖只在 native 顯示且不殘留聊天空狀態
+  {
+    const SEo = online.sandbox.window.SE, byId = online.dom.byId, root = online.dom.doc.documentElement;
+    const checked = () => byId['mode'].children.filter(b => b.getAttribute('aria-checked') === 'true').map(b => b.dataset.mode);
+    assert.strictEqual(root.dataset.view, 'task');
+    assert.strictEqual(byId['native'].hidden, true);
+    assert.strictEqual(byId['empty'].hidden, false);
+    assert.strictEqual(byId['tasks'].hidden, false);
+    byId['mode'].children[2].click();
+    assert.strictEqual(SEo.state.mode, 'native');
+    assert.strictEqual(root.dataset.view, 'native');
+    assert.deepStrictEqual(checked(), ['native']);
+    assert.strictEqual(byId['native'].hidden, false);
+    assert.strictEqual(byId['empty'].hidden, true);
+    byId['mode'].children[1].click();
+    assert.strictEqual(SEo.state.mode, 'chat');
+    assert.strictEqual(root.dataset.view, 'chat');
+    assert.deepStrictEqual(checked(), ['chat']);
+    assert.strictEqual(byId['native'].hidden, true);
+    assert.strictEqual(byId['empty'].hidden, false);
+    assert.strictEqual(byId['tasks'].hidden, true);
+    byId['mode'].children[0].click();
+    assert.strictEqual(root.dataset.view, 'task');
+    assert.strictEqual(byId['tasks'].hidden, false);
+    // 鍵盤方向鍵在三項之間循環
+    byId['mode'].dispatchEvent({ type: 'keydown', key: 'ArrowLeft', preventDefault() {} });
+    assert.strictEqual(SEo.state.mode, 'native');
+  }
+
+  // 1c. 實機媒體依 /api/status 的 media_available 動態渲染，沒有的檔案不渲染也不請求
+  {
+    const none = [undefined, { video: false, pet: false, card: false }, {}];
+    for (const m of none) {
+      const e = runEnv(false, m);
+      for (let i = 0; i < 6; i++) await flush();
+      assert.strictEqual(e.dom.byId['native-media'].hidden, true, 'no media must hide the whole block');
+      assert.strictEqual(e.dom.byId['native-media'].children.length, 0);
+      assert.strictEqual(e.fetched.some(u => u.includes('/assets/media')), false);
+      assert.strictEqual(e.consoleErrors.length, 0);
+    }
+    const all = runEnv(false, { video: true, pet: true, card: true });
+    for (let i = 0; i < 6; i++) await flush();
+    const box = all.dom.byId['native-media'];
+    assert.strictEqual(box.hidden, false);
+    assert.strictEqual(box.children.length, 3);
+    const vid = box.children[0].children[0];
+    assert.strictEqual(vid.tagName, 'VIDEO');
+    assert.strictEqual(vid.controls, true);
+    assert.strictEqual(vid.preload, 'metadata');
+    assert.strictEqual(vid.getAttribute('playsinline'), '');
+    assert.strictEqual(vid.poster, '/assets/media/native-pet.png');
+    assert.strictEqual(vid.children[0].tagName, 'SOURCE');
+    assert.strictEqual(vid.children[0].src, '/assets/media/native-plugin.mp4');
+    assert.strictEqual(vid.children[0].type, 'video/mp4');
+    const imgs = box.children.slice(1).map(f => f.children[0]);
+    assert.deepStrictEqual(imgs.map(i => i.tagName), ['IMG', 'IMG']);
+    assert.deepStrictEqual(imgs.map(i => i.src), ['/assets/media/native-pet.png', '/assets/media/native-card.png']);
+    assert.ok(imgs.every(i => i.alt.length > 6), 'screenshots need explicit alt');
+    // 只有部分存在就只顯示有的；沒有截圖時影片不帶 poster
+    const part = runEnv(false, { video: true, card: true });
+    for (let i = 0; i < 6; i++) await flush();
+    const pb = part.dom.byId['native-media'];
+    assert.strictEqual(pb.children.length, 2);
+    assert.strictEqual(pb.children[0].children[0].poster, undefined, 'no pet screenshot means no poster');
+    assert.strictEqual(pb.children[1].children[0].src, '/assets/media/native-card.png');
+    // 實際載入失敗（檔案在狀態查詢後被移走）時拿掉該圖卡，全拿掉就收起整塊
+    const gone = runEnv(false, { card: true });
+    for (let i = 0; i < 6; i++) await flush();
+    const gb = gone.dom.byId['native-media'];
+    assert.strictEqual(gb.hidden, false);
+    gb.children[0].children[0].dispatchEvent({ type: 'error' });
+    assert.strictEqual(gb.children.length, 0);
+    assert.strictEqual(gb.hidden, true);
+  }
+
   // 2. 純靜態備援模式＋進站開場氣泡＋TUI 整數格 Canvas 尺寸檢查
   const st = runEnv(true);
   for (let i = 0; i < 12; i++) await flush();
@@ -1349,6 +1460,9 @@ const flush = () => new Promise(r => setTimeout(r, 20));
   assert.ok(st.loadedImages.every(u => u.startsWith('./assets/characters/default/keshin/parts/')), 'all part images must use relative ./assets/ URLs');
   assert.strictEqual(st.dom.byId['pet-bubble'].hidden, false, 'opening presence bubble must appear on boot');
   assert.ok(st.dom.byId['pet-bubble-text'].textContent.includes('右下角'), 'opening greeting should ground presence in bottom-right');
+  assert.strictEqual(st.fetched.some(u => u.includes('/assets/media')), false, 'static mode must never request live media');
+  assert.strictEqual(st.dom.byId['native-media'].hidden, true);
+  assert.strictEqual(st.dom.byId['native-media'].children.length, 0);
   assert.strictEqual(st.sandbox.window.SE.pet.skinKind(), 'parts');
   assert.strictEqual(st.sandbox.window.SE.pet.setSkin('tui'), 'tui');
   const stTuiCanvas = st.dom.byId['pet-tui'].children.find(c => c.tagName === 'CANVAS');

@@ -1,10 +1,9 @@
-/* 觀察者紀錄抽屜：預設收合，分頁一預設只顯示人讀精簡紀錄，底層除錯資訊收進折疊 <details>；
-   分頁二說明本機原生 Go 桌寵 */
+/* 觀察者紀錄抽屜：預設收合，預設只顯示人讀精簡紀錄，底層除錯資訊收進折疊 <details> */
 (function () {
   'use strict';
   var SE = (window.SE = window.SE || {});
   var $ = function (id) { return document.getElementById(id); };
-  var drawer, opener, scrim, getSession, getToken, getSessionGen, getStaticSnapshot, reqSeq = 0, renderedSid = '', renderedGen = -1, lastKind = 'orb';
+  var drawer, opener, scrim, getSession, getToken, getSessionGen, getStaticSnapshot, reqSeq = 0, renderedSid = '', renderedGen = -1;
   var timeline = [];
   var EMPTY_MSG = '還沒有判定軌跡，完成一個任務後會出現在這裡';
 
@@ -19,13 +18,6 @@
     main_agent: '主 Agent 決定',
     user: '使用者要求',
     shared: '共同決定'
-  };
-  var SKIN_TEXT = {
-    tui: 'TUI 字符，同源半塊字符格',
-    orb: '極簡狀態圓點（圖檔未載入）',
-    custom: '你上傳的自訂圖片',
-    frames: '2D 動態，角色包差分圖',
-    parts: '2D 動態，角色包分件'
   };
 
   function row(dl, k, v) {
@@ -268,8 +260,7 @@
     drawer.inert = false;
     scrim.hidden = false;
     opener.setAttribute('aria-expanded', 'true');
-    var activeTab = drawer.querySelector('[role="tab"][aria-selected="true"]') || $('tab-trace');
-    if (activeTab) activeTab.focus();
+    $('log-close').focus();
     refresh();
   }
   function close() {
@@ -279,20 +270,6 @@
     scrim.hidden = true;
     opener.setAttribute('aria-expanded', 'false');
     opener.focus();
-  }
-
-  function selectTab(which) {
-    ['trace', 'native'].forEach(function (k) {
-      var on = k === which;
-      $('tab-' + k).setAttribute('aria-selected', String(on));
-      $('tab-' + k).tabIndex = on ? 0 : -1;
-      $('panel-' + k).hidden = !on;
-    });
-  }
-
-  function setSkinKind(kind) {
-    lastKind = kind || lastKind;
-    $('native-skin').textContent = '網頁版目前使用' + (SKIN_TEXT[lastKind] || SKIN_TEXT.orb);
   }
 
   function init(opts) {
@@ -316,18 +293,10 @@
         }
       }
     });
-    $('tab-trace').addEventListener('click', function () { selectTab('trace'); });
-    $('tab-native').addEventListener('click', function () { selectTab('native'); });
-    $('tab-trace').parentNode.addEventListener('keydown', function (e) {
-      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
-      var next = $('tab-trace').getAttribute('aria-selected') === 'true' ? 'native' : 'trace';
-      selectTab(next); $('tab-' + next).focus();
-    });
-    setSkinKind(lastKind);
   }
 
   SE.drawer = {
     init: init, open: open, close: close, refresh: refresh, reset: reset,
-    setSkinKind: setSkinKind, record: record, updateStatus: updateStatus
+    record: record, updateStatus: updateStatus
   };
 })();

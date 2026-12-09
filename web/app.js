@@ -26,7 +26,9 @@
 
   function renderEmpty() {
     var has = $('thread').children.length > 0;
-    $('empty').hidden = has;
+    var isNative = state.mode === 'native';
+    $('native').hidden = !isNative;
+    $('empty').hidden = has || isNative;
     $('tasks').hidden = state.mode !== 'task';
     var hint = $('chat-hint');
     var fallback = $('chat-fallback');
@@ -70,6 +72,7 @@
   SE.setMode = function (mode) {
     if (state.busy) return;
     state.mode = mode;
+    document.documentElement.dataset.view = mode;
     radio($('mode'), 'mode', mode);
     SE.thread.clear(); SE.flow.resetPet();
     renderEmpty();
@@ -89,7 +92,7 @@
   function submit() {
     var input = $('composer-input');
     var msg = input.value.trim();
-    if (!msg || state.busy) return;
+    if (!msg || state.busy || state.mode === 'native') return;
     if (state.mode === 'task') {
       if (!state.live) {
         $('chat-hint').hidden = false;
@@ -122,7 +125,7 @@
   SE.applySkin = function (k, persist) {
     k = k === 'tui' ? 'tui' : '2d';
     radio($('skin'), 'skin', k);
-    SE.drawer.setSkinKind(SE.pet.setSkin(k));
+    SE.pet.setSkin(k);
     if (persist !== false && SE.custom) SE.custom.saveSkin(k);
   };
 
@@ -144,6 +147,7 @@
 
   function boot() {
     state = SE.state;
+    document.documentElement.dataset.view = state.mode;
     SE.thread.init();
     SE.flowInit();
     SE.pet.init({ onOpen: function () { SE.flow.onPetOpen(); } });
@@ -186,6 +190,7 @@
     } else {
       initPromise = Promise.all([SE.api('/api/status'), SE.api('/api/scenarios'), SE.api('/api/character')]).then(function (r) {
         state.live = !!(r[0].ok && r[0].data.live_chat_enabled);
+        if (r[0].ok && SE.native) SE.native.renderMedia(r[0].data.media_available);
         state.scenarios = r[1].ok ? r[1].data.scenarios || [] : [];
         var manifest = r[2].ok ? r[2].data : null;
         renderTasks(); renderEmpty();
@@ -193,7 +198,6 @@
       });
     }
     initPromise.then(function () {
-      SE.drawer.setSkinKind(SE.pet.skinKind());
       if (!state.observer) {
         SE.pet.setSleeping(true);
       } else if (!state.busy && !state.signal && !$('thread').children.length) {

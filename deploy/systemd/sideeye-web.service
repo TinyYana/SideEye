@@ -30,6 +30,7 @@ RestrictSUIDSGID=true
 LockPersonality=true
 ReadWritePaths=/var/lib/sideeye-web
 # 即時對話會啟動真實 omp 子程序；子程序繼承以上限制（沒有家目錄、私有 /tmp、只能寫 /var/lib/sideeye-web）。
+# 實機媒體目錄 /var/lib/sideeye-web/media（SIDEEYE_WEB_MEDIA_DIR）同樣落在 ReadWritePaths 之內，服務只讀不寫。
 # 工作根目錄 /var/lib/sideeye-web/sessions 由程式自行建立（0700），每個 session 一次性子目錄，關閉或逾時即刪除。
 
 [Install]

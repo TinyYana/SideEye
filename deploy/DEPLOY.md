@@ -48,6 +48,7 @@ Edit `/etc/sideeye-web/sideeye-web.env` to review the production security and bu
 - `SIDEEYE_WEB_USAGE_STATE_PATH=/var/lib/sideeye-web/usage.json`
 - Optional `LLM_API_KEY`, plus `LLM_BASE_URL` (default `https://api.openai.com/v1`) and `LLM_MODEL` (default `gpt-6-luna`) for any OpenAI-compatible endpoint; leave `LLM_API_KEY` unset for keyless replay-only mode
 - `SIDEEYE_WEB_OMP_BIN=/usr/local/bin/omp` and `SIDEEYE_WEB_WORK_DIR=/var/lib/sideeye-web/sessions` for the real omp live path (see section 1.5; `SIDEEYE_WEB_GO_BIN` if `go` is not on the service PATH)
+- Optional `SIDEEYE_WEB_MEDIA_DIR=/var/lib/sideeye-web/media` (absolute path, inside `ReadWritePaths`) for the Desktop plugin tab's real-device media. Only three filenames are ever served at `/assets/media/{name}`: `native-plugin.mp4` (`video/mp4`, supports HTTP `Range`), `native-pet.png` and `native-card.png` (`image/png`). Symlinks and anything else return 404. `/api/status` reports `media_available` as `{video, pet, card}`, checked on every request, so dropping a file in takes effect without a restart; a file that is absent is simply not rendered, never an empty box. `--check-env` prints `media_dir=`.
 
 > **Cloudflare (`SIDEEYE_WEB_TRUST_CF_HEADER`) 安全限制**：預設必須維持 `SIDEEYE_WEB_TRUST_CF_HEADER=false`。**只有在 Origin 防火牆／Authenticated Origin Pulls 已確保僅接受 Cloudflare 連線來源後，才可啟用 `SIDEEYE_WEB_TRUST_CF_HEADER=true`**，否則外部繞過 CDN 直連或代理鏈未隔離時可能偽造 `CF-Connecting-IP`。
 
@@ -111,6 +112,9 @@ curl -sS -X POST https://sideeye.tinyyana.com/api/chat \
 curl -sS --no-buffer -X POST 'https://sideeye.tinyyana.com/api/chat?stream=1' \
   -H 'Content-Type: application/json' \
   -d '{"message":"Fix the failing test in the inventory package"}'
+
+# 7. Desktop plugin media (only when SIDEEYE_WEB_MEDIA_DIR holds the files): expect 206 with Content-Range through Nginx
+curl -sS -o /dev/null -D - -H 'Range: bytes=0-15' https://sideeye.tinyyana.com/assets/media/native-plugin.mp4
 ```
 
 ### Verification Checklist
@@ -118,6 +122,7 @@ curl -sS --no-buffer -X POST 'https://sideeye.tinyyana.com/api/chat?stream=1' \
 - `/healthz` returns `{"status":"ok"}` with security headers (`Content-Security-Policy`, `X-Content-Type-Options`, `X-Frame-Options`).
 - `/api/status` reports `live_chat_enabled`, `live_chat_available`, and `quota` without exposing API keys, filesystem paths, or visitor IPs.
 - `/api/replay` executes all three scenarios without an API key.
+- `/api/status` includes `media_available`; with the three files in `SIDEEYE_WEB_MEDIA_DIR` it is all `true`, and the Range request in step 7 returns `206 Partial Content`. Any other filename under `/assets/media/` returns 404.
 - `/api/chat` returns normal `live_sandbox` JSON when enabled, or graceful `degraded` JSON (`no_api_key`, `ip_quota_exceeded`, `global_quota_exceeded`, `campaign_budget_exceeded`, `campaign_calls_exceeded`) with `suggest_replay: true` and zero 500 error pages.
 - `/api/status` shows `mode: live_omp` only when omp, the key and the work dir are all usable; otherwise `replay_fallback`.
 - After a live turn, `ls /var/lib/sideeye-web/sessions` shows one directory per open session and nothing after the session closes, idles out or the service stops; `pgrep -a omp` is empty once no turn is running.

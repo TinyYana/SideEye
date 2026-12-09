@@ -132,6 +132,7 @@ func CheckEnv(getenv func(string) string, out io.Writer) error {
 	_, _ = fmt.Fprintf(out, "mode=%s\n", mode)
 	_, _ = fmt.Fprintf(out, "omp_bin=%s\n", ompBinState)
 	_, _ = fmt.Fprintf(out, "work_dir=%s\n", workDirState)
+	_, _ = fmt.Fprintf(out, "media_dir=%s\n", mediaDirState(cfg, &warnings))
 	_, _ = fmt.Fprintf(out, "addr=%s\n", cfg.Addr)
 	_, _ = fmt.Fprintf(out, "usage_state=%s\n", usageState)
 	_, _ = fmt.Fprintf(out, "campaign_budget_usd=%s\n", budgetSummary)
@@ -206,4 +207,17 @@ func probeOmpWorkRoot(root string) error {
 	_ = probe.Close()
 	_ = os.Remove(name)
 	return nil
+}
+
+// mediaDirState 回報實機媒體目錄狀態與三個約定檔名的到位情況；選填，缺檔只警告不失敗。
+func mediaDirState(cfg Config, warnings *[]string) string {
+	if cfg.MediaDir == "" {
+		return "unset (desktop plugin page shows no media)"
+	}
+	srv := &Server{cfg: cfg}
+	m := srv.mediaAvailable()
+	if !m.Video && !m.Pet && !m.Card {
+		*warnings = append(*warnings, "SIDEEYE_WEB_MEDIA_DIR 已設定，但找不到 native-plugin.mp4、native-pet.png、native-card.png 任何一個一般檔案")
+	}
+	return fmt.Sprintf("configured (video=%t pet=%t card=%t)", m.Video, m.Pet, m.Card)
 }
