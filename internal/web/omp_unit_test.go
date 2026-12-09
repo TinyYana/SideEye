@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/TinyYana/SideEye/internal/provider"
 )
 
 // 本機代理：只認 session 憑證、只放行固定路徑，真實金鑰只出現在送往上游的請求。
@@ -184,5 +187,99 @@ func TestDiffSnapshotsReportsRealChanges(t *testing.T) {
 	}
 	if kinds["a.go"] != "modified" || kinds["new.go"] != "added" || kinds["gone.txt"] != "deleted" || len(diffs) != 3 {
 		t.Errorf("unexpected diffs: %v", kinds)
+	}
+}
+
+// LLM_MODEL 可能換成任何 OpenAI-compatible 模型（含 org/model 這種帶斜線的名稱）。
+// omp 只送 models.yml 的固定 id，代理必須把它改寫成設定值，其餘 JSON 欄位與 SSE 串流不能受影響。
+func TestOmpProxyForwardsConfiguredModel(t *testing.T) {
+	const realKey = "real-upstream-key-model-rewrite"
+	for _, model := range []string{provider.DefaultModel, "my-model", "vendor/model-x"} {
+		t.Run(strings.NewReplacer("/", "_", ":", "_").Replace(model), func(t *testing.T) {
+			got := make(chan map[string]json.RawMessage, 1)
+			var gotPath string
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotPath = r.URL.Path
+				var fields map[string]json.RawMessage
+				if err := json.NewDecoder(r.Body).Decode(&fields); err != nil {
+					http.Error(w, "bad body", http.StatusBadRequest)
+					return
+				}
+				got <- fields
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: one\n\n")
+				w.(http.Flusher).Flush()
+				_, _ = io.WriteString(w, "data: two\n\n")
+			}))
+			defer upstream.Close()
+
+			p, err := newOmpProxy(NewOmpUpstream(upstream.URL+"/v1", model, realKey))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Close()
+			key, counter := p.register()
+
+			payload := `{"model":"` + ompModelID + `","messages":[{"role":"user","content":"hi"}],"stream":true,"x-extra":{"n":1}}`
+			req, _ := http.NewRequest(http.MethodPost, strings.TrimSuffix(p.baseURL(), "/v1")+"/v1/chat/completions", strings.NewReader(payload))
+			req.Header.Set("Authorization", "Bearer "+key)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			stream, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("proxy status = %d", resp.StatusCode)
+			}
+			if gotPath != "/v1/chat/completions" {
+				t.Errorf("upstream path = %q", gotPath)
+			}
+			if !strings.Contains(string(stream), "data: one") || !strings.Contains(string(stream), "data: two") {
+				t.Errorf("SSE chunks lost: %q", stream)
+			}
+			if counter.Load() != 1 {
+				t.Errorf("counter = %d, want 1", counter.Load())
+			}
+
+			fields := <-got
+			if name := string(fields["model"]); name != `"`+model+`"` {
+				t.Errorf("upstream model = %s, want %q", name, model)
+			}
+			var want map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(payload), &want); err != nil {
+				t.Fatal(err)
+			}
+			name, _ := json.Marshal(model)
+			want["model"] = name
+			wantJSON, _ := json.Marshal(want)
+			gotJSON, _ := json.Marshal(fields)
+			if string(gotJSON) != string(wantJSON) {
+				t.Errorf("forwarded body changed:\ngot  %s\nwant %s", gotJSON, wantJSON)
+			}
+
+			// omp 先問模型清單時也要看到同一個設定值。
+			req, _ = http.NewRequest(http.MethodGet, strings.TrimSuffix(p.baseURL(), "/v1")+"/v1/models", nil)
+			req.Header.Set("Authorization", "Bearer "+key)
+			resp, err = http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			var list struct {
+				Data []struct {
+					ID string `json:"id"`
+				} `json:"data"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
+				t.Fatal(err)
+			}
+			if len(list.Data) != 1 || list.Data[0].ID != model {
+				t.Errorf("/v1/models = %+v, want id %q", list.Data, model)
+			}
+		})
 	}
 }

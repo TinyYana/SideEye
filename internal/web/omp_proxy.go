@@ -1,16 +1,19 @@
 package web
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -51,7 +54,7 @@ type ompProxy struct {
 }
 
 func newOmpProxy(up *OmpUpstream) (*ompProxy, error) {
-	if up == nil || up.apiKey == "" {
+	if up == nil || up.apiKey == "" || strings.TrimSpace(up.Model) == "" {
 		return nil, errors.New("缺少上游模型設定")
 	}
 	target, err := url.Parse(strings.TrimRight(up.BaseURL, "/"))
@@ -100,6 +103,24 @@ func newOmpProxy(up *OmpUpstream) (*ompProxy, error) {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
+				return
+			}
+			http.Error(w, "invalid request body", http.StatusBadRequest)
+			return
+		}
+		rewritten, err := rewriteChatModel(raw, p.model)
+		if err != nil {
+			http.Error(w, "invalid request body", http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(rewritten))
+		r.ContentLength = int64(len(rewritten))
+		r.Header.Set("Content-Length", strconv.Itoa(len(rewritten)))
 		counter.Add(1)
 		rp.ServeHTTP(w, r)
 	})
@@ -118,6 +139,25 @@ func newOmpProxy(up *OmpUpstream) (*ompProxy, error) {
 
 // baseURL 是寫進 omp models.yml 的本機位址。
 func (p *ompProxy) baseURL() string { return fmt.Sprintf("http://%s/v1", p.ln.Addr().String()) }
+
+// rewriteChatModel 把 outbound JSON 的 model 換成設定的 LLM_MODEL。
+// omp 只認 models.yml 的固定 id，這裡是最後一道關口；其餘欄位以 RawMessage 原樣保留，
+// 模型字串再經過 json.Marshal，換成含斜線（org/model）或其他字元的名稱都不會壞。
+func rewriteChatModel(body []byte, model string) ([]byte, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return nil, err
+	}
+	if fields == nil {
+		return nil, errors.New("請求 body 必須是 JSON 物件")
+	}
+	name, err := json.Marshal(model)
+	if err != nil {
+		return nil, err
+	}
+	fields["model"] = name
+	return json.Marshal(fields)
+}
 
 // register 為一個 session 發放憑證，回傳憑證與請求計數器（供預算對帳：請求數大於已回報 usage 數代表有未計量花費）。
 func (p *ompProxy) register() (string, *atomic.Int64) {

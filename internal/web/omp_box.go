@@ -155,6 +155,7 @@ func copyOmpTemplate(dst string) error {
 
 // writeModelsConfig 寫入隔離的 models.yml：baseUrl 指向本機反向代理，apiKey 是 session 專屬的隨機憑證，
 // 真實的上游金鑰只存在於 sideeye-web 行程內，omp 與它啟動的任何子程序都看不到。
+// omp 只認這裡的固定 id；實際送往上游的 model 由 omp_proxy 改寫成設定的 LLM_MODEL。
 // cost 與 usage.go 使用同一組保守單價，讓 omp 的 --max-cost 與預算帳一致。
 func (b *ompBox) writeModelsConfig(proxyBaseURL, sessionKey string) error {
 	cfg := fmt.Sprintf(`providers:

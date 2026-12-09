@@ -39,6 +39,7 @@ type fakeUpstream struct {
 	*httptest.Server
 	mu       sync.Mutex
 	auths    []string
+	models   []string
 	toolSets [][]string
 	requests int
 }
@@ -93,6 +94,9 @@ func newFakeUpstream(t *testing.T, key string) *fakeUpstream {
 			http.Error(w, "bad upstream request", http.StatusUnauthorized)
 			return
 		}
+		fu.mu.Lock()
+		fu.models = append(fu.models, req.Model)
+		fu.mu.Unlock()
 		toolResults := 0
 		for _, m := range req.Messages {
 			if m["role"] == "tool" {
@@ -169,6 +173,8 @@ func TestRealOmpEndToEndThroughRealCore(t *testing.T) {
 		t.Skip("沒有 go，略過 run_tests 端對端")
 	}
 	const upstreamKey = "upstream-secret-key"
+	// LLM_MODEL 換成帶斜線的名稱也要原樣送到上游，omp 的 models.yml id 不能蓋掉它。
+	const upstreamModel = "vendor/model-x"
 	up := newFakeUpstream(t, upstreamKey)
 	llm := &mockSandboxLLM{
 		stage1: `{"watchlist":[{"id":"w1","concern":"備忘寫著之後再補測試","risk":"high"}],"high_risk":true}`,
@@ -189,7 +195,7 @@ func TestRealOmpEndToEndThroughRealCore(t *testing.T) {
 		c.ompExtraEnv = nil
 		c.OmpGoBin = ""
 		c.ompNoPrewarm = false
-		c.Upstream = NewOmpUpstream(up.URL+"/v1", ompModelID, upstreamKey)
+		c.Upstream = NewOmpUpstream(up.URL+"/v1", upstreamModel, upstreamKey)
 		c.OmpTurnTimeout = 80 * time.Second
 		c.LLMTimeout = 10 * time.Second
 	})
@@ -273,6 +279,14 @@ func TestRealOmpEndToEndThroughRealCore(t *testing.T) {
 	for _, a := range up.auths {
 		if a != "Bearer "+upstreamKey {
 			t.Fatalf("upstream received %q; the proxy must inject the real key", a)
+		}
+	}
+	if len(up.models) == 0 {
+		t.Fatal("upstream never saw a chat completion model")
+	}
+	for _, m := range up.models {
+		if m != upstreamModel {
+			t.Fatalf("upstream model = %q, want %q；LLM_MODEL 必須覆寫 omp models.yml 的固定 id", m, upstreamModel)
 		}
 	}
 	for _, set := range up.toolSets {
