@@ -52,6 +52,9 @@ type AnonymousStats struct {
 	Feedback  map[string]int64 `json:"feedback"`
 }
 
+// testRunnerFactory 只供測試以替身回合執行器取代真實 omp；正式程式碼永遠是 nil。
+var testRunnerFactory func(cfg Config, m *sandboxManager) turnRunner
+
 // Server 封裝公開體驗殼的 HTTP handler、限流器、沙盒會話管理與匿名統計。
 type Server struct {
 	cfg           Config
@@ -112,6 +115,20 @@ func NewServer(cfg Config) (*Server, error) {
 	visitors := newVisitorStore(cfg.MaxVisitors, cfg.SessionTTL)
 	sandbox := newSandboxManager(cfg, visitors)
 	visitors.onEvict = sandbox.evictByToken
+	logger := slog.New(slog.NewJSONHandler(cfg.LogWriter, nil))
+	switch {
+	case cfg.OmpBin != "":
+		rt, err := newOmpRuntime(cfg, sandbox, logger)
+		if err != nil {
+			// 設定錯誤不讓整站起不來：記錄原因（不含金鑰與路徑）後降級到免金鑰回放。
+			logger.Warn("omp_runtime_disabled", slog.String("reason", err.Error()))
+		} else if rt != nil {
+			rt.extraEnv = cfg.ompExtraEnv
+			sandbox.runner = rt
+		}
+	case testRunnerFactory != nil && cfg.LLM != nil && !cfg.noTestRunner:
+		sandbox.runner = testRunnerFactory(cfg, sandbox)
+	}
 	s := &Server{
 		cfg:           cfg,
 		lightLimiter:  NewMinuteLimiter(cfg.ReplayPerMinLimit * 2),
@@ -124,7 +141,7 @@ func NewServer(cfg Config) (*Server, error) {
 		replaySem:     make(chan struct{}, cfg.ReplayMaxConcurrency),
 		sandbox:       sandbox,
 		origins:       origins,
-		logger:        slog.New(slog.NewJSONHandler(cfg.LogWriter, nil)),
+		logger:        logger,
 		feedbackCount: map[string]int64{
 			"archive":        0,
 			"knew_this":      0,
@@ -141,6 +158,9 @@ func NewServer(cfg Config) (*Server, error) {
 func (s *Server) Close() {
 	if s.sandbox != nil {
 		s.sandbox.Close()
+		if rt, ok := s.sandbox.runner.(*ompRuntime); ok {
+			rt.Close()
+		}
 	}
 	if s.limiter != nil {
 		_ = s.limiter.Close()
@@ -418,13 +438,19 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	persistBroken := s.limiter.IsPersistBroken()
 	minLiveReserve := 0.0
 	if !s.cfg.DisableCampaignBudget {
-		minLiveReserve = TurnCostUpperBoundUSD(s.cfg.AgentMaxTokens, s.cfg.MaxInputRunes, 256, false)
+		if cb, ok := s.sandbox.runner.(costBounder); ok {
+			minLiveReserve = cb.turnCostUpperBound(false)
+		} else {
+			minLiveReserve = TurnCostUpperBoundUSD(s.cfg.AgentMaxTokens, s.cfg.MaxInputRunes, 256, false)
+		}
 	}
 	campaignDenial := s.limiter.CampaignDenial(now, minLiveReserve)
-	liveAvailable := s.cfg.LLM != nil && !snap.CampaignExhausted && !persistBroken && campaignDenial == QuotaAllowed
+	liveAvailable := s.cfg.LLM != nil && s.sandbox.runner != nil && !snap.CampaignExhausted && !persistBroken && campaignDenial == QuotaAllowed
 	degradedReason := ""
 	if s.cfg.LLM == nil {
 		degradedReason = "no_api_key"
+	} else if s.sandbox.runner == nil {
+		degradedReason = "no_omp"
 	} else if persistBroken || campaignDenial == QuotaPersistFailed {
 		degradedReason = string(QuotaPersistFailed)
 	} else if snap.CampaignBudgetExceeded || campaignDenial == QuotaCampaignBudgetExceeded {
@@ -432,7 +458,12 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	} else if snap.CampaignCallsExceeded || campaignDenial == QuotaCampaignCallsExceeded {
 		degradedReason = string(QuotaCampaignCallsExceeded)
 	}
+	mode := "replay_fallback"
+	if liveAvailable {
+		mode = "live_omp"
+	}
 	payload := map[string]any{
+		"mode":                mode,
 		"live_chat_enabled":   liveAvailable,
 		"live_chat_available": liveAvailable,
 		"max_input_runes":     s.cfg.MaxInputRunes,
@@ -543,7 +574,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.runLiveTurn(w, r, liveTurn{sessionID: sessionID, msg: msg, voice: voice, observe: resolveObserve(req.SideEyeEnabled, req.Observe)})
+	s.runLiveTurn(w, r, liveTurn{sessionID: sessionID, msg: msg, voice: voice, observe: resolveObserve(req.SideEyeEnabled, req.Observe), stream: r.URL.Query().Get("stream") == "1"})
 }
 
 type liveTurn struct {
@@ -552,6 +583,7 @@ type liveTurn struct {
 	voice       string
 	observe     bool
 	remediation bool
+	stream      bool // ?stream=1：以 NDJSON 即時串流事件，最後一行是 done
 }
 
 // runLiveTurn 是自由對話與補修共用的回合流程：先唯讀確認輪數，再扣配額，最後才建立或取得會話並執行。
@@ -592,6 +624,22 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 		return
 	}
 
+	if s.sandbox.runner == nil {
+		setLogMeta(w, "degraded", "no_omp")
+		writeJSON(w, http.StatusOK, ChatTurnResponse{
+			Mode:           "degraded",
+			Degraded:       true,
+			DegradedReason: "no_omp",
+			Message:        "即時主代理尚未啟用，請改試免金鑰示範劇本回放",
+			SuggestReplay:  true,
+			SessionID:      sessionID,
+			SessionToken:   existingTok,
+			TurnsMax:       s.cfg.SessionMaxTurns,
+			Quota:          s.limiter.Snapshot(ip, now),
+		})
+		return
+	}
+
 	// 唯讀檢查既有會話是否已達輪數上限：不建立新會話、不開 SQLite、不驅逐他人，也不白扣每日配額。
 	if turnsUsed, exists := s.sandbox.sessionTurns(sessionID, now); exists && turnsUsed >= s.cfg.SessionMaxTurns {
 		setLogMeta(w, "degraded", "session_limit_exceeded")
@@ -611,9 +659,33 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 	}
 
 	// 配額核准與全階段成本上界預留必須早於 getOrCreate，避免併發超賣或超額 IP 建立 SQLite 擠掉他人會話。
+	// 真實 omp 行程很重（單一行程數百 MB），併發名額滿了就直接降級，不排隊、也不白扣每日配額。
+	if sl, ok := s.sandbox.runner.(slotLimiter); ok {
+		release, got := sl.tryAcquire()
+		if !got {
+			setLogMeta(w, "degraded", "omp_busy")
+			writeJSON(w, http.StatusTooManyRequests, ChatTurnResponse{
+				Mode:           "degraded",
+				Degraded:       true,
+				DegradedReason: "omp_busy",
+				Message:        "即時主代理目前都在忙，請稍後再試，或先體驗免金鑰示範劇本回放",
+				SuggestReplay:  true,
+				SessionID:      sessionID,
+				SessionToken:   existingTok,
+				TurnsMax:       s.cfg.SessionMaxTurns,
+				Quota:          s.limiter.Snapshot(ip, now),
+			})
+			return
+		}
+		defer release()
+	}
 	reserveUSD := 0.0
 	if !s.cfg.DisableCampaignBudget {
-		reserveUSD = TurnCostUpperBoundUSD(s.cfg.AgentMaxTokens, s.cfg.MaxInputRunes, len(msg), lt.observe)
+		if cb, ok := s.sandbox.runner.(costBounder); ok {
+			reserveUSD = cb.turnCostUpperBound(lt.observe)
+		} else {
+			reserveUSD = TurnCostUpperBoundUSD(s.cfg.AgentMaxTokens, s.cfg.MaxInputRunes, len(msg), lt.observe)
+		}
 	}
 	quota, denial, settleTurn, err := s.limiter.AllowAndConsumeTurn(ip, now, reserveUSD)
 	if err != nil {
@@ -678,12 +750,13 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 	}
 	defer sess.release()
 	turnCtx := withTurnMeter(r.Context(), meter)
-	resp, err := s.sandbox.runTurn(turnCtx, sess, msg, voice, lt.observe, lt.remediation)
+	sw := newTurnStream(w, lt.stream, s.turnWriteWindow())
+	resp, err := s.sandbox.runner.runTurn(turnCtx, sess, msg, voice, lt.observe, lt.remediation, sw.emit)
 	s.sandbox.touch(sess.id, s.cfg.Now().UTC())
 	settleOnce()
 	if err != nil {
 		setLogMeta(w, "degraded", "upstream_unavailable")
-		writeJSON(w, http.StatusOK, ChatTurnResponse{
+		sw.finish(http.StatusOK, ChatTurnResponse{
 			Mode:           "degraded",
 			Degraded:       true,
 			DegradedReason: "upstream_unavailable",
@@ -714,7 +787,7 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 			status = http.StatusTooManyRequests
 		}
 		setLogMeta(w, "degraded", resp.DegradedReason)
-		writeJSON(w, status, resp)
+		sw.finish(status, resp)
 		return
 	}
 
@@ -722,7 +795,7 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 	s.liveTurnCount++
 	s.statsMu.Unlock()
 	setLogMeta(w, resp.Mode, "")
-	writeJSON(w, http.StatusOK, resp)
+	sw.finish(http.StatusOK, resp)
 }
 
 func quotaDenialMessage(denial QuotaDenial) string {

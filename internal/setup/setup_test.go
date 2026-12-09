@@ -632,3 +632,21 @@ func TestCodexBackupFailurePreservesHooks(t *testing.T) {
 		}
 	}
 }
+
+// Web 體驗殼用 -e 掛載的原始碼必須與 sideeye setup 安裝的是同一份，並且帶 transcript_path。
+func TestOMPExtensionSourceMatchesInstalledAndCarriesTranscriptPath(t *testing.T) {
+	home := t.TempDir()
+	if _, err := SideEyeOMPExtension(home, false); err != nil {
+		t.Fatal(err)
+	}
+	installed, err := os.ReadFile(filepath.Join(home, "agent", "extensions", "sideeye-omp.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(installed) != string(OMPExtensionSource()) {
+		t.Fatal("OMPExtensionSource differs from the installed extension")
+	}
+	if !strings.Contains(string(installed), "transcript_path") || !strings.Contains(string(installed), "getSessionFile") {
+		t.Fatal("extension must report transcript_path from getSessionFile")
+	}
+}

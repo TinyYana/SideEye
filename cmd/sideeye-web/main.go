@@ -84,7 +84,10 @@ func runArgs(args []string, getenv func(string) string, stderr io.Writer) int {
 
 	mode := "replay-only"
 	if cfg.LLM != nil {
-		mode = "replay+sandbox"
+		mode = "replay_fallback"
+		if _, _, ompErr := web.CheckOmpEnv(cfg); ompErr == nil && cfg.OmpBin != "" {
+			mode = "live_omp"
+		}
 	}
 	fmt.Fprintf(stderr, "sideeye-web: 監聽 http://%s（mode=%s, ip_limit=%d/day, global_limit=%d/day）\n",
 		ln.Addr().String(), mode, cfg.IPDailyLimit, cfg.GlobalDailyLimit)

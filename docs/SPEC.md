@@ -244,7 +244,7 @@ Stage 2 輸出欄位：`status`、`tag`、`attribution`、`severity`、`mood`、
 ### 5.3 Adapter 2：OhMyPi（`omp`）
 
 - 擴充檔 `~/.omp/agent/extensions/sideeye-omp.ts`（該目錄可能已有 Orca 的 extension，檔名不衝突）；寫入同樣只在使用者執行 `sideeye setup` 時發生，且只新增或更新自己的檔案。路徑以 `OMP_HOME` 優先，未設定才退回 `~/.omp`；既有同檔名但不是 SideEye 標記開頭的檔案一律拒絕覆寫。
-- fire-and-forget `node:http` request，連線＋回應總期限 150 ms，任何失敗靜默吞掉。從 `runtime.json` 讀位址與 token。
+- fire-and-forget `node:http` request，連線＋回應總期限 150 ms，任何失敗靜默吞掉。從 `runtime.json` 讀位址與 token。事件帶 `transcript_path`（取自 omp 的 `getSessionFile()`，取不到就省略該欄位），讓 Core 讀到真實 `.jsonl`。公開 Web 體驗殼用 `-e` 直接掛載同一份擴充原始碼（`setup.OMPExtensionSource()`），不安裝到 `~/.omp`。omp 行程結束時最後的 `turn_stop` 與 `session_end` 可能因 150 ms 期限送不出去；要求每回合必有 `turn_stop` 的宿主（例如 Web 橋接層）需自行補送。
 - OMP 的 JSONL 在正規化成稽核日誌之前，先濾掉 `type="custom"` 的狀態列；`tool_execution_start` 等列不推進步數，因為同一呼叫已由 `type="message"` 的 `toolCall` 記錄。`[STEP k]` 的編號與 Stage 2 的步數計數都在過濾之後計算。`type="message"` 的 assistant `content[].toolCall`（`name`、`arguments`）正規化為工具呼叫步驟，`role="toolResult"`（舊版 `role="tool"`）正規化為工具結果步驟，其餘文字訊息保留為訊息步驟；同一列若有多個 `toolCall` 合併成一個步驟，維持一列一個指紋。同樣用第 5.2 的 offset 規則增量讀取。
 - 擴充的路徑解析與 Go 側一致：`SIDEEYE_HOME` 優先於 `~/.sideeye`，runtime 支援 TCP 與 `unix:` UDS；`node:http` 不跟隨重新導向，並以 `setTimeout` + `req.destroy` 加上涵蓋連線與回應的 150 ms 絕對總期限。
 
@@ -322,7 +322,7 @@ Claude Code（已於 5.3.1 實作）、Antigravity、Custom Bot API 都走同一
 ```
 cmd/sideeye/            子命令路由（emit、serve、eval、setup、tui-preview、ledger、桌寵常駐）
 cmd/sideeye-web/        公開 Web 體驗殼獨立入口，只單向引用 internal/web
-internal/web/           公開 Web 體驗殼 HTTP 伺服器：劇本回放、零工具沙盒代理、回饋 API、限流
+internal/web/           公開 Web 體驗殼 HTTP 伺服器：劇本回放、真實 omp 子程序橋接（一次性工作目錄、本機金鑰代理）、回饋 API、限流
 web/                    零打包依賴單頁前端與 embed.FS
 internal/protocol/      事件與 runtime.json 型別、SessionSource 與背景過濾
 internal/server/        本機事件伺服器：loopback／UDS、Bearer Token、請求上限
@@ -347,7 +347,7 @@ internal/spike/windowprobe/ 透明穿透與 Panel 焦點 Spike，M2 落地後清
 assets/characters/      角色包
 ```
 
-依賴方向：`cmd/sideeye-web` 引用 `internal/web`，`internal/web` 單向引用 `audit`、`observer`、`pipeline`、`provider`、`pet`、`protocol`、`jsonx`、`assets` 與 `web`，`cmd/sideeye` 不得反向引用 `cmd/sideeye-web`、`internal/web`、`web` 這三個路徑；`gui` 引用 `ledger`、`observer`、`pet`，並且是唯一引用 mygo 與 mygoui 的內部套件（`scripts/harness-lint.sh` 強制 Web 殼、`pet`、`ledger`、`observer`、`pipeline`、`eval` 的依賴樹不含它們）；`ledger` 引用 `observer`、`lockfile`、`sqliteuri`；`pipeline` 引用 `audit`、`observer`、`provider`、`pet`、`protocol`、`adapter`、`jsonl`；`eval` 引用 `audit`、`observer`、`pipeline`、`pet`、`protocol`、`provider`；`observer` 引用 `jsonx`、`pet`（mood 列舉）與 `provider`；`protocol` 只引用 `jsonx`，`pet` 引用 `jsonx` 與 `assets`；`server`、`adapter` 引用 `protocol`；`jsonx` 與 `assets` 不引用其他內部套件。
+依賴方向：`cmd/sideeye-web` 引用 `internal/web`，`internal/web` 單向引用 `audit`、`observer`、`pipeline`、`provider`、`pet`、`protocol`、`jsonx`、`lockfile`、`server`、`setup`、`assets` 與 `web`，`cmd/sideeye` 不得反向引用 `cmd/sideeye-web`、`internal/web`、`web` 這三個路徑；`gui` 引用 `ledger`、`observer`、`pet`，並且是唯一引用 mygo 與 mygoui 的內部套件（`scripts/harness-lint.sh` 強制 Web 殼、`pet`、`ledger`、`observer`、`pipeline`、`eval` 的依賴樹不含它們）；`ledger` 引用 `observer`、`lockfile`、`sqliteuri`；`pipeline` 引用 `audit`、`observer`、`provider`、`pet`、`protocol`、`adapter`、`jsonl`；`eval` 引用 `audit`、`observer`、`pipeline`、`pet`、`protocol`、`provider`；`observer` 引用 `jsonx`、`pet`（mood 列舉）與 `provider`；`protocol` 只引用 `jsonx`，`pet` 引用 `jsonx` 與 `assets`；`server`、`adapter` 引用 `protocol`；`jsonx` 與 `assets` 不引用其他內部套件。
 
 ## 8. 里程碑
 

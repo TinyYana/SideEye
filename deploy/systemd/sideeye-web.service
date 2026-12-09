@@ -12,6 +12,9 @@ StateDirectoryMode=0750
 EnvironmentFile=/etc/sideeye-web/sideeye-web.env
 ExecStartPre=/usr/local/bin/sideeye-web --check-env
 ExecStart=/usr/local/bin/sideeye-web
+# 停止時 sideeye-web 先收掉所有 omp 行程群組；KillMode=control-group 兜底，確保不留孤兒。
+KillMode=control-group
+TimeoutStopSec=20s
 Restart=on-failure
 RestartSec=5s
 
@@ -26,6 +29,8 @@ ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
 ReadWritePaths=/var/lib/sideeye-web
+# 即時對話會啟動真實 omp 子程序；子程序繼承以上限制（沒有家目錄、私有 /tmp、只能寫 /var/lib/sideeye-web）。
+# 工作根目錄 /var/lib/sideeye-web/sessions 由程式自行建立（0700），每個 session 一次性子目錄，關閉或逾時即刪除。
 
 [Install]
 WantedBy=multi-user.target

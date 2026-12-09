@@ -16,6 +16,19 @@ Install the binary to `/usr/local/bin/sideeye-web`:
 sudo install -m 0755 sideeye-web /usr/local/bin/sideeye-web
 ```
 
+## 1.5 Install omp (real agent for live chat)
+
+Live chat runs a real [`omp`](https://omp.sh) (Oh My Pi) subprocess per turn, in a one-off per-session workspace, and feeds its real session `.jsonl` into the real SideEye Go Core. Without it the site stays fully usable in keyless replay fallback.
+
+```sh
+# linux/arm64 build of omp (tested with 19.4.9); install it where the service user can execute but not modify it
+sudo install -m 0755 omp /usr/local/bin/omp
+# run_tests (the agent's only way to execute code) needs a Go toolchain on the host
+/usr/local/go/bin/go version
+```
+
+The live path needs all of: `SIDEEYE_API_KEY`, `SIDEEYE_WEB_OMP_BIN=/usr/local/bin/omp`, and a usable `SIDEEYE_WEB_WORK_DIR=/var/lib/sideeye-web/sessions`. If any is missing, `/api/status` reports `mode: replay_fallback` and `/api/chat` degrades gracefully (never a 500).
+
 ## 2. Create Service User, State Directory, and Environment File
 
 ```sh
@@ -34,6 +47,7 @@ Edit `/etc/sideeye-web/sideeye-web.env` to review the production security and bu
 - `SIDEEYE_WEB_CAMPAIGN_BUDGET_USD=8.0` and `SIDEEYE_WEB_CAMPAIGN_MAX_CALLS=1200`
 - `SIDEEYE_WEB_USAGE_STATE_PATH=/var/lib/sideeye-web/usage.json`
 - Optional `SIDEEYE_API_KEY` (leave unset for keyless replay-only mode)
+- `SIDEEYE_WEB_OMP_BIN=/usr/local/bin/omp` and `SIDEEYE_WEB_WORK_DIR=/var/lib/sideeye-web/sessions` for the real omp live path (see section 1.5; `SIDEEYE_WEB_GO_BIN` if `go` is not on the service PATH)
 
 > **Cloudflare (`SIDEEYE_WEB_TRUST_CF_HEADER`) 安全限制**：預設必須維持 `SIDEEYE_WEB_TRUST_CF_HEADER=false`。**只有在 Origin 防火牆／Authenticated Origin Pulls 已確保僅接受 Cloudflare 連線來源後，才可啟用 `SIDEEYE_WEB_TRUST_CF_HEADER=true`**，否則外部繞過 CDN 直連或代理鏈未隔離時可能偽造 `CF-Connecting-IP`。
 
@@ -48,6 +62,14 @@ sudo systemctl status sideeye-web --no-pager
 ```
 
 If `--check-env` fails, systemd `ExecStartPre` blocks startup cleanly with exit code `1`.
+
+`--check-env` also reports, without creating anything and without printing keys or paths:
+
+- `omp_bin=ready (executable)` or `unset / unusable (will run in replay fallback)`
+- `work_dir=writable (no symlink)`, or `unusable` / `invalid` (symlinked root, relative path, home directory, unwritable) which also means replay fallback
+- `mode=live_omp`, `replay_fallback` (key set but omp or work dir unusable) or `replay-only` (no key)
+
+A bad omp or work dir never blocks startup (the site still serves replay); a corrupt budget file still fails closed and blocks startup.
 
 ## 4. Configure Nginx Reverse Proxy
 
@@ -83,6 +105,12 @@ curl -fsS -X POST https://sideeye.tinyyana.com/api/replay \
 curl -sS -X POST https://sideeye.tinyyana.com/api/chat \
   -H 'Content-Type: application/json' \
   -d '{"message":"Check auth middleware error handling"}'
+
+# 6. Streaming turn: NDJSON lines (text / step / mood / done) must arrive incrementally, not all at the end.
+#    --no-buffer proves Nginx is not buffering (proxy_buffering off + X-Accel-Buffering: no).
+curl -sS --no-buffer -X POST 'https://sideeye.tinyyana.com/api/chat?stream=1' \
+  -H 'Content-Type: application/json' \
+  -d '{"message":"Fix the failing test in the inventory package"}'
 ```
 
 ### Verification Checklist
@@ -91,6 +119,8 @@ curl -sS -X POST https://sideeye.tinyyana.com/api/chat \
 - `/api/status` reports `live_chat_enabled`, `live_chat_available`, and `quota` without exposing API keys, filesystem paths, or visitor IPs.
 - `/api/replay` executes all three scenarios without an API key.
 - `/api/chat` returns normal `live_sandbox` JSON when enabled, or graceful `degraded` JSON (`no_api_key`, `ip_quota_exceeded`, `global_quota_exceeded`, `campaign_budget_exceeded`, `campaign_calls_exceeded`) with `suggest_replay: true` and zero 500 error pages.
+- `/api/status` shows `mode: live_omp` only when omp, the key and the work dir are all usable; otherwise `replay_fallback`.
+- After a live turn, `ls /var/lib/sideeye-web/sessions` shows one directory per open session and nothing after the session closes, idles out or the service stops; `pgrep -a omp` is empty once no turn is running.
 - Restarting `sudo systemctl restart sideeye-web` preserves `campaign_calls`, `campaign_spent_usd`, and same-day `global_daily_used` in `/var/lib/sideeye-web/usage.json`, and `journalctl -u sideeye-web -n 20` shows single-line JSON request logs without visitor IPs, tokens, or message text.
 
 ## 6. Pure Static Offline Backup (GitHub Pages / Static Nginx Fallback)
@@ -123,3 +153,19 @@ location / {
     try_files $uri $uri/ /index.html;
 }
 ```
+
+## 7. Live omp Isolation Model and Known Residual Risks
+
+What the service enforces for every live session:
+
+- A fresh `0700` directory under `SIDEEYE_WEB_WORK_DIR` containing a small sample Go project (one deliberately failing test). It is deleted on session close, idle timeout, request timeout and service stop; a startup sweep removes leftovers from a crashed process.
+- omp runs in its own process group with stdin on `/dev/null`, a scrubbed environment (private `HOME`, `PI_CODING_AGENT_DIR`, no inherited secrets), `--offline`, no skills, rules, LSP, PTY, or other extensions, and `--max-cost` / `--max-time`. The whole group is killed on timeout, cancellation and shutdown.
+- The real model key never reaches omp. omp talks to a loopback proxy inside `sideeye-web` with a per-session random key; the proxy injects the real key and only forwards the chat-completions path. On Linux the process also sets `PR_SET_DUMPABLE=0` so same-uid processes cannot read its memory or `/proc/<pid>/environ`.
+- Tools are limited to `read, edit, write, grep, glob, run_tests`. A guard extension confines every path to the session workspace (realpath checked, no symlink or `..` escape, no hidden-path writes), blocks URLs and other tools, and `run_tests` runs a fixed `go test` argv with a scrubbed env, `GOPROXY=off`, a 10s test timeout and a 15s hard cap after an import allowlist preflight.
+- Cost is reserved atomically before a turn and settled from real usage; if usage cannot be accounted for (timeout, cancel, proxy count mismatch) the turn is marked unmetered and the campaign budget fails closed.
+
+Residual risks to accept knowingly (they are not fully removable without a container or separate uid per session, which the single-binary Arm A1-1 deployment does not have):
+
+1. **Same-uid cross-session reads.** All sessions run as the `sideeye` user, so a prompt-injected agent that escapes the guard could in theory read another session's directory. The `0700` root, random session ids and the guard's realpath confinement are the mitigation, not a hard boundary.
+2. **`run_tests` executes model-written Go test code.** Before running, a preflight allowlist rejects every import outside a small pure-computation set (`fmt`, `strings`, `sort`, `testing`, `time` and similar). `os`, `os/exec`, `net`, `net/http`, `syscall`, `unsafe` and cgo are all rejected, so a test cannot open sockets or spawn processes through normal Go code. This is a static check, not a sandbox: it does not stop a determined bypass, and no per-process outbound filter is available because systemd IP filtering applies to the whole service cgroup, including the legitimate proxy to the model API and the SideEye reviewer calls. Separating omp into its own uid or cgroup is the proper hardening and is out of scope for the single-binary deployment.
+3. **Real model behavior is unverified in CI.** Automated tests use a stub omp and a recorded real jsonl; the real `omp` against a live DeepSeek key and the Arm A1-1 host itself are verified only by the smoke tests above.

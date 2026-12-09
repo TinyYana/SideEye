@@ -372,7 +372,7 @@ func TestLiveRemediateRunsRealTurnWithinQuotaAndTurnCap(t *testing.T) {
 	rec := doJSONWithHeaders(t, srv, http.MethodPost, "/api/remediate", map[string]string{"session_id": testSID, "voice": "mentor"}, auth)
 	var fix ChatTurnResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &fix)
-	if rec.Code != http.StatusOK || !fix.Remediation || !fix.Converged || fix.Signal != nil || len(fix.SimulatedSteps) != 1 || fix.TurnsUsed != 2 {
+	if rec.Code != http.StatusOK || !fix.Remediation || !fix.Converged || fix.Signal != nil || len(fix.Steps) != 1 || fix.TurnsUsed != 2 {
 		t.Fatalf("remediation = %d %+v", rec.Code, fix)
 	}
 	if fix.Quota.IPRemaining != 1 {

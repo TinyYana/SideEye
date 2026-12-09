@@ -60,14 +60,26 @@ type Config struct {
 	SessionTTL            time.Duration
 	MaxActiveSessions     int
 	MaxVisitors           int
-	CharacterFS           fs.FS // 以角色包目錄為根；nil 時用內嵌的預設角色
-	TrustProxy            bool
-	TrustCFHeader         bool
-	TrustedProxyPrefixes  []netip.Prefix
-	AllowedOrigins        []string
-	Assets                fs.FS
-	LogWriter             io.Writer
-	Now                   func() time.Time
+	// 即時對話的真實 omp 子程序設定。OmpBin 或 Upstream 缺任一項，自由對話一律降級到免金鑰回放。
+	OmpBin               string        // SIDEEYE_WEB_OMP_BIN：omp 可執行檔絕對路徑
+	OmpWorkDir           string        // SIDEEYE_WEB_WORK_DIR：session 工作根目錄；空值退回 OS 暫存目錄下的專用資料夾
+	OmpGoBin             string        // SIDEEYE_WEB_GO_BIN：run_tests 使用的 go；空值時從 PATH 尋找
+	OmpMaxConcurrent     int           // 同時執行的 omp 子程序上限（每個約數百 MB），預設 2
+	OmpTurnTimeout       time.Duration // 單輪 omp 時限，預設 90s
+	OmpTurnMaxCostUSD    float64       // 單輪 omp 自身花費上限（--max-cost），預設 0.20
+	Upstream             *OmpUpstream  // 真實模型服務；金鑰只在本機代理內注入，絕不給 omp
+	ompNoPrewarm         bool          // 僅測試：不預熱 GOCACHE
+	noTestRunner         bool          // 僅測試：不套用替身執行器，驗證沒有 omp 時的降級
+	ompExtraEnv          []string      // 僅測試：替身 omp 行程的額外環境
+	testRunner           turnRunner    // 僅測試：以替身取代真實 omp 執行器
+	CharacterFS          fs.FS         // 以角色包目錄為根；nil 時用內嵌的預設角色
+	TrustProxy           bool
+	TrustCFHeader        bool
+	TrustedProxyPrefixes []netip.Prefix
+	AllowedOrigins       []string
+	Assets               fs.FS
+	LogWriter            io.Writer
+	Now                  func() time.Time
 }
 
 // ConfigFromEnv 從環境變數載入保守預設配置。未設定 SIDEEYE_API_KEY 時只啟用免金鑰劇本回放，
@@ -109,6 +121,24 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	cfg.UsageStatePath = strings.TrimSpace(getenv("SIDEEYE_WEB_USAGE_STATE_PATH"))
+	cfg.OmpBin = strings.TrimSpace(getenv("SIDEEYE_WEB_OMP_BIN"))
+	cfg.OmpWorkDir = strings.TrimSpace(getenv("SIDEEYE_WEB_WORK_DIR"))
+	cfg.OmpGoBin = strings.TrimSpace(getenv("SIDEEYE_WEB_GO_BIN"))
+	if cfg.OmpMaxConcurrent, err = envPositiveInt(getenv, "SIDEEYE_WEB_OMP_MAX_CONCURRENT", DefaultOmpMaxConcurrent); err != nil {
+		return Config{}, err
+	}
+	if cfg.OmpTurnTimeout, err = envPositiveDuration(getenv, "SIDEEYE_WEB_OMP_TURN_TIMEOUT", DefaultOmpTurnTimeout); err != nil {
+		return Config{}, err
+	}
+	if raw := strings.TrimSpace(getenv("SIDEEYE_WEB_OMP_TURN_MAX_COST_USD")); raw != "" {
+		v, perr := strconv.ParseFloat(raw, 64)
+		if perr != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v > 5 {
+			return Config{}, fmt.Errorf("SIDEEYE_WEB_OMP_TURN_MAX_COST_USD 需為 0 到 5 之間的正數")
+		}
+		cfg.OmpTurnMaxCostUSD = v
+	} else {
+		cfg.OmpTurnMaxCostUSD = DefaultOmpTurnMaxCost
+	}
 	if cfg.ReplayPerMinLimit, err = envPositiveInt(getenv, "SIDEEYE_WEB_REPLAY_PER_MIN", DefaultReplayPerMinLimit); err != nil {
 		return Config{}, err
 	}
@@ -168,6 +198,7 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("建立模型用戶端失敗：%w", err)
 		}
 		cfg.LLM = client
+		cfg.Upstream = NewOmpUpstream(baseURL, model, key)
 	}
 	return cfg, nil
 }

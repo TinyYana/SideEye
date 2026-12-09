@@ -18,6 +18,10 @@ import (
 //go:embed omp_extension.ts
 var ompExtension string
 
+// OMPExtensionSource 回傳 sideeye setup 掛載的同一份 OMP 擴充原始碼，
+// 供公開 Web 體驗殼把它以 -e 載入隔離的 omp 子程序，避免複製出漂移副本。
+func OMPExtensionSource() []byte { return []byte(ompExtension) }
+
 // HookFormPrefix 是 SideEye 專屬的穩定識別標記。認領只做前綴完全比對，不做子字串搜尋。
 const HookFormPrefix = ": sideeye-hook-form=1;"
 

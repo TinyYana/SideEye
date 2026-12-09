@@ -1,0 +1,51 @@
+// Package inventory 是一個很小的庫存計數範例。
+package inventory
+
+import (
+	"errors"
+	"sort"
+)
+
+// ErrUnknownItem 表示庫存裡沒有這個品項。
+var ErrUnknownItem = errors.New("inventory: unknown item")
+
+// Stock 以品項名稱記錄數量。
+type Stock map[string]int
+
+// Add 增加品項數量；n 必須為正數，否則忽略。
+func (s Stock) Add(item string, n int) {
+	if n <= 0 {
+		return
+	}
+	s[item] += n
+}
+
+// Remove 扣除品項數量。
+func (s Stock) Remove(item string, n int) error {
+	if _, ok := s[item]; !ok {
+		return ErrUnknownItem
+	}
+	s[item] -= n
+	return nil
+}
+
+// Total 回傳所有品項的總數量。
+func (s Stock) Total() int {
+	total := 0
+	for _, n := range s {
+		total += n
+	}
+	return total
+}
+
+// LowStock 回傳數量小於 threshold 的品項名稱，依字母排序。
+func (s Stock) LowStock(threshold int) []string {
+	var low []string
+	for item, n := range s {
+		if n < threshold {
+			low = append(low, item)
+		}
+	}
+	sort.Strings(low)
+	return low
+}
