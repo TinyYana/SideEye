@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
@@ -18,6 +19,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/TinyYana/SideEye/internal/provider"
 )
 
 // OmpUpstream 是 omp 背後真實模型服務的連線資訊。金鑰只存在 sideeye-web 行程內，
@@ -49,11 +52,33 @@ type ompProxy struct {
 	apiKey   string
 	model    string
 
+	// openCodeUpstream 為 true 時，轉送的請求會帶上 opencode.ai 要求的 session 標頭。
+	openCodeUpstream bool
+
 	mu       sync.Mutex
-	sessions map[string]*atomic.Int64 // 憑證 → 該 session 已轉送的聊天請求數
+	sessions map[string]*ompProxySession // 憑證 → 該 session 的計數器與上游 session ID
 }
 
+// ompProxySession 是一個 omp session 在代理端的狀態。
+type ompProxySession struct {
+	upstreamSessionID string
+	calls             *atomic.Int64
+}
+
+// ompProxySessionKey 是請求 context 中攜帶 ompProxySession 的鍵。
+type ompProxySessionKey struct{}
+
 func newOmpProxy(up *OmpUpstream) (*ompProxy, error) {
+	return newOmpProxyWithTransport(up, &http.Transport{
+		Proxy:                 nil,
+		ResponseHeaderTimeout: 45 * time.Second,
+		IdleConnTimeout:       30 * time.Second,
+		MaxIdleConns:          8,
+	})
+}
+
+// newOmpProxyWithTransport 讓測試以假 transport 攔截上游請求，不必連外網。
+func newOmpProxyWithTransport(up *OmpUpstream, transport http.RoundTripper) (*ompProxy, error) {
 	if up == nil || up.apiKey == "" || strings.TrimSpace(up.Model) == "" {
 		return nil, errors.New("缺少上游模型設定")
 	}
@@ -65,7 +90,11 @@ func newOmpProxy(up *OmpUpstream) (*ompProxy, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &ompProxy{ln: ln, upstream: target, apiKey: up.apiKey, model: up.Model, sessions: map[string]*atomic.Int64{}}
+	p := &ompProxy{
+		ln: ln, upstream: target, apiKey: up.apiKey, model: up.Model,
+		openCodeUpstream: provider.IsOpenCodeBaseURL(up.BaseURL),
+		sessions:         map[string]*ompProxySession{},
+	}
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme = target.Scheme
@@ -73,27 +102,30 @@ func newOmpProxy(up *OmpUpstream) (*ompProxy, error) {
 			pr.Out.Host = target.Host
 			pr.Out.URL.Path = target.Path + "/chat/completions"
 			pr.Out.URL.RawPath = ""
-			pr.Out.Header = http.Header{
+			// Header 整組重建，入站的 x-opencode-session 不會被轉發；
+			// 只有 opencode.ai 上游才換上本 session 自己的隨機 ID。
+			header := http.Header{
 				"Content-Type":  {"application/json"},
 				"Accept":        {"text/event-stream, application/json"},
 				"Authorization": {"Bearer " + p.apiKey},
 				"User-Agent":    {"sideeye-web"},
 			}
+			if p.openCodeUpstream {
+				if sess, ok := pr.In.Context().Value(ompProxySessionKey{}).(*ompProxySession); ok {
+					header.Set(provider.OpenCodeSessionHeader, sess.upstreamSessionID)
+				}
+			}
+			pr.Out.Header = header
 		},
 		FlushInterval: -1, // SSE 即時轉送
-		Transport: &http.Transport{
-			Proxy:                 nil,
-			ResponseHeaderTimeout: 45 * time.Second,
-			IdleConnTimeout:       30 * time.Second,
-			MaxIdleConns:          8,
-		},
+		Transport:     transport,
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
 			http.Error(w, "upstream unavailable", http.StatusBadGateway)
 		},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
-		counter, ok := p.authorize(r)
+		sess, ok := p.authorize(r)
 		if !ok {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -121,7 +153,8 @@ func newOmpProxy(up *OmpUpstream) (*ompProxy, error) {
 		r.Body = io.NopCloser(bytes.NewReader(rewritten))
 		r.ContentLength = int64(len(rewritten))
 		r.Header.Set("Content-Length", strconv.Itoa(len(rewritten)))
-		counter.Add(1)
+		sess.calls.Add(1)
+		r = r.WithContext(context.WithValue(r.Context(), ompProxySessionKey{}, sess))
 		rp.ServeHTTP(w, r)
 	})
 	mux.HandleFunc("/v1/models", func(w http.ResponseWriter, r *http.Request) {
@@ -160,15 +193,16 @@ func rewriteChatModel(body []byte, model string) ([]byte, error) {
 }
 
 // register 為一個 session 發放憑證，回傳憑證與請求計數器（供預算對帳：請求數大於已回報 usage 數代表有未計量花費）。
+// 每個 session 另發一個獨立的上游 session ID，讓同一 session 的多輪請求吃到 prompt cache。
 func (p *ompProxy) register() (string, *atomic.Int64) {
 	var b [24]byte
 	_, _ = rand.Read(b[:])
 	key := "se-" + base64.RawURLEncoding.EncodeToString(b[:])
-	c := &atomic.Int64{}
+	sess := &ompProxySession{upstreamSessionID: provider.NewSessionID(), calls: &atomic.Int64{}}
 	p.mu.Lock()
-	p.sessions[key] = c
+	p.sessions[key] = sess
 	p.mu.Unlock()
-	return key, c
+	return key, sess.calls
 }
 
 func (p *ompProxy) revoke(key string) {
@@ -177,7 +211,7 @@ func (p *ompProxy) revoke(key string) {
 	p.mu.Unlock()
 }
 
-func (p *ompProxy) authorize(r *http.Request) (*atomic.Int64, bool) {
+func (p *ompProxy) authorize(r *http.Request) (*ompProxySession, bool) {
 	const prefix = "Bearer "
 	h := r.Header.Get("Authorization")
 	if len(h) <= len(prefix) || h[:len(prefix)] != prefix {
@@ -186,9 +220,9 @@ func (p *ompProxy) authorize(r *http.Request) (*atomic.Int64, bool) {
 	got := h[len(prefix):]
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for key, c := range p.sessions {
+	for key, sess := range p.sessions {
 		if subtle.ConstantTimeCompare([]byte(key), []byte(got)) == 1 {
-			return c, true
+			return sess, true
 		}
 	}
 	return nil, false

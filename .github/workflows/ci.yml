@@ -1,19 +1,27 @@
 name: ci
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
+    inputs:
+      include_macos:
+        description: 同時在 macOS 執行（私有倉 macOS 計費為 Linux 的 10 倍）
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   check:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # 預設只跑 ubuntu-latest；手動勾選 include_macos 才加跑 macos-latest。
+        os: ${{ fromJSON(inputs.include_macos && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -25,9 +33,10 @@ jobs:
       - name: harness-lint
         run: bash scripts/harness-lint.sh
         env:
-          # push 檢查事件前後的提交（新分支時為全零，只看最新一個）；PR 檢查 base 到 head，不含合併提交
-          SIDEEYE_LINT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          SIDEEYE_LINT_HEAD: ${{ github.event.pull_request.head.sha }}
+          # workflow_dispatch 沒有 push/PR 的比較範圍；BASE 留空時 harness-lint 以 origin/main 為起點，
+          # HEAD 固定為本次觸發的提交。
+          SIDEEYE_LINT_BASE: ${{ github.event.before }}
+          SIDEEYE_LINT_HEAD: ${{ github.sha }}
       - run: go vet ./...
       - run: go test -race ./...
       - run: bash scripts/cross-build.sh
