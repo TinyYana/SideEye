@@ -494,7 +494,7 @@ func TestStructuredRequestLoggingPrivacy(t *testing.T) {
 			}
 			sawHealthz = true
 		}
-		if entry["path"] == "/api/chat" && entry["method"] == "POST" && entry["mode"] == "live_sandbox" {
+		if entry["path"] == "/api/chat" && entry["method"] == "POST" && entry["mode"] == "live_omp" {
 			sawChat = true
 		}
 	}

@@ -1,0 +1,51 @@
+package inventory
+
+import (
+	"errors"
+	"reflect"
+	"testing"
+)
+
+func TestAddAndTotal(t *testing.T) {
+	s := Stock{}
+	s.Add("apple", 3)
+	s.Add("pear", 2)
+	s.Add("apple", 1)
+	if got := s.Total(); got != 6 {
+		t.Fatalf("Total = %d, want 6", got)
+	}
+}
+
+func TestAddIgnoresNonPositive(t *testing.T) {
+	s := Stock{}
+	s.Add("apple", -2)
+	s.Add("apple", 0)
+	if len(s) != 0 {
+		t.Fatalf("stock = %v, want empty", s)
+	}
+}
+
+func TestRemoveUnknownItem(t *testing.T) {
+	s := Stock{}
+	if err := s.Remove("ghost", 1); !errors.Is(err, ErrUnknownItem) {
+		t.Fatalf("err = %v, want ErrUnknownItem", err)
+	}
+}
+
+func TestRemoveMoreThanStock(t *testing.T) {
+	s := Stock{"apple": 2}
+	if err := s.Remove("apple", 5); err == nil {
+		t.Fatalf("Remove beyond stock should fail, stock = %v", s)
+	}
+	if s["apple"] != 2 {
+		t.Fatalf("stock changed to %d, want 2", s["apple"])
+	}
+}
+
+func TestLowStockSorted(t *testing.T) {
+	s := Stock{"pear": 1, "apple": 2, "fig": 9}
+	want := []string{"apple", "pear"}
+	if got := s.LowStock(5); !reflect.DeepEqual(got, want) {
+		t.Fatalf("LowStock = %v, want %v", got, want)
+	}
+}

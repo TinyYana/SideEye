@@ -396,10 +396,25 @@ type mockSandboxLLM struct {
 	stage2   string
 	critic   string
 	hook     func(ctx context.Context, req provider.Request) (provider.Response, error, bool)
+	seen     []string
+}
+
+// callsWithPrefix 回報 system prompt 以 prefix 開頭的呼叫次數（例如 "SIDEEYE/STAGE2"）。
+func (m *mockSandboxLLM) callsWithPrefix(prefix string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, p := range m.seen {
+		if strings.HasPrefix(p, prefix) {
+			n++
+		}
+	}
+	return n
 }
 
 func (m *mockSandboxLLM) Complete(ctx context.Context, req provider.Request) (provider.Response, error) {
 	m.mu.Lock()
+	m.seen = append(m.seen, req.System)
 	delay := m.delay
 	failErr := m.failErr
 	agentOut := m.agentOut

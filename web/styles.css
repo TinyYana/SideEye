@@ -275,6 +275,10 @@ button[disabled] { opacity: 0.5; cursor: default; }
   .task { min-height: 56px; }
   .tool > summary { min-height: 44px; }
   .pet { right: 12px; bottom: 0; }
+  .pet { pointer-events: none; }
+  /* 外層透明區不攔截點擊（開場氣泡與 alert sticky 氣泡停留時才不會蓋住送出鈕），可互動的部分明確恢復 */
+  .pet-body, .bubble, .popover { pointer-events: auto; }
+  [data-sleeping="true"] .pet-body, [data-sleeping="true"] .bubble, [data-sleeping="true"] .popover { pointer-events: none; }
   .tui-pet { padding: 16px 3px 0; }
   .trace-debug > summary { min-height: 44px; }
   .bubble { max-width: min(240px, calc(100vw - 32px)); }

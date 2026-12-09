@@ -251,12 +251,20 @@ function post(type: string, event: unknown, ctx: unknown, extra: Fields): void {
   const fromEvent = text(eventRecord?.sessionId)
   const fromManager = typeof getSessionId === "function" ? String(getSessionId.call(manager)) : ""
   const cwd = text(ctxRecord?.cwd) || process.cwd()
+  const getSessionFile = manager?.getSessionFile
+  let transcript = ""
+  try {
+    transcript = typeof getSessionFile === "function" ? text(getSessionFile.call(manager)) : ""
+  } catch {
+    // 取不到 session 檔路徑就不帶 transcript_path，不影響宿主。
+  }
   const body = JSON.stringify({
     source: "omp",
     session_id: fromEvent || fromManager || String(process.pid),
     type: type,
     cwd: cwd,
     ts: new Date().toISOString(),
+    ...(transcript !== "" ? { transcript_path: transcript } : {}),
     ...extra,
   })
   const headers = {

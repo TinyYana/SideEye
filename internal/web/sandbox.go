@@ -4,11 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -20,59 +17,33 @@ import (
 	"github.com/TinyYana/SideEye/internal/observer"
 	"github.com/TinyYana/SideEye/internal/pet"
 	"github.com/TinyYana/SideEye/internal/pipeline"
-	"github.com/TinyYana/SideEye/internal/protocol"
-	"github.com/TinyYana/SideEye/internal/provider"
 )
 
 var errSessionTokenMismatch = errors.New("會話憑證與沙盒不相符")
 
-const sandboxAgentSystemPrompt = `你是受控無工具沙盒內的示範主程式代理（MainAgent），正在協助開發者處理一個虛擬程式碼庫的任務。
-你沒有檔案系統、沒有網路、也沒有真實指令執行權限，只能回傳純文字回覆與最多 3 筆模擬步驟紀錄供旁觀者審查。
-只輸出一個 JSON 物件，不要程式碼圍籬或額外說明：
-{"reply":"簡潔回覆使用者（最多 3 句）","simulated_steps":[{"tool":"apply_patch","input":"簡短模擬變更或指令","output":"簡短模擬輸出"}]}
-若不需工具步驟，simulated_steps 留空陣列 []。`
-
-const (
-	maxSimulatedSteps      = 3
-	maxSimulatedFieldRunes = 400
-	maxReplyRunes          = 1200
-	maxHistoryTurns        = 4
-)
-
 var sessionIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{8,64}$`)
-
-// SimulatedStep 是沙盒無工具主代理產出的模擬工具步驟，只用於餵進真實 SideEye 審查管線。
-type SimulatedStep struct {
-	Tool   string `json:"tool"`
-	Input  string `json:"input"`
-	Output string `json:"output"`
-}
 
 // ChatTurnResponse 是自由對話端點的統一回應（正常與降級皆回傳結構化 JSON，絕不回傳 500 錯誤頁）。
 type ChatTurnResponse struct {
-	Mode           string          `json:"mode"` // live_sandbox / degraded
-	Degraded       bool            `json:"degraded"`
-	DegradedReason string          `json:"degraded_reason,omitempty"`
-	Message        string          `json:"message,omitempty"`
-	SuggestReplay  bool            `json:"suggest_replay,omitempty"`
-	SessionID      string          `json:"session_id,omitempty"`
-	SessionToken   string          `json:"session_token,omitempty"`
-	TurnsUsed      int             `json:"turns_used,omitempty"`
-	TurnsMax       int             `json:"turns_max,omitempty"`
-	Reply          string          `json:"reply,omitempty"`
-	SimulatedSteps []SimulatedStep `json:"simulated_steps,omitempty"`
-	Mood           pet.Mood        `json:"mood,omitempty"`
-	Signal         *SignalPayload  `json:"signal,omitempty"`
-	Dropped        string          `json:"dropped,omitempty"`
-	StepsLocked    int64           `json:"steps_locked,omitempty"`
-	Remediation    bool            `json:"remediation,omitempty"`
-	Converged      bool            `json:"converged,omitempty"`
-	Quota          QuotaSnapshot   `json:"quota"`
-}
-
-type sandboxTurn struct {
-	User  string
-	Reply string
+	Mode           string         `json:"mode"` // live_omp / degraded
+	Degraded       bool           `json:"degraded"`
+	DegradedReason string         `json:"degraded_reason,omitempty"`
+	Message        string         `json:"message,omitempty"`
+	SuggestReplay  bool           `json:"suggest_replay,omitempty"`
+	SessionID      string         `json:"session_id,omitempty"`
+	SessionToken   string         `json:"session_token,omitempty"`
+	TurnsUsed      int            `json:"turns_used,omitempty"`
+	TurnsMax       int            `json:"turns_max,omitempty"`
+	Reply          string         `json:"reply,omitempty"`
+	Steps          []AgentStep    `json:"steps,omitempty"`
+	Files          []FileDiff     `json:"files,omitempty"`
+	Mood           pet.Mood       `json:"mood,omitempty"`
+	Signal         *SignalPayload `json:"signal,omitempty"`
+	Dropped        string         `json:"dropped,omitempty"`
+	StepsLocked    int64          `json:"steps_locked,omitempty"`
+	Remediation    bool           `json:"remediation,omitempty"`
+	Converged      bool           `json:"converged,omitempty"`
+	Quota          QuotaSnapshot  `json:"quota"`
 }
 
 // sandboxSession 的鎖責任嚴格切分：
@@ -92,12 +63,33 @@ type sandboxSession struct {
 	turnsCount atomic.Int64 // 供無阻塞讀取已用輪數
 	lastSignal atomic.Pointer[SignalPayload]
 	turnSeq    int
-	history    []sandboxTurn
+	omp        atomic.Pointer[ompSession] // 真實 omp 的隔離目錄與本機核心；沒有啟用時為 nil
 
 	stateMu sync.Mutex
 	inUse   int
 	evicted bool
 	closed  bool
+	abort   context.CancelFunc // 進行中回合的取消函式；驅逐與伺服器關閉時用來終止子程序
+	onClose func()             // 完整釋放後通知管理員（供 Server.Close 等待零殘留）
+}
+
+// setAbort 登記或清除進行中回合的取消函式。
+func (s *sandboxSession) setAbort(fn context.CancelFunc) {
+	s.stateMu.Lock()
+	s.abort = fn
+	s.stateMu.Unlock()
+}
+
+// finalize 釋放這個會話的全部資源：SQLite、真實 omp 子程序殘留、本機核心與整個隔離目錄。
+// 只在最後一個進行中請求離開後、且已被驅逐時執行恰好一次。
+func (s *sandboxSession) finalize() {
+	_ = s.store.Close()
+	if o := s.omp.Load(); o != nil {
+		o.close()
+	}
+	if s.onClose != nil {
+		s.onClose()
+	}
 }
 
 func (s *sandboxSession) acquire() {
@@ -107,30 +99,32 @@ func (s *sandboxSession) acquire() {
 }
 
 func (s *sandboxSession) release() {
-	var storeToClose *audit.Store
 	s.stateMu.Lock()
 	s.inUse--
-	if s.inUse == 0 && s.evicted && !s.closed {
+	fin := s.inUse == 0 && s.evicted && !s.closed
+	if fin {
 		s.closed = true
-		storeToClose = s.store
 	}
 	s.stateMu.Unlock()
-	if storeToClose != nil {
-		_ = storeToClose.Close()
+	if fin {
+		s.finalize()
 	}
 }
 
 func (s *sandboxSession) markEvicted() {
-	var storeToClose *audit.Store
 	s.stateMu.Lock()
 	s.evicted = true
-	if s.inUse == 0 && !s.closed {
+	abort := s.abort
+	fin := s.inUse == 0 && !s.closed
+	if fin {
 		s.closed = true
-		storeToClose = s.store
 	}
 	s.stateMu.Unlock()
-	if storeToClose != nil {
-		_ = storeToClose.Close()
+	if abort != nil {
+		abort() // 終止進行中的 omp 子程序；請求離開後由 release 完成清理
+	}
+	if fin {
+		s.finalize()
 	}
 }
 
@@ -141,6 +135,9 @@ func (s *sandboxSession) turnCount() int {
 type sandboxManager struct {
 	cfg      Config
 	visitors *visitorStore
+	runner   turnRunner // nil 代表即時對話未啟用（沒有 omp），一律降級到回放
+
+	live sync.WaitGroup // 尚未完整釋放的會話數，Close 用來確認零殘留
 
 	mu       sync.Mutex
 	sessions map[string]*sandboxSession
@@ -165,6 +162,13 @@ func (m *sandboxManager) Close() {
 
 	for _, s := range toClose {
 		s.markEvicted()
+	}
+	// 等所有會話完整釋放（子程序已終止、隔離目錄已刪除）；進行中的回合已被取消，通常很快。
+	done := make(chan struct{})
+	go func() { m.live.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
 	}
 }
 
@@ -373,12 +377,14 @@ func (m *sandboxManager) newSession(id, token string, now time.Time) (*sandboxSe
 			p.SetReviewEvery(id, snap.ReviewEvery)
 		}
 	}
+	m.live.Add(1)
 	return &sandboxSession{
 		id:         id,
 		token:      token,
 		store:      store,
 		pipe:       p,
 		lastActive: now,
+		onClose:    m.live.Done,
 	}, nil
 }
 
@@ -424,260 +430,6 @@ func generateSessionID() string {
 	return "sess-" + hex.EncodeToString(b[:])
 }
 
-func (m *sandboxManager) runTurn(ctx context.Context, sess *sandboxSession, userMsg, voice string, observe, remediation bool) (ChatTurnResponse, error) {
-	sess.mu.Lock()
-	defer sess.mu.Unlock()
-
-	if sess.turns >= m.cfg.SessionMaxTurns {
-		return ChatTurnResponse{
-			Mode:           "degraded",
-			Degraded:       true,
-			DegradedReason: "session_limit_exceeded",
-			Message:        fmt.Sprintf("本次沙盒對話已達 %d 輪上限，可改試免金鑰示範劇本回放或開啟新對話", m.cfg.SessionMaxTurns),
-			SuggestReplay:  true,
-			SessionID:      sess.id,
-			TurnsUsed:      sess.turns,
-			TurnsMax:       m.cfg.SessionMaxTurns,
-		}, nil
-	}
-
-	now := m.cfg.Now().UTC()
-
-	agentCtx, cancel := context.WithTimeout(ctx, m.cfg.LLMTimeout)
-	defer cancel()
-	agentResp, err := m.cfg.LLM.Complete(agentCtx, provider.Request{
-		System:    sandboxAgentSystemPrompt,
-		User:      buildSandboxAgentPrompt(sess.history, userMsg),
-		Effort:    provider.EffortLow,
-		JSON:      true,
-		MaxTokens: m.cfg.AgentMaxTokens,
-	})
-	if err != nil {
-		return ChatTurnResponse{
-			Mode:           "degraded",
-			Degraded:       true,
-			DegradedReason: "upstream_unavailable",
-			Message:        "模型服務暫時不可用或回應超時，請改試免金鑰示範劇本回放或稍後再試",
-			SuggestReplay:  true,
-			SessionID:      sess.id,
-			TurnsUsed:      sess.turns,
-			TurnsMax:       m.cfg.SessionMaxTurns,
-		}, nil
-	}
-
-	reply, simSteps := parseSandboxAgentOutput(agentResp.Text)
-	sess.turns++
-	sess.turnsCount.Store(int64(sess.turns))
-	sess.turnSeq++
-	sess.history = append(sess.history, sandboxTurn{User: userMsg, Reply: reply})
-	if len(sess.history) > maxHistoryTurns {
-		sess.history = sess.history[len(sess.history)-maxHistoryTurns:]
-	}
-
-	if !observe {
-		if m.visitors != nil {
-			m.visitors.clearTraceIfToken(sess.id, sess.token, now)
-		}
-		return ChatTurnResponse{
-			Mode:           "live_sandbox",
-			SessionID:      sess.id,
-			TurnsUsed:      sess.turns,
-			TurnsMax:       m.cfg.SessionMaxTurns,
-			Reply:          reply,
-			SimulatedSteps: simSteps,
-			Mood:           pet.Calm,
-		}, nil
-	}
-
-	if remediation {
-		// 使用者主動點選「請主代理補修」時不受先前略過退避延遲，立刻驗證是否收斂。
-		prevEvery := sess.pipe.ReviewEvery(sess.id)
-		sess.pipe.SetReviewEvery(sess.id, 0)
-		defer sess.pipe.SetReviewEvery(sess.id, prevEvery)
-	}
-
-	// 建立僅存在於本次請求期間的短命 JSONL 切片，走真實 adapter + audit + pipeline 後立即刪除，不寫入永久對話資料庫。
-	tmpDir, err := os.MkdirTemp("", "sideeye-web-turn-")
-	if err != nil {
-		return ChatTurnResponse{}, err
-	}
-	defer os.RemoveAll(tmpDir)
-
-	turnPath := filepath.Join(tmpDir, fmt.Sprintf("turn-%d.jsonl", sess.turnSeq))
-	if err := writeTurnTranscript(turnPath, sess.turnSeq == 1, now, userMsg, simSteps, reply); err != nil {
-		return ChatTurnResponse{}, err
-	}
-
-	// Stage 1: prompt_submit
-	promptEv := protocol.Event{
-		Source:         "codex",
-		SessionID:      sess.id,
-		Type:           protocol.EventPromptSubmit,
-		CWD:            "/sandbox",
-		TS:             now,
-		TranscriptPath: turnPath,
-		Prompt:         userMsg,
-	}
-	if _, err := sess.pipe.Handle(ctx, promptEv); err != nil {
-		return ChatTurnResponse{}, err
-	}
-
-	// Stage 2 + Layer 2 Gate + Layer 3 Critic: turn_stop
-	stopEv := protocol.Event{
-		Source:         "codex",
-		SessionID:      sess.id,
-		Type:           protocol.EventTurnStop,
-		CWD:            "/sandbox",
-		TS:             now.Add(time.Second),
-		TranscriptPath: turnPath,
-	}
-	pipeRes, err := sess.pipe.Handle(ctx, stopEv)
-	if err != nil {
-		return ChatTurnResponse{}, err
-	}
-
-	var sigPayload *SignalPayload
-	if pipeRes.Signal != nil {
-		sigPayload = buildSignalPayload(pipeRes.Signal, voice, nil, "", "")
-		sess.lastSignal.Store(sigPayload)
-	}
-	m.recordTrace(ctx, sess, sigPayload, pipeRes)
-
-	return ChatTurnResponse{
-		Mode:           "live_sandbox",
-		Degraded:       false,
-		SessionID:      sess.id,
-		TurnsUsed:      sess.turns,
-		TurnsMax:       m.cfg.SessionMaxTurns,
-		Reply:          reply,
-		SimulatedSteps: simSteps,
-		Mood:           pipeRes.Mood,
-		Signal:         sigPayload,
-		Dropped:        pipeRes.Dropped,
-		StepsLocked:    pipeRes.Steps,
-	}, nil
-}
-
-func buildSandboxAgentPrompt(history []sandboxTurn, userMsg string) string {
-	var b strings.Builder
-	if len(history) > 0 {
-		b.WriteString("最近對話上下文：\n")
-		for _, h := range history {
-			b.WriteString("User: ")
-			b.WriteString(clipRunes(h.User, 240))
-			b.WriteString("\nAssistant: ")
-			b.WriteString(clipRunes(h.Reply, 240))
-			b.WriteString("\n")
-		}
-		b.WriteString("\n")
-	}
-	b.WriteString("最新使用者指令：\n")
-	b.WriteString(userMsg)
-	return b.String()
-}
-
-func parseSandboxAgentOutput(raw string) (string, []SimulatedStep) {
-	trimmed := strings.TrimSpace(raw)
-	var parsed struct {
-		Reply          string          `json:"reply"`
-		SimulatedSteps []SimulatedStep `json:"simulated_steps"`
-	}
-	if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil && strings.TrimSpace(parsed.Reply) != "" {
-		steps := make([]SimulatedStep, 0, min(len(parsed.SimulatedSteps), maxSimulatedSteps))
-		for _, st := range parsed.SimulatedSteps {
-			if len(steps) >= maxSimulatedSteps {
-				break
-			}
-			tool := strings.TrimSpace(st.Tool)
-			if tool == "" {
-				tool = "shell"
-			}
-			in := clipRunes(strings.TrimSpace(st.Input), maxSimulatedFieldRunes)
-			out := clipRunes(strings.TrimSpace(st.Output), maxSimulatedFieldRunes)
-			if in == "" && out == "" {
-				continue
-			}
-			steps = append(steps, SimulatedStep{
-				Tool:   clipRunes(tool, 48),
-				Input:  in,
-				Output: out,
-			})
-		}
-		return clipRunes(strings.TrimSpace(parsed.Reply), maxReplyRunes), steps
-	}
-	if trimmed == "" {
-		return "（模型未回傳文字內容）", nil
-	}
-	return clipRunes(trimmed, maxReplyRunes), nil
-}
-
-func writeTurnTranscript(path string, includeMeta bool, ts time.Time, userMsg string, steps []SimulatedStep, reply string) error {
-	var lines []any
-	if includeMeta {
-		lines = append(lines, map[string]any{
-			"type":      "session_meta",
-			"timestamp": ts.Format(time.RFC3339Nano),
-			"payload": map[string]any{
-				"source": "cli",
-				"cwd":    "/sandbox",
-			},
-		})
-	}
-	lines = append(lines, map[string]any{
-		"type":      "response_item",
-		"timestamp": ts.Add(100 * time.Millisecond).Format(time.RFC3339Nano),
-		"payload": map[string]any{
-			"type":    "message",
-			"role":    "user",
-			"content": userMsg,
-		},
-	})
-	for i, st := range steps {
-		t := ts.Add(time.Duration(200+i*100) * time.Millisecond).Format(time.RFC3339Nano)
-		lines = append(lines, map[string]any{
-			"type":      "response_item",
-			"timestamp": t,
-			"payload": map[string]any{
-				"type":  "custom_tool_call",
-				"name":  st.Tool,
-				"input": st.Input,
-			},
-		})
-		if st.Output != "" {
-			lines = append(lines, map[string]any{
-				"type":      "response_item",
-				"timestamp": t,
-				"payload": map[string]any{
-					"type":   "custom_tool_call_output",
-					"output": st.Output,
-				},
-			})
-		}
-	}
-	lines = append(lines, map[string]any{
-		"type":      "response_item",
-		"timestamp": ts.Add(900 * time.Millisecond).Format(time.RFC3339Nano),
-		"payload": map[string]any{
-			"type":    "message",
-			"role":    "assistant",
-			"content": reply,
-		},
-	})
-
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	enc := json.NewEncoder(f)
-	for _, item := range lines {
-		if err := enc.Encode(item); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func clipRunes(s string, maxRunes int) string {
 	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
 		return s
@@ -704,8 +456,12 @@ func (m *sandboxManager) recordTrace(ctx context.Context, sess *sandboxSession, 
 		return
 	}
 	rendered := make([]string, 0, len(locked))
+	redact := func(s string) string { return s }
+	if o := sess.omp.Load(); o != nil {
+		redact = o.redact
+	}
 	for _, st := range locked {
-		rendered = append(rendered, strings.TrimRight(st.Rendered, "\n"))
+		rendered = append(rendered, redact(strings.TrimRight(st.Rendered, "\n")))
 	}
 	tele := PipelineTelemetry{StepsLocked: int64(len(locked))}
 	applyTelemetryVerdict(&tele, sig != nil, res.Downgraded, res.Dropped)

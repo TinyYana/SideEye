@@ -18,7 +18,7 @@
   SE.state = state;
 
   var KNEW = { gremlin: '哼，那你怎麼不早說', dry_wit: '好，這題記在你頭上', mentor: '很好，這題你已經掌握了' };
-  var HARD_STOP = { no_api_key: 1, session_limit_exceeded: 1, ip_quota_exceeded: 1, global_quota_exceeded: 1, campaign_budget_exceeded: 1, campaign_calls_exceeded: 1 };
+  var HARD_STOP = { no_api_key: 1, no_omp: 1, session_limit_exceeded: 1, ip_quota_exceeded: 1, global_quota_exceeded: 1, campaign_budget_exceeded: 1, campaign_calls_exceeded: 1 };
   var BACKOFF_STEPS = [6, 10, 16];
   var revealTimer = 0, revealCancel = null, observerEpoch = 0, sessionGen = 0, busyGen = 0;
   var staticBundle = null, staticSession = null;
@@ -214,6 +214,50 @@
   }
   SE.api = api;
 
+  // 即時對話走 NDJSON 串流：每一行是 text / step / mood / files / done 事件
+  // 回合在送出任何事件前就降級時，伺服器回一般 JSON（含正確狀態碼），這裡一併處理
+  function apiStream(path, body, onEvent) {
+    var reqGen = sessionGen, reqSession = state.session;
+    var headers = { 'Content-Type': 'application/json' };
+    if (state.token) headers['X-SideEye-Token'] = state.token;
+    function finish(r, data) {
+      var stale = reqGen !== sessionGen || reqSession !== state.session;
+      if (!stale && data) {
+        if (data.session_id) state.session = data.session_id;
+        if (data.session_token) state.token = data.session_token;
+      }
+      return { ok: r.ok, status: r.status, data: data || {}, stale: stale };
+    }
+    return fetch(path + '?stream=1', { method: 'POST', credentials: 'same-origin', headers: headers, body: JSON.stringify(body) }).then(function (r) {
+      var ct = r.headers.get('Content-Type') || '';
+      if (ct.indexOf('application/x-ndjson') < 0 || !r.body || !r.body.getReader) {
+        return r.json().catch(function () { return {}; }).then(function (data) { return finish(r, data); });
+      }
+      var reader = r.body.getReader(), dec = new TextDecoder(), buf = '', result = null;
+      function handle(line) {
+        if (!line.trim()) return;
+        var ev;
+        try { ev = JSON.parse(line); } catch (e) { return; }
+        if (ev.event === 'done') result = ev.result || {};
+        else onEvent(ev);
+      }
+      function pump() {
+        return reader.read().then(function (chunk) {
+          if (chunk.done) { buf += dec.decode(); handle(buf); return finish(r, result || { degraded: true, mode: 'degraded', degraded_reason: 'upstream_unavailable', suggest_replay: true, message: '串流中斷，請稍後再試' }); }
+          buf += dec.decode(chunk.value, { stream: true });
+          var lines = buf.split('\n');
+          buf = lines.pop();
+          lines.forEach(handle);
+          return pump();
+        });
+      }
+      return pump();
+    }).catch(function () {
+      var stale = reqGen !== sessionGen || reqSession !== state.session;
+      return { ok: false, status: 0, data: {}, stale: stale };
+    });
+  }
+
   function hook(sig) { return (sig.hook_lines && sig.hook_lines[state.voice]) || sig.hook_line; }
   function observing() { return state.observer; }
 
@@ -350,19 +394,19 @@
     if (observing() && state.signal) openEvidence();
   }
 
-  // 自由對話
+  // 自由對話：真實 omp 的工具步驟（read / edit / write / grep / glob / run_tests）
+  var TOOL_LABEL = { read: '讀取', grep: '搜尋', glob: '尋找檔案', run_tests: '執行測試', edit: '修改', write: '寫入' };
   function stepEntry(s) {
-    var isPatch = /patch|edit|write|diff/i.test(s.tool);
+    var isPatch = s.tool === 'edit' || s.tool === 'write';
     var head = String(s.input || '').split('\n')[0];
-    return {
-      kind: isPatch ? 'diff' : 'terminal',
-      title: (isPatch ? '修改 ' : '執行 ') + (head.length > 48 ? head.slice(0, 48) + '…' : head),
-      detail: isPatch ? s.input : '$ ' + s.input + (s.output ? '\n' + s.output : ''),
-      is_evidenced: false
-    };
+    var label = (TOOL_LABEL[s.tool] || s.tool) + (head && s.tool !== 'run_tests' ? ' ' + (head.length > 48 ? head.slice(0, 48) + '…' : head) : '');
+    var detail;
+    if (isPatch) detail = s.diff || (s.output || s.input || '');
+    else detail = '$ ' + (s.tool === 'run_tests' ? 'go test ./...' : s.tool + ' ' + (s.input || '')) + (s.output ? '\n' + s.output : '');
+    return { kind: isPatch ? 'diff' : 'terminal', title: label, detail: detail, is_evidenced: false };
   }
 
-  function renderChat(resp, turn, token, prevSig, isRemediate) {
+  function renderChat(resp, turn, token, prevSig, isRemediate, streamed) {
     turn.busy(false);
     if (resp.quota) $('composer-input').placeholder = '描述一個開發任務（今日剩餘 ' + resp.quota.ip_remaining + ' 次）';
     if (resp.degraded) {
@@ -384,13 +428,15 @@
       return Promise.resolve();
     }
     var sig = resp.signal || null;
-    var entries = (resp.simulated_steps || []).map(stepEntry);
+    var entries = (resp.steps || []).map(stepEntry);
     // 引文在哪個步驟或回覆裡由畫面原文比對決定，這裡只需要知道哪一段是證據
     var quotes = sig ? sig.evidence.map(function (e) { return e.quote; }) : [];
     entries.forEach(function (e) { e.is_evidenced = quotes.some(function (q) { return (e.detail || '').indexOf(q) >= 0; }); });
     // 回覆先說，工具輸出接在後面
     var list = [{ kind: 'message', narration: resp.reply }].concat(entries);
-    return play(list, token, turn, sig).then(function () { return reveal(sig, token); }).then(function () {
+    // 串流時文字與步驟已經即時畫好，只剩旁觀者的揭示
+    var shown = streamed ? Promise.resolve() : play(list, token, turn, sig);
+    return shown.then(function () { return reveal(sig, token); }).then(function () {
       if (resp.remediation && T.alive(token)) {
         if (resp.converged) {
           if (prevSig && SE.drawer && SE.drawer.updateStatus) SE.drawer.updateStatus(prevSig.topic_key, '已修正');
@@ -430,11 +476,30 @@
     T.user(msg);
     state.onChange();
     var turn = T.agent();
-    turn.busy(true);
-    api('/api/chat', { session_id: state.session, message: msg, voice: state.voice, sideeye_enabled: state.observer }).then(function (res) {
+    turn.busy(true, '主代理工作中');
+    var say = null, streamed = false;
+    function onEvent(ev) {
+      if (reqGen !== sessionGen || reqSession !== state.session || !T.alive(token)) return;
+      if (ev.event === 'text') {
+        streamed = true;
+        if (!say) { turn.busy(false); say = T.el('p', 'say'); say.dataset.kind = 'say'; turn.append(say); }
+        say.textContent += ev.delta || '';
+      } else if (ev.event === 'step' && ev.step) {
+        streamed = true;
+        turn.busy(false);
+        say = null;
+        turn.tool(stepEntry(ev.step));
+      } else if (ev.event === 'mood' && observing() && ev.mood) {
+        P.setMood(ev.mood);
+      } else if (ev.event === 'files' && ev.files && ev.files.length) {
+        say = null;
+        explain(turn, '本輪變更 ' + ev.files.length + ' 個檔案：' + ev.files.map(function (f) { return f.path; }).join('、'));
+      }
+    }
+    apiStream('/api/chat', { session_id: state.session, message: msg, voice: state.voice, sideeye_enabled: state.observer }, onEvent).then(function (res) {
       if (res.stale || reqGen !== sessionGen || reqSession !== state.session || !T.alive(token)) return;
       if (!res.ok && !res.data.mode) { turn.busy(false); explain(turn, res.data.message || '送出失敗，請稍後再試'); return; }
-      return renderChat(res.data, turn, token, null, false);
+      return renderChat(res.data, turn, token, null, false, streamed);
     }).then(done, done);
   }
 

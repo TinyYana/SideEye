@@ -1463,3 +1463,21 @@ const flush = () => new Promise(r => setTimeout(r, 20));
 	}
 }
 
+
+// 手機寬度下 .pet 外層透明區不攔截點擊（PR #21 的 pointer-events 修正），可互動子元素明確恢復，睡眠時不恢復。
+func TestMobilePetPointerEvents(t *testing.T) {
+	css := readWeb(t, "styles.css")
+	block := regexp.MustCompile(`(?s)@media \(max-width: 640px\)\s*\{(.*?)\n\}`).FindStringSubmatch(css)
+	if block == nil {
+		t.Fatal("missing @media (max-width: 640px) block")
+	}
+	for _, want := range []string{
+		".pet { pointer-events: none; }",
+		".pet-body, .bubble, .popover { pointer-events: auto; }",
+		`[data-sleeping="true"] .pet-body, [data-sleeping="true"] .bubble, [data-sleeping="true"] .popover { pointer-events: none; }`,
+	} {
+		if !strings.Contains(block[1], want) {
+			t.Errorf("mobile block missing %q", want)
+		}
+	}
+}
