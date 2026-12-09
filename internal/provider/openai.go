@@ -34,6 +34,8 @@ type Client struct {
 	efforts     EffortValues
 	http        *http.Client
 	maxResponse int64
+	// openCodeSessionID 只在 opencode.ai 上游使用，其他端點為空字串。
+	openCodeSessionID string
 }
 
 // DefaultMaxResponseBytes 限制模型回應大小；超過視為失敗而不是截斷後硬解析。
@@ -64,9 +66,14 @@ func NewOpenAI(cfg OpenAIConfig) (*Client, error) {
 	if maxResponse <= 0 {
 		maxResponse = DefaultMaxResponseBytes
 	}
+	openCodeSessionID := ""
+	if IsOpenCodeBaseURL(cfg.BaseURL) {
+		openCodeSessionID = NewSessionID()
+	}
 	return &Client{
 		endpoint: endpoint, model: cfg.Model, key: cfg.APIKey,
 		effortField: field, efforts: efforts, http: httpClient, maxResponse: maxResponse,
+		openCodeSessionID: openCodeSessionID,
 	}, nil
 }
 
@@ -107,6 +114,9 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+c.key)
+	if c.openCodeSessionID != "" {
+		httpReq.Header.Set(OpenCodeSessionHeader, c.openCodeSessionID)
+	}
 	resp, err := c.http.Do(httpReq)
 	if err != nil {
 		return Response{}, fmt.Errorf("模型呼叫失敗（%s）：%s", safeEndpoint(c.endpoint), safeCause(err))
