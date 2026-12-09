@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TinyYana/SideEye/internal/provider"
 	"github.com/TinyYana/SideEye/internal/setup"
 )
 
@@ -26,7 +27,8 @@ const (
 	// 即使 SIDEEYE_WEB_WORK_DIR 被誤設到別處也不會刪到無關資料。
 	ompSessionMarker = ".sideeye-web-session"
 	ompModelProvider = "sideeye"
-	ompModelID       = "deepseek-v4.1-flash"
+	ompModelID       = provider.DefaultModel
+	ompModelName     = "GPT-6 Luna"
 )
 
 // ompBox 是單一訪客 session 的一次性隔離目錄：
@@ -162,13 +164,13 @@ func (b *ompBox) writeModelsConfig(proxyBaseURL, sessionKey string) error {
     apiKey: %s
     models:
       - id: %s
-        name: DeepSeek V4.1 Flash
+        name: %s
         reasoning: false
         input: [text]
         contextWindow: 65536
         maxTokens: 4096
         cost: {input: %.2f, output: %.2f, cacheRead: %.2f, cacheWrite: 0}
-`, ompModelProvider, proxyBaseURL, sessionKey, ompModelID,
+`, ompModelProvider, proxyBaseURL, sessionKey, ompModelID, ompModelName,
 		safePromptUSDPerMillionTokens, safeCompletionUSDPerMillionTokens, safePromptUSDPerMillionTokens)
 	return os.WriteFile(filepath.Join(b.agentDir(), "models.yml"), []byte(cfg), 0o600)
 }

@@ -511,7 +511,7 @@ func TestCheckEnvValidationAndRedaction(t *testing.T) {
 	var out bytes.Buffer
 	err := CheckEnv(func(k string) string {
 		switch k {
-		case "SIDEEYE_API_KEY":
+		case "LLM_API_KEY":
 			return secretKey
 		case "SIDEEYE_WEB_USAGE_STATE_PATH":
 			return statePath

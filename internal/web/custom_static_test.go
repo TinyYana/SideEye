@@ -602,3 +602,111 @@ assert.strictEqual(doc.documentElement.dataset.sheet, undefined);
 		t.Fatalf("node custom focus trap test failed: %v\n%s", err, out)
 	}
 }
+
+// 開場氣泡的角落要跟桌寵停靠側一致：左側停靠時從第一句就是「左下角」，
+// 顯示中切換停靠側也立刻改寫，不留角色已在左邊、氣泡還寫「右下角」的狀態。
+func TestPetGreetingFollowsDockHeadlessDOM(t *testing.T) {
+	app := readWeb(t, "app.js")
+	for _, want := range []string{"我在右下角看著，有事會叫你", "corner: true"} {
+		if !strings.Contains(app, want) {
+			t.Errorf("app.js greeting missing %q", want)
+		}
+	}
+
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	t.Cleanup(cancel)
+	script := `
+const fs = require('fs'), assert = require('assert'), vm = require('vm');
+
+function makeStyle() {
+  const m = {};
+  return {
+    setProperty(k, v) { m[k] = String(v); },
+    removeProperty(k) { delete m[k]; },
+    getPropertyValue(k) { return m[k] || ''; }
+  };
+}
+
+class El {
+  constructor(tag, id) {
+    this.tagName = tag.toUpperCase();
+    this.id = id || '';
+    this.dataset = {};
+    this.style = makeStyle();
+    this.hidden = false;
+    this.textContent = '';
+    this.width = 0;
+    this.height = 0;
+  }
+  addEventListener() {}
+  setAttribute() {}
+  removeAttribute() {}
+  setPointerCapture() {}
+  getBoundingClientRect() { return { left: 100, top: 500, right: 240, bottom: 640, width: 140, height: 140 }; }
+  getContext() { return { imageSmoothingEnabled: true }; }
+}
+
+const byId = {};
+function reg(tag, id) { const e = new El(tag, id); byId[id] = e; return e; }
+const root = reg('div', 'pet');
+const bubble = reg('div', 'pet-bubble'); bubble.hidden = true;
+const bubbleText = reg('button', 'pet-bubble-text');
+const popover = reg('section', 'evidence'); popover.hidden = true;
+reg('button', 'pet-body');
+reg('canvas', 'pet-canvas');
+reg('div', 'pet-tui');
+
+const sandbox = {
+  window: null,
+  document: {
+    hidden: false,
+    documentElement: new El('html'),
+    getElementById: (id) => byId[id] || null,
+    addEventListener() {}
+  },
+  performance: { now: () => 1000 },
+  requestAnimationFrame: () => 1,
+  setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); if (t.unref) t.unref(); return t; },
+  clearTimeout,
+  console, Math, Array, Object, Promise, Error, String, Number, JSON
+};
+sandbox.window = sandbox;
+sandbox.window.devicePixelRatio = 1;
+sandbox.window.matchMedia = () => ({ matches: false, addEventListener() {} });
+sandbox.window.addEventListener = () => {};
+sandbox.window.SE = {
+  skins: { createOrb: () => ({ kind: 'orb', draw() {}, metrics: () => ({ w: 168, h: 224 }) }) }
+};
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync('../../web/pet.js', 'utf8'), sandbox, { filename: 'pet.js' });
+const SE = sandbox.window.SE;
+
+SE.pet.init({});
+SE.pet.setDock('left');
+SE.pet.say('我在右下角看著，有事會叫你', { ms: 4800, corner: true });
+assert.strictEqual(bubble.hidden, false);
+assert.strictEqual(bubbleText.textContent, '我在左下角看著，有事會叫你', 'left dock greeting must say 左下角');
+
+SE.pet.setDock('right');
+assert.strictEqual(bubbleText.textContent, '我在右下角看著，有事會叫你', 'switching while visible must rewrite the greeting');
+
+// 不是開場氣泡的提示不跟著換邊改字
+SE.pet.say('先停一下，這裡有問題', { ms: 4000 });
+SE.pet.setDock('left');
+assert.strictEqual(bubbleText.textContent, '先停一下，這裡有問題');
+
+SE.pet.hideBubble();
+SE.pet.say('我在右下角看著，有事會叫你', { ms: 4800, corner: true });
+SE.pet.hideBubble();
+SE.pet.setDock('right');
+assert.strictEqual(bubbleText.textContent, '', 'hidden bubble must stay empty after switching dock');
+`
+	cmd := exec.CommandContext(ctx, nodeBin, "-e", script)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("node pet greeting dock test failed: %v\n%s", err, out)
+	}
+}

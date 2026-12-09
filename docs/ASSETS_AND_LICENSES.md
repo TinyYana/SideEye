@@ -158,7 +158,7 @@ PR #11 的提交說明也記載「zero third-party copyrighted images or mediapi
 
 ### 5.5 執行期可選的外部 API
 
-SideEye 在使用者或營運者自行配置金鑰與端點時，才會呼叫 OpenAI-compatible 的 LLM API；預設端點是 `https://api.deepseek.com/v1`（`cmd/sideeye` 與 `internal/web` 的預設常數），`sideeye-web` 在未設定 `SIDEEYE_API_KEY` 時只啟用免金鑰劇本回放。這是執行期的服務呼叫，不是內嵌素材，金鑰只存在環境變數或本機設定，不進版控。
+SideEye 在使用者或營運者自行配置金鑰與端點時，才會呼叫 OpenAI-compatible 的 LLM API；`cmd/sideeye` 與 `internal/web` 共用 `internal/provider` 的預設值 `https://api.openai.com/v1` 與 `gpt-6-luna`，可用 `LLM_BASE_URL`、`LLM_MODEL` 覆寫，`sideeye-web` 在未設定 `LLM_API_KEY` 時只啟用免金鑰劇本回放。這是執行期的服務呼叫，不是內嵌素材，金鑰只存在環境變數或本機設定，不進版控。
 
 ## 6. 第三方契約借鑑與依賴速覽
 

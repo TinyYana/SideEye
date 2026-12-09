@@ -20,7 +20,7 @@ SideEye 的目標是旁聽 coding agent 的對話，只在有據時用桌寵提�
 
 核心：Codex、OMP、Claude Code 輸入的正規化與 JSONL 增量讀取、第三方稽核日誌、Stage 1/2 雙階段審查，加上逐字證據、過期與抑噪閘門和對抗式 Critic 的防線；回饋列的四個出口（歸檔、原本就知道、誤報、忽略）寫進本機 SQLite 決策帳本。
 
-另有公開 Web 體驗殼 `sideeye-web`（`cmd/sideeye-web`、`internal/web`、`web/`）：免金鑰劇本回放、零工具沙盒對話，與原生執行檔單向分離。
+另有公開 Web 體驗殼 `sideeye-web`（`cmd/sideeye-web`、`internal/web`、`web/`）：免金鑰劇本回放、零工具沙盒對話，與原生執行檔單向分離。即時對話讀 `LLM_API_KEY`，端點與模型預設 `https://api.openai.com/v1` 與 `gpt-6-luna`，可用 `LLM_BASE_URL`、`LLM_MODEL` 覆寫成任一 OpenAI-compatible 服務。
 
 ## 驗證範圍
 

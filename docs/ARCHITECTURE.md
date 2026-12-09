@@ -45,9 +45,9 @@ SideEye 以「精準優先於召回」為最高原則，透過四層遞進關卡
 flowchart TD
     In["宿主事件與增量 Transcript (Codex / OMP / Claude Code)"] --> F0["來源與背景過濾 (Codex source / BackgroundFilter / OMP 濾除 type=custom / Claude 逐列丟棄 isSidechain)"]
     F0 --> L1["Layer 1 第三方稽核日誌重寫與 Append-Only 前綴鎖定"]
-    L1 --> S1["Stage 1 (DeepSeek V4.1 Flash / effort=low) 產出最多 3 項內部 Watchlist"]
+    L1 --> S1["Stage 1 (gpt-6-luna / effort=low) 產出最多 3 項內部 Watchlist"]
     S1 -->|"high_risk=true 僅觸發微表情"| M1["桌寵 Lv.1 side_eye (不出氣泡)"]
-    L1 --> S2["Stage 2 (DeepSeek V4.1 Flash / effort=high) 累積 N 步或 turn_stop 增量審查"]
+    L1 --> S2["Stage 2 (gpt-6-luna / effort=high) 累積 N 步或 turn_stop 增量審查"]
     S1 -.->|"Watchlist 置於變動尾段"| S2
     S2 --> P2["ParseStage2 嚴格 JSON 解碼與欄位驗證"]
     P2 -->|"JSON 不合法或欄位缺漏"| DropInvalid["直接丟棄"]
@@ -67,10 +67,10 @@ flowchart TD
 - **前置過濾與第三方視角改寫**：所有事件與 Transcript 先經 Codex `session_meta.payload.source` 判定、`BackgroundFilter` 背景 worker 過濾、OMP `type="custom"` 狀態雜訊清理與 `toolCall`／`toolResult` 正規化、Claude Code 的 `summary`／`system`／`isMeta` 雜訊清理、`isSidechain` 逐列丟棄與 `tool_use`／`tool_result`（`is_error` 以 `[tool_error] ` 標記）正規化，再累計 `[STEP k]` 步數並改寫為第三方稽核日誌（例如 `[STEP k] Developer requested ...`、`[STEP k] MainAgent ran ...`），讓審查模型以旁觀者立場檢視行為，避免混淆自己與主 Agent 的發言。
 - **增量串流與安全換檔偵測**：針對可達數十 MB 的 JSONL 紀錄，以 `(session_id, file)` 在 SQLite 記錄最後一個完整列的 byte offset、檔案身分（Unix `dev`/`inode` 或 Windows volume 序號與 file index）、檔頭錨點（開頭 `min(offset, 4096)` bytes 雜湊）與尾端錨點（結束於 offset 的最後 `min(offset, 4096)` bytes 雜湊），兩者連同當時位元組長度 `n` 一起保存。每次讀取前，依舊 checkpoint 存下的固定長度 `n`（不取新檔長度）重新雜湊新檔對應範圍比對，避免短檔純 append 誤判；只處理完整換行列，並於單一資料庫交易內同步提交步驟與 offset。若檔案身分、任一錨點不符或檔案遭截斷（包含 OMP 等宿主原子 rename 換檔覆寫同路徑），即從 0 重新同步，並以內容指紋去重，避免已鎖定的稽核步驟重複產生。
 - **不可變前綴（Append-Only Prefix）**：每一步稽核日誌渲染後即寫入 `steps.rendered` 並永久鎖定，後續呼叫依固定順序排列「系統提示 → 歷史 STEP 1 至 k → 變動尾段（Watchlist 與本次指令）」，盡力提升供應商 KV Context Cache 命中率（屬 best-effort 優化，不列入硬成本保證）。
-- **雙階段推理（DeepSeek V4.1 Flash，參數待核對）**：透過 OpenAI-compatible Provider 抽象層統一呼叫，上層僅表達 `effort: low | high`：
+- **雙階段推理（`gpt-6-luna`，預設端點 `https://api.openai.com/v1`）**：透過 OpenAI-compatible Provider 抽象層統一呼叫，端點與模型可用 `LLM_BASE_URL`、`LLM_MODEL` 覆寫，上層僅表達 `effort: low | high`：
   - **Stage 1（`prompt_submit` 非同步，`effort: low`）**：產出最多 3 項內部 Watchlist（每項標記 `low` 或 `high` 風險）；預設不彈氣泡，僅 `high_risk` 為真時切換 Lv.1 `side_eye` 微表情。
   - **Stage 2（累積預設 6 步或 `turn_stop`，`effort: high`）**：增量對照 Watchlist 與新步驟，輸出先經 `internal/observer.ParseStage2` 嚴格 JSON 解碼與欄位驗證，再依 `status` 分流；`silent` 表示不新增提醒並保留既有 mood，`signal` 則進入 Layer 2。
-  - 備註：上層只表達概念檔位（`low`、`high`），實際欄位與可用值依各供應商 API 映射；DeepSeek 官方公布的是 `reasoning_effort` 的字串值與別名映射，數值刻度屬第三方 provider 各自的映射。模型名稱與映射尚未向官方文件核對，將於 M1 Provider 層實作前逐項核對。
+  - 備註：上層只表達概念檔位（`low`、`high`），實際欄位與可用值依各供應商 API 映射；預設 OpenAI-compatible 走 `reasoning_effort` 字串值，數值刻度屬第三方 provider 各自的映射，模型名稱與可用參數以供應商文件為準。
 
 ### 2.2 Layer 2：Go 確定性驗證閘門（不經模型）
 

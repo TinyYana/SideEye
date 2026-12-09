@@ -254,7 +254,7 @@ func TestExportStaticHTTPFileServerRootAndSubpathZero404AndNoLeaks(t *testing.T)
 	}
 
 	// 3. 檢查導出目錄完全沒有金鑰、本機絕對路徑或中點分隔符
-	banned := []string{os.TempDir(), outDir, "/" + "Users/", "/" + "home/", "SIDEEYE_API_KEY", "sk-"}
+	banned := []string{os.TempDir(), outDir, "/" + "Users/", "/" + "home/", "LLM_API_KEY", "sk-"}
 	if err := filepath.WalkDir(outDir, func(p string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil || d.IsDir() {
 			return walkErr

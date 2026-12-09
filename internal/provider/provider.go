@@ -67,7 +67,7 @@ func (v EffortValues) Value(e Effort) (any, bool) {
 	return got, ok
 }
 
-// DefaultEffortValues 是 DeepSeek 風格的字串映射。實際可用值仍須向官方文件核對。
+// DefaultEffortValues 是 OpenAI-compatible 的 reasoning_effort 字串映射。實際可用值仍須向供應商文件核對。
 func DefaultEffortValues() EffortValues {
 	return EffortValues{EffortLow: "low", EffortHigh: "high", EffortMax: "max"}
 }
@@ -77,14 +77,25 @@ func NumericEffortValues(low, high, max int) EffortValues {
 	return EffortValues{EffortLow: low, EffortHigh: high, EffortMax: max}
 }
 
-// APIKeyEnv 是唯一會讀取的金鑰環境變數。
-const APIKeyEnv = "SIDEEYE_API_KEY"
+// 模型設定一律用中性的 LLM_* 變數，端點可換成任何 OpenAI-compatible 服務。
+const (
+	// APIKeyEnv 是唯一會讀取的金鑰環境變數。
+	APIKeyEnv = "LLM_API_KEY"
+	// BaseURLEnv 覆寫端點，例如自架或第三方 OpenAI-compatible 服務。
+	BaseURLEnv = "LLM_BASE_URL"
+	// ModelEnv 覆寫模型名稱。
+	ModelEnv = "LLM_MODEL"
+	// DefaultBaseURL 是預設端點。
+	DefaultBaseURL = "https://api.openai.com/v1"
+	// DefaultModel 是預設模型；實際可用名稱與參數以供應商文件為準。
+	DefaultModel = "gpt-6-luna"
+)
 
 // MaxKeyBytes 限制金鑰檔大小，避免誤讀巨大檔案。
 const MaxKeyBytes = 4 << 10
 
 // ErrNoKey 表示環境與資料目錄都沒有可用金鑰。
-var ErrNoKey = errors.New("未設定模型金鑰（SIDEEYE_API_KEY 或 sideeye 資料目錄的 api_key）")
+var ErrNoKey = errors.New("未設定模型金鑰（" + APIKeyEnv + " 或 sideeye 資料目錄的 api_key）")
 
 // LoadAPIKey 先讀環境變數，再讀 dir/api_key。錯誤訊息只提來源，不含金鑰內容。
 func LoadAPIKey(getenv func(string) string, dir string) (string, error) {

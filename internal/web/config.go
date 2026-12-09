@@ -18,8 +18,6 @@ import (
 
 const (
 	DefaultAddr                 = "127.0.0.1:8080"
-	DefaultLLMBaseURL           = "https://api.deepseek.com/v1"
-	DefaultLLMModel             = "deepseek-v4.1-flash"
 	DefaultIPDailyLimit         = 20
 	DefaultGlobalDailyLimit     = 150
 	DefaultCampaignBudgetUSD    = 8.0
@@ -82,7 +80,7 @@ type Config struct {
 	Now                  func() time.Time
 }
 
-// ConfigFromEnv 從環境變數載入保守預設配置。未設定 SIDEEYE_API_KEY 時只啟用免金鑰劇本回放，
+// ConfigFromEnv 從環境變數載入保守預設配置。未設定 LLM_API_KEY 時只啟用免金鑰劇本回放，
 // 自由對話會優雅降級而不報錯。金鑰內容絕不出現在日誌或錯誤訊息中。
 // 注意：僅限運行在受信任反向代理之後才啟用 SIDEEYE_WEB_TRUST_PROXY=true。
 func ConfigFromEnv(getenv func(string) string) (Config, error) {
@@ -178,16 +176,16 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 		}
 	}
 
-	// 只讀環境變數 SIDEEYE_API_KEY，不碰本機家目錄金鑰檔，避免公開伺服器誤用開發者本機憑證。
+	// 只讀環境變數 LLM_API_KEY，不碰本機家目錄金鑰檔，避免公開伺服器誤用開發者本機憑證。
 	key, err := provider.LoadAPIKey(getenv, "")
 	if err == nil {
-		baseURL := strings.TrimSpace(getenv("SIDEEYE_LLM_BASE_URL"))
+		baseURL := strings.TrimSpace(getenv(provider.BaseURLEnv))
 		if baseURL == "" {
-			baseURL = DefaultLLMBaseURL
+			baseURL = provider.DefaultBaseURL
 		}
-		model := strings.TrimSpace(getenv("SIDEEYE_LLM_MODEL"))
+		model := strings.TrimSpace(getenv(provider.ModelEnv))
 		if model == "" {
-			model = DefaultLLMModel
+			model = provider.DefaultModel
 		}
 		client, err := provider.NewOpenAI(provider.OpenAIConfig{
 			BaseURL: baseURL,

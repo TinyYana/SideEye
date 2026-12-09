@@ -21,7 +21,7 @@ import (
 // 走完整條真實路徑：隔離子程序 → 真實 omp 工具（read/edit/write/run_tests）→ 官方 SideEye 擴充 →
 // 真實事件伺服器 → adapter/omp 讀真實 .jsonl → Layer 1/2/3 → NDJSON 串流。
 // 沒有 omp 或 go 時整組跳過；上游模型輸出是腳本，所以不需要網路與真金鑰。
-// 這證明的是橋接與防線的接線，不證明真實 DeepSeek 的行為（見 PR 的未實測項目）。
+// 這證明的是橋接與防線的接線，不證明真實上游模型的行為（見 PR 的未實測項目）。
 
 func realOmpBin(t *testing.T) string {
 	t.Helper()
