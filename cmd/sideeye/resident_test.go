@@ -68,6 +68,7 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("SIDEEYE_HOME", dir)
 	os.Setenv("SIDEEYE_RUNTIME", filepath.Join(dir, "runtime.json"))
+	lookPath = func(string) (string, error) { return "", errors.New("測試環境不偵測本機 CLI") }
 	newGUI = func(gui.Options) guiApp {
 		return &fakeApp{quit: make(chan struct{}), runErr: errors.New("測試環境不開窗")}
 	}

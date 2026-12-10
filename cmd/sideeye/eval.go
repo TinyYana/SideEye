@@ -45,11 +45,13 @@ func evalCmd(args []string, stdout, stderr io.Writer) int {
 
 	var liveProvider provider.Provider
 	if *live {
-		liveProvider, err = modelFromEnv()
+		b, err := selectBackend(stderr)
 		if err != nil {
-			fmt.Fprintf(stderr, "sideeye eval: --live 需要可用的模型設定：%v\n", err)
+			fmt.Fprintf(stderr, "sideeye eval: --live 需要可用的推理後端：%v\n", err)
 			return 2
 		}
+		liveProvider = b.Provider
+		fmt.Fprintf(stderr, "sideeye eval: 推理後端：%s\n", b.summary())
 	}
 
 	workDir, err := os.MkdirTemp("", "sideeye-eval-")

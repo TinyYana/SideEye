@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -172,14 +171,12 @@ func residentRun(ctx context.Context, o residentOpts, stderr io.Writer) int {
 	}
 	llm := o.llm
 	if llm == nil {
-		model, err := modelFromEnv()
-		switch {
-		case err == nil:
-			llm = model
-		case errors.Is(err, provider.ErrNoKey):
-			fmt.Fprintf(stderr, "sideeye %s: 未設定模型金鑰，只記錄稽核日誌（%s 或資料目錄的 api_key）\n", name, provider.APIKeyEnv)
-		default:
-			fmt.Fprintf(stderr, "sideeye %s: 模型設定不可用，只記錄稽核日誌：%v\n", name, err)
+		b, err := selectBackend(stderr)
+		if err != nil {
+			fmt.Fprintf(stderr, "sideeye %s: 只記錄稽核日誌，沒有可用的推理後端：%v\n", name, err)
+		} else {
+			llm = b.Provider
+			fmt.Fprintf(stderr, "sideeye %s: 推理後端：%s\n", name, b.summary())
 		}
 	}
 	p, err := pipeline.New(pipeline.Config{

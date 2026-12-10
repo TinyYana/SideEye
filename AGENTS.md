@@ -35,7 +35,7 @@
 | `assets/` | 以 `go:embed` 內嵌預設角色包（`Characters` 含 `keshin/` 供 `internal/web`；`DefaultCharacter` 與 `DefaultTUI` 僅含原生桌寵／TUI 所需資產，不含 `keshin/`） |
 | `internal/protocol/` | `POST /v1/events` 與 `runtime.json` 型別、SessionSource 與背景 worker 過濾 |
 | `internal/server/` | 本機事件伺服器：loopback／UDS、Bearer Token、請求大小與讀取逾時 |
-| `internal/config/` | `~/.sideeye/config.toml` 與路徑解析 |
+| `internal/config/` | `~/.sideeye/config.toml`、路徑解析與 `~/.sideeye/env` 白名單載入（只供原生 `sideeye`，Web 殼不得引用） |
 | `internal/jsonl/` | JSONL 偏移量增量讀取、檔案身分與錨點換檔偵測 |
 | `internal/lockfile/` | runtime 與設定檔的跨程序所有權鎖 |
 | `internal/sqliteuri/` | 資料庫路徑轉 SQLite `file:` URI（`?`、`#`、`%` 編碼），`audit` 與 `ledger` 共用 |
@@ -43,7 +43,7 @@
 | `internal/audit/` | Layer 1 第三方稽核日誌渲染、append-only SQLite 步驟與 JSONL checkpoint |
 | `internal/setup/` | Codex hooks、Claude Code `settings.json`（`--claude-home`）與 OMP 擴充的非破壞式冪等掛載 |
 | `internal/jsonx/` | 自有 schema 的嚴格 JSON 解碼：大小上限、拒絕未知欄位與尾隨內容 |
-| `internal/provider/` | LLM Provider 介面與 OpenAI-compatible client、概念推理檔位映射、金鑰載入 |
+| `internal/provider/` | LLM Provider 介面、OpenAI-compatible client、沿用本機 `omp`／`claude`／`codex` 的 CLI provider、後端選擇、概念推理檔位映射、金鑰載入 |
 | `internal/observer/` | Stage 1/2 輸出契約、prompt、Layer 2 確定性閘門與 Layer 3 Critic |
 | `internal/eval/` | Layer 4 離線黃金集回測：內建 30 份脫敏案例驅動完整真實管線，輸出 Precision、幻覺漏出率、靜默率與耗時 |
 | `internal/pipeline/` | 依 session_id 串接稽核日誌、雙階段審查、防線與 mood 狀態機 |

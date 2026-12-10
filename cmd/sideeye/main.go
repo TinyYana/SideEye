@@ -8,7 +8,8 @@ import (
 	"strings"
 )
 
-const version = "0.2.1-dev"
+// version 是 var 才能用 -ldflags "-X main.version=..." 在打包時注入。
+var version = "0.2.1-dev"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
@@ -20,7 +21,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		cmd = args[0]
 	}
 	switch cmd {
-	case "version":
+	case "version", "--version", "-version":
 		fmt.Fprintln(stdout, "sideeye", version)
 		return 0
 	case "emit":
@@ -41,7 +42,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if strings.HasPrefix(cmd, "-") { // 裸 sideeye 加旗標，例如 sideeye --no-gui
 			return desktop(args, stderr)
 		}
-		fmt.Fprintf(stderr, "sideeye: 未知子命令 %q。可用：version、emit、serve、eval、setup、tui-preview、ledger，不帶參數啟動桌寵\n", cmd)
+		fmt.Fprintf(stderr, "sideeye: 未知子命令 %q。可用：version（或 --version）、emit、serve、eval、setup、tui-preview、ledger，不帶參數啟動桌寵\n", cmd)
 		return 2
 	}
 }

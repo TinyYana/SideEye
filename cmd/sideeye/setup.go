@@ -48,5 +48,6 @@ func runSetup(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stdout, "請在 Codex 內執行 /hooks 檢視並授權信任新增的 hook；未授權前 hook 不會生效。")
 	fmt.Fprintf(stdout, "Claude Code hooks：%s（%s），新工作階段生效；可在 Claude Code 內用 /hooks 檢視。\n", state(claudeSettings), claudeSettings.Path)
 	fmt.Fprintf(stdout, "OMP 擴充：%s（%s），重新啟動 omp 後生效。\n", state(omp), omp.Path)
+	fmt.Fprintln(stdout, setupBackendLine(stderr))
 	return 0
 }
