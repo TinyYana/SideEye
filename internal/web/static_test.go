@@ -988,7 +988,7 @@ func TestNativeTabMarkupAndCopy(t *testing.T) {
 		"<span><code>sideeye setup</code> 一鍵非破壞式掛載 Codex、OMP、Claude Code</span>",
 		"<span>增量讀取 <code>.jsonl</code> 旁聽對話，零阻斷、不搶執行緒</span>",
 		"<span>原生透明穿透 Go 桌寵餘光提醒，點開 Detail Card 看白話證據並歸還焦點</span>",
-		"<dd>30/30</dd>", "<dd>&lt; 50 MB</dd>", "<dd>0%</dd>", "id=\"native-media\"",
+		"<dd>30/30</dd>", "<dd>&lt; 50 MB</dd>", "<dd>0%</dd>", "id=\"native-media\"", "id=\"install-files\"", "curl -fsSL https://sideeye.tinyyana.com/install.sh | sh",
 	} {
 		if !strings.Contains(view, want) {
 			t.Errorf("#native view missing %q", want)
@@ -1236,6 +1236,15 @@ function makeDOM() {
   reg('section', 'empty');
   reg('section', 'native').hidden = true;
   reg('div', 'native-media').hidden = true;
+  const installOS = reg('div', 'install-os');
+  const btnInstallUnix = new El('button'); btnInstallUnix.setAttribute('role', 'radio'); btnInstallUnix.setAttribute('aria-checked', 'true'); btnInstallUnix.dataset.os = 'unix';
+  const btnInstallWin = new El('button'); btnInstallWin.setAttribute('role', 'radio'); btnInstallWin.setAttribute('aria-checked', 'false'); btnInstallWin.dataset.os = 'win';
+  installOS.appendChild(btnInstallUnix); installOS.appendChild(btnInstallWin);
+  reg('div', 'install-cmd-box').dataset.os = 'unix';
+  reg('code', 'install-cmd').textContent = 'curl -fsSL https://sideeye.tinyyana.com/install.sh | sh';
+  reg('button', 'install-copy').textContent = '複製';
+  reg('span', 'install-live');
+  reg('div', 'install-files').hidden = true;
   reg('ul', 'tasks');
   reg('p', 'chat-hint').hidden = true;
   const chatFallback = reg('div', 'chat-fallback'); chatFallback.hidden = true;
@@ -1309,7 +1318,7 @@ function makeDOM() {
   };
 }
 
-function runEnv(staticMode, media) {
+function runEnv(staticMode, media, releases, nav) {
   const dom = makeDOM();
   if (staticMode) dom.setStaticMeta('./data/static-bundle.json');
   const fetched = [];
@@ -1336,7 +1345,7 @@ function runEnv(staticMode, media) {
         if (url === './assets/characters/default/tui.json') return Promise.resolve({ ok: true, status: 200, json: async () => tuiJSON });
         return Promise.resolve({ ok: false, status: 404, json: async () => ({}) });
       }
-      if (url === '/api/status') return Promise.resolve({ ok: true, status: 200, json: async () => (media === undefined ? { live_chat_enabled: false } : { live_chat_enabled: false, media_available: media }) });
+      if (url === '/api/status') return Promise.resolve({ ok: true, status: 200, json: async () => Object.assign({ live_chat_enabled: false }, media === undefined ? {} : { media_available: media }, releases === undefined ? {} : { releases_available: releases }) });
       if (url === '/api/scenarios') return Promise.resolve({ ok: true, status: 200, json: async () => ({ scenarios: bundleJSON.scenarios }) });
       if (url === '/api/character') return Promise.resolve({ ok: true, status: 200, json: async () => ({ skin: 'vector_eyes', hold_ms: { side_eye: 1500, curious: 4000 } }) });
       return Promise.resolve({ ok: false, status: 404, json: async () => ({}) });
@@ -1349,7 +1358,9 @@ function runEnv(staticMode, media) {
     },
     Math, Array, Object, Promise, Error, Number, String, JSON, Uint8Array, Set
   };
+  if (nav) sandbox.navigator = nav;
   sandbox.window = sandbox;
+  sandbox.window.isSecureContext = true;
   sandbox.window.devicePixelRatio = 1;
   sandbox.window.matchMedia = (q) => ({ matches: String(q || '').includes('reduced-motion'), addEventListener() {} });
   sandbox.window.addEventListener = () => {};
@@ -1446,6 +1457,88 @@ const flush = () => new Promise(r => setTimeout(r, 20));
     gb.children[0].children[0].dispatchEvent({ type: 'error' });
     assert.strictEqual(gb.children.length, 0);
     assert.strictEqual(gb.hidden, true);
+  }
+
+  // 1d. 安裝區：分頁預選與切換、複製回饋、直接下載只在 releases_available 有檔案時渲染
+  {
+    const release = (extra) => Object.assign({ available: true, version: 'v1.2.3', checksums: true, platforms: {
+      darwin_arm64: { filename: 'sideeye-darwin-arm64.tar.gz', size_bytes: 9500000 },
+      windows_amd64: { filename: 'sideeye-windows-amd64.zip', size_bytes: 2048 }
+    } }, extra);
+    for (const r of [undefined, null, {}, { available: false, checksums: true, platforms: {} }, { available: true, platforms: {} }]) {
+      const e = runEnv(false, undefined, r);
+      for (let i = 0; i < 6; i++) await flush();
+      assert.strictEqual(e.dom.byId['install-files'].hidden, true, 'no archives must hide the download block');
+      assert.strictEqual(e.dom.byId['install-files'].children.length, 0);
+      assert.strictEqual(e.consoleErrors.length, 0);
+    }
+    // 靜態備份模式不呼叫 status，也就不會出現下載區或任何 /releases 請求
+    const stat = runEnv(true, undefined, release());
+    for (let i = 0; i < 6; i++) await flush();
+    assert.strictEqual(stat.dom.byId['install-files'].hidden, true);
+    assert.strictEqual(stat.fetched.some(u => u.includes('/releases')), false);
+
+    const e = runEnv(false, undefined, release());
+    for (let i = 0; i < 6; i++) await flush();
+    const box = e.dom.byId['install-files'];
+    assert.strictEqual(box.hidden, false);
+    assert.strictEqual(box.children[0].tagName, 'H3');
+    assert.strictEqual(box.children[0].textContent, '直接下載 v1.2.3');
+    const links = [];
+    const walk = (n) => { n.children.forEach(c => { if (c.tagName === 'A') links.push(c); walk(c); }); };
+    walk(box);
+    assert.deepStrictEqual(links.map(a => a.href), ['/releases/sideeye-darwin-arm64.tar.gz', '/releases/sideeye-windows-amd64.zip', '/releases/SHA256SUMS']);
+    assert.deepStrictEqual(links.slice(0, 2).map(a => a.textContent), ['macOS Apple Silicon', 'Windows x64']);
+    const rows = box.children[1].children;
+    assert.strictEqual(rows.length, 2, 'only platforms that exist are listed');
+    assert.deepStrictEqual(rows.map(li => li.children[2].textContent), ['9.1 MB', '2 KB']);
+    assert.strictEqual(e.fetched.some(u => u.includes('/releases/')), false, 'rendering the list must not request any release file');
+    // 沒有 SHA256SUMS 就沒有那個連結；沒有版本就不帶版本
+    const noSums = runEnv(false, undefined, release({ checksums: false, version: undefined }));
+    for (let i = 0; i < 6; i++) await flush();
+    const nb = noSums.dom.byId['install-files'];
+    assert.strictEqual(nb.children[0].textContent, '直接下載');
+    assert.strictEqual(nb.children.length, 2, 'no SHA256SUMS means no checksum link');
+
+    // 預選：Windows 訪客預選 Windows，其餘預選 macOS / Linux；切換分頁換指令並同步 aria-checked
+    const unixCmd = 'curl -fsSL https://sideeye.tinyyana.com/install.sh | sh';
+    const winCmd = 'irm https://sideeye.tinyyana.com/install.ps1 | iex';
+    const mac = runEnv(false, undefined, undefined, { platform: 'MacIntel', userAgent: 'Mozilla/5.0 (Macintosh)' });
+    assert.strictEqual(mac.dom.byId['install-cmd'].textContent, unixCmd);
+    const win = runEnv(false, undefined, undefined, { userAgentData: { platform: 'Windows' }, userAgent: 'x' });
+    assert.strictEqual(win.dom.byId['install-cmd'].textContent, winCmd);
+    assert.strictEqual(win.dom.byId['install-cmd-box'].dataset.os, 'win');
+    const winTabs = win.dom.byId['install-os'].children;
+    assert.deepStrictEqual(winTabs.map(b => b.getAttribute('aria-checked')), ['false', 'true']);
+    winTabs[0].click();
+    assert.strictEqual(win.dom.byId['install-cmd'].textContent, unixCmd);
+    assert.deepStrictEqual(winTabs.map(b => b.getAttribute('aria-checked')), ['true', 'false']);
+    win.dom.byId['install-os'].dispatchEvent({ type: 'keydown', key: 'ArrowRight', preventDefault() {} });
+    assert.strictEqual(win.dom.byId['install-cmd'].textContent, winCmd, 'ArrowRight moves to the Windows tab');
+    win.dom.byId['install-os'].dispatchEvent({ type: 'keydown', key: 'ArrowRight', preventDefault() {} });
+    assert.strictEqual(win.dom.byId['install-cmd'].textContent, unixCmd, 'arrow keys wrap around');
+
+    // 複製：成功顯示「已複製」並通知輔助科技，之後復原；失敗保留「複製」並提示手動複製
+    const copied = [];
+    const ok = runEnv(false, undefined, undefined, { platform: 'Win32', clipboard: { writeText: (t) => { copied.push(t); return Promise.resolve(); } } });
+    ok.dom.byId['install-copy'].click();
+    for (let i = 0; i < 3; i++) await flush();
+    assert.deepStrictEqual(copied, [winCmd]);
+    assert.strictEqual(ok.dom.byId['install-copy'].textContent, '已複製');
+    assert.strictEqual(ok.dom.byId['install-live'].textContent, '已複製安裝指令');
+    ok.dom.byId['install-os'].children[0].click();
+    assert.strictEqual(ok.dom.byId['install-copy'].textContent, '複製', 'switching tabs resets the copy feedback');
+    assert.strictEqual(ok.dom.byId['install-live'].textContent, '');
+    const failing = runEnv(false, undefined, undefined, { clipboard: { writeText: () => Promise.reject(new Error('denied')) } });
+    failing.sandbox.document.execCommand = () => false;
+    failing.sandbox.document.body = { appendChild() {} };
+    const origCreate = failing.sandbox.document.createElement;
+    failing.sandbox.document.createElement = (tag) => { const el = origCreate(tag); el.select = () => {}; el.remove = () => {}; return el; };
+    failing.dom.byId['install-copy'].click();
+    for (let i = 0; i < 3; i++) await flush();
+    assert.strictEqual(failing.dom.byId['install-copy'].textContent, '複製');
+    assert.ok(failing.dom.byId['install-live'].textContent.includes('手動複製'));
+    assert.strictEqual(failing.consoleErrors.length, 0);
   }
 
   // 2. 純靜態備援模式＋進站開場氣泡＋TUI 整數格 Canvas 尺寸檢查

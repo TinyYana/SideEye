@@ -133,6 +133,7 @@ func CheckEnv(getenv func(string) string, out io.Writer) error {
 	_, _ = fmt.Fprintf(out, "omp_bin=%s\n", ompBinState)
 	_, _ = fmt.Fprintf(out, "work_dir=%s\n", workDirState)
 	_, _ = fmt.Fprintf(out, "media_dir=%s\n", mediaDirState(cfg, &warnings))
+	_, _ = fmt.Fprintf(out, "releases_dir=%s\n", releasesDirState(cfg, &warnings))
 	_, _ = fmt.Fprintf(out, "addr=%s\n", cfg.Addr)
 	_, _ = fmt.Fprintf(out, "usage_state=%s\n", usageState)
 	_, _ = fmt.Fprintf(out, "campaign_budget_usd=%s\n", budgetSummary)
@@ -220,4 +221,16 @@ func mediaDirState(cfg Config, warnings *[]string) string {
 		*warnings = append(*warnings, "SIDEEYE_WEB_MEDIA_DIR 已設定，但找不到 native-plugin.mp4、native-pet.png、native-card.png 任何一個一般檔案")
 	}
 	return fmt.Sprintf("configured (video=%t pet=%t card=%t)", m.Video, m.Pet, m.Card)
+}
+
+// releasesDirState 回報發行檔目錄狀態與六檔白名單的到位情況；選填，缺檔只警告不失敗。
+func releasesDirState(cfg Config, warnings *[]string) string {
+	if cfg.ReleasesDir == "" {
+		return "unset (desktop plugin page shows no direct downloads)"
+	}
+	r := (&Server{cfg: cfg}).releasesAvailable()
+	if !r.Available {
+		*warnings = append(*warnings, "SIDEEYE_WEB_RELEASES_DIR 已設定，但找不到任何平台壓縮包（先在發行機執行 scripts/package-release.sh 再同步進來）")
+	}
+	return fmt.Sprintf("configured (platforms=%d checksums=%t version=%s)", len(r.Platforms), r.Checksums, r.Version)
 }
