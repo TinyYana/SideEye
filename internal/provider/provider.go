@@ -1,5 +1,6 @@
-// Package provider 是審查管線唯一的模型邊界：概念檔位、請求／回應型別與 OpenAI-compatible 實作。
-// 金鑰只從環境變數或資料目錄讀取，不寫入任何檔案，也不會出現在錯誤訊息。
+// Package provider 是審查管線唯一的模型邊界：概念檔位、請求／回應型別、OpenAI-compatible 實作、
+// 沿用本機 Agent CLI 的實作，以及後端選擇（Resolve）。
+// 金鑰只從呼叫端提供的環境查詢或資料目錄讀取，不寫入任何檔案，也不會出現在錯誤訊息。
 package provider
 
 import (
@@ -85,6 +86,8 @@ const (
 	BaseURLEnv = "LLM_BASE_URL"
 	// ModelEnv 覆寫模型名稱。
 	ModelEnv = "LLM_MODEL"
+	// ProviderEnv 選擇推理後端：http、openai、cli、cli:omp、cli:claude、cli:codex；未設定時自動判斷。
+	ProviderEnv = "LLM_PROVIDER"
 	// DefaultBaseURL 是預設端點。
 	DefaultBaseURL = "https://api.openai.com/v1"
 	// DefaultModel 是預設模型；實際可用名稱與參數以供應商文件為準。

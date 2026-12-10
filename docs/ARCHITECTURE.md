@@ -72,6 +72,9 @@ flowchart TD
   - **Stage 1（`prompt_submit` 非同步，`effort: low`）**：產出最多 3 項內部 Watchlist（每項標記 `low` 或 `high` 風險）；預設不彈氣泡，僅 `high_risk` 為真時切換 Lv.1 `side_eye` 微表情。
   - **Stage 2（累積預設 6 步或 `turn_stop`，`effort: high`）**：增量對照 Watchlist 與新步驟，輸出先經 `internal/observer.ParseStage2` 嚴格 JSON 解碼與欄位驗證，再依 `status` 分流；`silent` 表示不新增提醒並保留既有 mood，`signal` 則進入 Layer 2。
   - 備註：上層只表達概念檔位（`low`、`high`），實際欄位與可用值依各供應商 API 映射；預設 OpenAI-compatible 走 `reasoning_effort` 字串值，數值刻度屬第三方 provider 各自的映射，模型名稱與可用參數以供應商文件為準。
+- **推理後端選擇（原生 `sideeye`）**：`provider.Resolve` 是唯一入口。`LLM_PROVIDER` 可設 `http`／`openai`（需 `LLM_API_KEY`）、`cli`（依 `omp`、`claude`、`codex` 順序找第一個可用）或 `cli:omp`、`cli:claude`、`cli:codex`（嚴格指定，找不到就報錯，不改用別家），其他值一律拒絕。未設定時有 `LLM_API_KEY` 走 HTTP，沒有就自動偵測本機 CLI，三者皆無則回報 `ErrNoBackend` 並只記錄稽核日誌。
+  - **本機 CLI provider**：以子程序做單次、無工具、不存 session、不載入擴充與專案規則的純文字呼叫，提示走 stdin，子程序固定在一次性空暫存目錄執行、強制 `SIDEEYE_IGNORE=1` 並移除 `LLM_API_KEY`，逾時或取消時終止整個行程群組（Windows 只能終止直接子程序）。SideEye 不讀 `~/.codex`、`~/.claude`、`~/.omp`，認證完全交給官方 CLI。只有明確設定 `LLM_MODEL` 才會傳給 CLI，否則沿用該 CLI 自己的預設模型。旗標與實測版本寫在 `internal/provider/cli.go` 檔頭註解；`codex` 的成功回應路徑待有額度的帳號實測。
+  - **`~/.sideeye/env`**：只有原生 `sideeye` 讀取，格式為 `KEY=VALUE`，只認 `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL`、`LLM_PROVIDER` 四個鍵。符號連結（含 `~/.sideeye` 本身）、非一般檔案與 group／other 可存取的權限（非 Windows）一律拒絕並提示 `chmod 600`；行程環境變數永遠優先，檔案的值只供查詢，不寫回行程環境。`sideeye-web` 只讀行程環境變數，絕不讀家目錄檔案。
 
 ### 2.2 Layer 2：Go 確定性驗證閘門（不經模型）
 
