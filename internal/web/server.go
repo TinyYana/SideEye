@@ -173,7 +173,7 @@ func (s *Server) Close() {
 
 // Handler 回傳套用結構化請求日誌、panic 防護、安全標頭與 CORS 後的 HTTP handler。
 func (s *Server) Handler() http.Handler {
-	return s.logMiddleware(s.recoverMiddleware(s.securityMiddleware(s.mediaRoute(s.mux))))
+	return s.logMiddleware(s.recoverMiddleware(s.securityMiddleware(s.releaseRoute(s.mediaRoute(s.mux)))))
 }
 
 // HTTPServer 回傳已設定完整讀寫與連線逾時的 *http.Server。
@@ -476,6 +476,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"quota":               snap,
 		"stats":               s.statsSnapshot(),
 		"media_available":     s.mediaAvailable(),
+		"releases_available":  s.releasesAvailable(),
 	}
 	if degradedReason != "" {
 		payload["degraded_reason"] = degradedReason

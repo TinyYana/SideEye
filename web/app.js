@@ -190,7 +190,10 @@
     } else {
       initPromise = Promise.all([SE.api('/api/status'), SE.api('/api/scenarios'), SE.api('/api/character')]).then(function (r) {
         state.live = !!(r[0].ok && r[0].data.live_chat_enabled);
-        if (r[0].ok && SE.native) SE.native.renderMedia(r[0].data.media_available);
+        if (r[0].ok && SE.native) {
+          SE.native.renderMedia(r[0].data.media_available);
+          SE.native.renderInstall(r[0].data.releases_available);
+        }
         state.scenarios = r[1].ok ? r[1].data.scenarios || [] : [];
         var manifest = r[2].ok ? r[2].data : null;
         renderTasks(); renderEmpty();

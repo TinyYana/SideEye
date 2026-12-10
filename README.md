@@ -2,7 +2,31 @@
 
 SideEye 的目標是旁聽 coding agent 的對話，只在有據時用桌寵提醒你「該知道」或「留意」。設計上永遠唯讀、不阻斷宿主 agent，也不往對話注入任何文字。
 
-狀態：早期開發，尚無可安裝的發行版。審查管線、決策帳本、桌寵與公開 Web 體驗殼的程式都已實作並有無頭測試；有頭實機驗證與公開部署尚未完成（見下方「驗證範圍」）。規格以 [`docs/SPEC.md`](docs/SPEC.md) 為準。
+## 安裝
+
+macOS 與 Linux：
+
+```sh
+curl -fsSL https://sideeye.tinyyana.com/install.sh | sh
+```
+
+Windows PowerShell：
+
+```powershell
+irm https://sideeye.tinyyana.com/install.ps1 | iex
+```
+
+腳本下載對應平台的壓縮包與 `SHA256SUMS`，雜湊相符才解壓安裝，不符就中止並保留原有的 `sideeye`，最後執行 `sideeye setup` 掛載 Codex、Claude Code 與 OMP。預設裝到 `~/.local/bin`（Windows 是 `%LOCALAPPDATA%\SideEye\bin`），用 `SIDEEYE_INSTALL_DIR` 改目錄、`SIDEEYE_SKIP_SETUP=1` 只安裝不掛載。支援 macOS（arm64、x86_64）、Windows x64 與 Linux x64；壓縮包也能從網站的「桌面插件」頁直接下載。
+
+模型連線：本機已有 `omp`、`claude` 或 `codex` CLI 時會直接沿用，免另外申請 API Key。想改走直連 API，把 `LLM_API_KEY`（可加 `LLM_BASE_URL`、`LLM_MODEL`）寫進 `~/.sideeye/env` 並收緊權限：
+
+```sh
+chmod 600 ~/.sideeye/env
+```
+
+然後執行 `sideeye` 啟動桌寵。
+
+狀態：早期開發。審查管線、決策帳本、桌寵與公開 Web 體驗殼都已實作並有無頭測試；有頭實機驗證還沒完成（見下方「驗證範圍」）。規格以 [`docs/SPEC.md`](docs/SPEC.md) 為準。
 
 ## 目前已有
 
@@ -20,12 +44,12 @@ SideEye 的目標是旁聽 coding agent 的對話，只在有據時用桌寵提�
 
 核心：Codex、OMP、Claude Code 輸入的正規化與 JSONL 增量讀取、第三方稽核日誌、Stage 1/2 雙階段審查，加上逐字證據、過期與抑噪閘門和對抗式 Critic 的防線；回饋列的四個出口（歸檔、原本就知道、誤報、忽略）寫進本機 SQLite 決策帳本。
 
-另有公開 Web 體驗殼 `sideeye-web`（`cmd/sideeye-web`、`internal/web`、`web/`）：免金鑰劇本回放、零工具沙盒對話，與原生執行檔單向分離。即時對話讀 `LLM_API_KEY`，端點與模型預設 `https://api.openai.com/v1` 與 `gpt-6-luna`，可用 `LLM_BASE_URL`、`LLM_MODEL` 覆寫成任一 OpenAI-compatible 服務。
+另有公開 Web 體驗殼 `sideeye-web`（`cmd/sideeye-web`、`internal/web`、`web/`），與原生執行檔單向分離：免金鑰劇本回放；即時對話在隔離的一次性工作區裡啟動真實 `omp` 子程序，旁觀它產生的真實 `.jsonl`，金鑰只留在本機代理，不給 `omp`。沒有 `omp` 或金鑰時自動退回劇本回放。即時對話讀 `LLM_API_KEY`，端點與模型預設 `https://api.openai.com/v1` 與 `gpt-6-luna`，可用 `LLM_BASE_URL`、`LLM_MODEL` 覆寫成任一 OpenAI-compatible 服務。網站另外提供 `/install.sh`、`/install.ps1` 與 `/releases/` 下載，部署做法見 [`deploy/DEPLOY.md`](deploy/DEPLOY.md)。
 
 ## 驗證範圍
 
-- 已實測：macOS `darwin/arm64` 上的單元與整合測試、三平台（darwin/arm64、windows/amd64、linux/amd64）`CGO_ENABLED=0` 交叉編譯、內建 30 份黃金集離線回測，以及 macOS 上透明穿透、`Panel` 焦點與資源用量的視窗 Spike（見 `docs/MYGO_SPIKE_NOTES.md`）。
-- 待實測：Windows 11 的視窗行為與 `sideeye ledger` 路徑處理、真實模型（`eval --live`）的回測、桌寵有頭實機驗證（雙視窗、焦點歸還、記憶體與 FPS）、公開 Web 體驗殼的瀏覽器目視與正式部署、Claude Code 實機 hook 聯調（`settings.json` 載入、`isSidechain` 與 `SubagentStop` 的真實行為）。
+- 已實測：macOS `darwin/arm64` 上的單元與整合測試、三平台（darwin/arm64、windows/amd64、linux/amd64）`CGO_ENABLED=0` 交叉編譯、內建 30 份黃金集離線回測，macOS 上透明穿透、`Panel` 焦點與資源用量的視窗 Spike（見 `docs/MYGO_SPIKE_NOTES.md`），以及 macOS 上本機四平台打包與 `install.sh` 端對端安裝（含竄改壓縮包被拒）。
+- 待實測：`install.ps1` 在真實 Windows 上的安裝與 PATH 寫入、`install.sh` 在真實 Linux 上的安裝、Windows 11 的視窗行為與 `sideeye ledger` 路徑處理、真實模型（`eval --live`）的回測、桌寵有頭實機驗證（雙視窗、焦點歸還、記憶體與 FPS）、Claude Code 實機 hook 聯調（`settings.json` 載入、`isSidechain` 與 `SubagentStop` 的真實行為）。
 - 規劃中：Antigravity adapter。Claude Code adapter（`internal/adapter/claude`、`--source claude`、`setup --claude-home`）已有無頭實作與測試，但尚未在真實 Claude Code 上聯調，一律待實測。
 
 設計上精準優先於召回：沒有逐字證據的訊號一律丟棄。兩種訊號：`you_should_know` 補齊缺少的概念，`heads_up` 揭露主 agent 沒明說的決策、代價或跳過的驗證。里程碑見 `docs/SPEC.md` 第 8 節。
@@ -50,6 +74,12 @@ bash scripts/harness-lint.sh
 go vet ./...
 go test -race ./...
 bash scripts/cross-build.sh
+```
+
+本機打包四個平台的壓縮包、`SHA256SUMS` 與 `manifest.json`（不使用 CI 額度，需要 `go` 與 `zip`）：
+
+```sh
+bash scripts/package-release.sh --version v0.1.0 --out ./dist
 ```
 
 貢獻流程見 [`CONTRIBUTING.md`](CONTRIBUTING.md)，安全通報見 [`SECURITY.md`](SECURITY.md)。

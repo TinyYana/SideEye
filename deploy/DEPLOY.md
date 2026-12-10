@@ -50,7 +50,38 @@ Edit `/etc/sideeye-web/sideeye-web.env` to review the production security and bu
 - `SIDEEYE_WEB_OMP_BIN=/usr/local/bin/omp` and `SIDEEYE_WEB_WORK_DIR=/var/lib/sideeye-web/sessions` for the real omp live path (see section 1.5; `SIDEEYE_WEB_GO_BIN` if `go` is not on the service PATH)
 - Optional `SIDEEYE_WEB_MEDIA_DIR=/var/lib/sideeye-web/media` (absolute path, inside `ReadWritePaths`) for the Desktop plugin tab's real-device media. Only three filenames are ever served at `/assets/media/{name}`: `native-plugin.mp4` (`video/mp4`, supports HTTP `Range`), `native-pet.png` and `native-card.png` (`image/png`). Symlinks and anything else return 404. `/api/status` reports `media_available` as `{video, pet, card}`, checked on every request, so dropping a file in takes effect without a restart; a file that is absent is simply not rendered, never an empty box. `--check-env` prints `media_dir=`.
 
+- Optional `SIDEEYE_WEB_RELEASES_DIR=/var/lib/sideeye-web/releases` (absolute path, inside `ReadWritePaths`) for the Desktop plugin tab's direct downloads and the one-line installers. See section 2.5.
+
 > **Cloudflare (`SIDEEYE_WEB_TRUST_CF_HEADER`) 安全限制**：預設必須維持 `SIDEEYE_WEB_TRUST_CF_HEADER=false`。**只有在 Origin 防火牆／Authenticated Origin Pulls 已確保僅接受 Cloudflare 連線來源後，才可啟用 `SIDEEYE_WEB_TRUST_CF_HEADER=true`**，否則外部繞過 CDN 直連或代理鏈未隔離時可能偽造 `CF-Connecting-IP`。
+
+## 2.5 Publish Desktop Releases (`/install.sh`, `/install.ps1`, `/releases/`)
+
+`sideeye-web` serves two embedded installers and the packaged desktop binaries. Nothing here needs CI: build the four platforms on a workstation (macOS or Linux bash, needs `go` and `zip`), then copy the files to the host.
+
+```sh
+# Cross-compiles darwin/arm64, darwin/amd64, windows/amd64 and linux/amd64 with CGO_ENABLED=0,
+# injects the version into `sideeye --version`, and writes the six release files to ./dist.
+bash scripts/package-release.sh --version v0.1.0 --out ./dist
+
+# /var/lib/sideeye-web is 0750 sideeye:sideeye, so copy to a staging directory first, then install into place.
+sudo install -d -m 0755 -o sideeye -g sideeye /var/lib/sideeye-web/releases
+ssh host mkdir -p /tmp/sideeye-release
+scp dist/sideeye-*.tar.gz dist/sideeye-*.zip dist/SHA256SUMS dist/manifest.json host:/tmp/sideeye-release/
+# On the host: archives first, SHA256SUMS and manifest.json last, so a download never sees new checksums for old archives.
+# Each file goes in as <name>.new and is renamed, so a half-written file is never served (".new" is not on the whitelist).
+cd /tmp/sideeye-release
+for f in sideeye-*.tar.gz sideeye-*.zip SHA256SUMS manifest.json; do
+  sudo install -m 0644 -o sideeye -g sideeye "$f" "/var/lib/sideeye-web/releases/$f.new"
+  sudo mv -f "/var/lib/sideeye-web/releases/$f.new" "/var/lib/sideeye-web/releases/$f"
+done
+```
+
+Set `SIDEEYE_WEB_RELEASES_DIR=/var/lib/sideeye-web/releases` in the env file and restart once. After that, replacing files needs no restart.
+
+- Six-file whitelist: `GET`/`HEAD /releases/{name}` serves only `sideeye-darwin-arm64.tar.gz`, `sideeye-darwin-amd64.tar.gz`, `sideeye-windows-amd64.zip`, `sideeye-linux-amd64.tar.gz`, `SHA256SUMS` and `manifest.json`. Archives are sent as attachments; everything is `nosniff` and supports `Range`. Path traversal, other names, symlinks, directories, a missing file and an unset directory all return 404.
+- `/api/status` reports `releases_available` as `{available, version, checksums, platforms}`, checked on every request. `platforms` lists only the archives that exist, `version` comes from `manifest.json` when it is present and valid. The Desktop plugin tab shows the direct-download list only when `available` is true and never renders an empty box or a dead link.
+- Installers verify SHA-256 against `SHA256SUMS` before unpacking and abort without touching an existing install on any mismatch or missing entry. `SIDEEYE_BASE_URL` overrides the download origin and `SIDEEYE_INSTALL_DIR` the target directory for both scripts.
+- `--check-env` prints `releases_dir=`; a configured directory without any archive only warns.
 
 ## 3. Install and Validate systemd Service
 
@@ -115,6 +146,11 @@ curl -sS --no-buffer -X POST 'https://sideeye.tinyyana.com/api/chat?stream=1' \
 
 # 7. Desktop plugin media (only when SIDEEYE_WEB_MEDIA_DIR holds the files): expect 206 with Content-Range through Nginx
 curl -sS -o /dev/null -D - -H 'Range: bytes=0-15' https://sideeye.tinyyana.com/assets/media/native-plugin.mp4
+
+# 8. Installers and releases (only when SIDEEYE_WEB_RELEASES_DIR holds the files)
+curl -fsS https://sideeye.tinyyana.com/install.sh | head -n 3
+curl -sS -o /dev/null -D - -H 'Range: bytes=0-15' https://sideeye.tinyyana.com/releases/sideeye-linux-amd64.tar.gz
+curl -fsS https://sideeye.tinyyana.com/releases/SHA256SUMS
 ```
 
 ### Verification Checklist
@@ -123,6 +159,7 @@ curl -sS -o /dev/null -D - -H 'Range: bytes=0-15' https://sideeye.tinyyana.com/a
 - `/api/status` reports `live_chat_enabled`, `live_chat_available`, and `quota` without exposing API keys, filesystem paths, or visitor IPs.
 - `/api/replay` executes all three scenarios without an API key.
 - `/api/status` includes `media_available`; with the three files in `SIDEEYE_WEB_MEDIA_DIR` it is all `true`, and the Range request in step 7 returns `206 Partial Content`. Any other filename under `/assets/media/` returns 404.
+- `/api/status` includes `releases_available`; with the release files in `SIDEEYE_WEB_RELEASES_DIR` it reports `available: true`, `/install.sh` and `/install.ps1` return `text/plain; charset=utf-8` with `nosniff`, the Range request in step 8 returns `206 Partial Content`, and `shasum -a 256 -c SHA256SUMS` passes on the downloaded files. Any other filename under `/releases/` returns 404.
 - `/api/chat` returns normal `live_sandbox` JSON when enabled, or graceful `degraded` JSON (`no_api_key`, `ip_quota_exceeded`, `global_quota_exceeded`, `campaign_budget_exceeded`, `campaign_calls_exceeded`) with `suggest_replay: true` and zero 500 error pages.
 - `/api/status` shows `mode: live_omp` only when omp, the key and the work dir are all usable; otherwise `replay_fallback`.
 - After a live turn, `ls /var/lib/sideeye-web/sessions` shows one directory per open session and nothing after the session closes, idles out or the service stops; `pgrep -a omp` is empty once no turn is running.
@@ -134,9 +171,9 @@ If the live backend is temporarily offline, decommissioned, or you want a zero-b
 
 ```sh
 # Target must not exist yet or must be an empty non-symlink directory.
-/usr/local/bin/sideeye-web --export-static ./dist
+/usr/local/bin/sideeye-web --export-static ./dist-static
 # Or directly from source:
-go run ./cmd/sideeye-web --export-static ./dist
+go run ./cmd/sideeye-web --export-static ./dist-static
 ```
 
 The exporter pre-computes all three keyless replay scenarios (SideEye on/off, remediation diff, observer trace, and `6`/`10`/`16` backoff states) via the real observer pipeline into `data/static-bundle.json`, writes relative `./` asset URLs into `index.html` with `<meta name="sideeye-static-bundle" content="./data/static-bundle.json">`, and copies `web/` plus `assets/characters/default/` (`keshin` 26 parts and `tui.json`).
@@ -144,12 +181,12 @@ The exporter pre-computes all three keyless replay scenarios (SideEye on/off, re
 ### Local Verification (No Backend Required)
 
 ```sh
-python3 -m http.server 8081 --directory ./dist
+python3 -m http.server 8081 --directory ./dist-static
 ```
 
 ### Switching GitHub Pages or Nginx to Static Fallback
 
-- **GitHub Pages**: publish the contents of `./dist` (with an empty `.nojekyll` file if serving from a branch). All 3 scenarios, `SideEye` on/off A/B comparison, remediation, observer drawer, and both `2D` and `TUI` pet skins operate from `data/static-bundle.json` with relative `./` paths, while live chat displays the static backup notice without calling `/api/chat`.
+- **GitHub Pages**: publish the contents of `./dist-static` (with an empty `.nojekyll` file if serving from a branch). All 3 scenarios, `SideEye` on/off A/B comparison, remediation, observer drawer, and both `2D` and `TUI` pet skins operate from `data/static-bundle.json` with relative `./` paths, while live chat displays the static backup notice without calling `/api/chat`.
 - **Nginx static fallback**: replace the `proxy_pass http://127.0.0.1:8080;` location with a static root pointing to the exported directory:
 
 ```nginx

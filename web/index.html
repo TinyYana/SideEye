@@ -57,6 +57,20 @@
       <h1 id="native-title">桌面插件</h1>
       <p class="native-lead">純 Go 原生桌寵掛在 Codex、OMP 與 Claude Code 旁邊，有憑有據才出聲</p>
     </header>
+    <section class="native-block install" id="install" aria-labelledby="install-title">
+      <h2 id="install-title">安裝與下載</h2>
+      <div class="seg" role="radiogroup" aria-label="作業系統" id="install-os">
+        <button type="button" role="radio" aria-checked="true" data-os="unix">macOS / Linux</button>
+        <button type="button" role="radio" aria-checked="false" data-os="win">Windows</button>
+      </div>
+      <div class="install-cmd" id="install-cmd-box" data-os="unix">
+        <code id="install-cmd">curl -fsSL https://sideeye.tinyyana.com/install.sh | sh</code>
+        <button type="button" class="ghost" id="install-copy" aria-label="複製安裝指令">複製</button>
+      </div>
+      <p class="install-note">本機已有 Codex、Claude Code 或 OMP 時會自動沿用，免另外申請 API Key，需要改走直連 API 時再寫入 <code>~/.sideeye/env</code></p>
+      <span class="sr" id="install-live" role="status" aria-live="polite"></span>
+      <div class="install-files" id="install-files" hidden></div>
+    </section>
     <div class="native-media" id="native-media" hidden></div>
     <section class="native-block" aria-labelledby="native-how">
       <h2 id="native-how">掛載與運作</h2>

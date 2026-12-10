@@ -5,6 +5,7 @@
 # 建置與執行產物
 bin/
 dist/
+dist-static/
 *.exe
 *.test
 *.out

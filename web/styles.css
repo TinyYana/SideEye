@@ -392,12 +392,35 @@ html[data-view="native"] .stage { padding-bottom: calc(var(--pet-h) + 32px); }
 .native-stats dd { font-size: 24px; font-weight: 700; line-height: 1.3; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .native-foot { font-size: 12px; color: var(--text-2); }
 
+.install { gap: 14px; }
+.install .seg { align-self: flex-start; }
+.install-cmd { display: flex; align-items: stretch; gap: 8px; }
+.install-cmd code { flex: 1 1 auto; min-width: 0; display: flex; align-items: flex-start; padding: 10px 14px; border: var(--hair) solid var(--line); border-radius: 10px; background: var(--bg-2); font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+.install-cmd .ghost { flex: none; min-width: 72px; height: auto; display: flex; align-items: center; justify-content: center; }
+.install-note { color: var(--text-2); }
+.install-note code { font-size: 12px; }
+.install-files { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.install-files[hidden] { display: none; }
+.install-files h3 { font-size: 14px; font-weight: 700; line-height: 1.5; }
+.install-files ul { border-top: var(--hair) solid var(--line); }
+.install-files li { display: grid; grid-template-columns: minmax(0, 11em) minmax(0, 1fr) auto; gap: 0 14px; align-items: baseline; padding: 10px 0; border-bottom: var(--hair) solid var(--line); }
+.install-files a { color: var(--accent-text); text-underline-offset: 3px; }
+.install-files .file { font-family: var(--mono); font-size: 12px; color: var(--text-2); overflow-wrap: anywhere; }
+.install-files .size { font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; text-align: right; }
+.install-sums { font-size: 12px; }
+
 @media (max-width: 640px) {
   .native { gap: 32px; padding-top: 24px; }
   .native-media { grid-template-columns: 1fr; }
   .native-stats { grid-template-columns: 1fr; gap: 0; }
   .native-stats > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: var(--hair) solid var(--line); }
   .native-stats dt { font-size: 14px; }
+  .install-cmd { flex-direction: column; }
+  .install-cmd .ghost { min-height: 44px; }
+  .install-files li { grid-template-columns: minmax(0, 1fr) auto; padding: 12px 0; }
+  .install-files a { display: inline-block; padding: 2px 0; }
+  .install-files .file { grid-column: 1 / -1; grid-row: 2; }
+  .install-sums a { display: inline-block; padding: 8px 0; }
 }
 
 /* TUI 主題：切到「TUI 字符」時整頁變成深色終端，色票低飽和，文字對比不低於 4.5:1 */
@@ -541,6 +564,20 @@ html[data-theme="tui"] .native-steps li::before { content: "0" counter(step) " �
 html[data-theme="tui"] .native code { border-radius: 2px; }
 html[data-theme="tui"] .native-stats > div { padding: 10px 14px; border: var(--hair) solid var(--line-strong); }
 html[data-theme="tui"] .native-stats dd { font-size: 24px; color: var(--add-text); }
+html[data-theme="tui"] .install-cmd code { border-color: var(--line-strong); border-radius: 0; background: transparent; }
+html[data-theme="tui"] .install-cmd code::before { content: "$"; flex: none; margin-right: 1ch; color: var(--accent); font-weight: 700; }
+html[data-theme="tui"] .install-cmd[data-os="win"] code::before { content: "PS>"; }
+html[data-theme="tui"] .install-cmd .ghost { border: 0; border-radius: 0; background: transparent; color: var(--accent-text); font-weight: 700; padding: 0 6px; }
+html[data-theme="tui"] .install-cmd .ghost::before { content: "["; }
+html[data-theme="tui"] .install-cmd .ghost::after { content: "]"; }
+html[data-theme="tui"] .install-cmd .ghost:hover { background: var(--bg-3); }
+html[data-theme="tui"] .install-note::before { content: "# "; }
+html[data-theme="tui"] .install-files h3::before { content: "# "; color: var(--text-2); }
+html[data-theme="tui"] .install-files ul { border-top-color: var(--line-strong); }
+html[data-theme="tui"] .install-files li { grid-template-columns: 2ch minmax(0, 15em) minmax(0, 1fr) auto; border-bottom-style: dashed; border-bottom-color: var(--line-strong); }
+html[data-theme="tui"] .install-files li::before { content: "▸"; color: var(--accent); }
+html[data-theme="tui"] .install-files .size { color: var(--add-text); }
+html[data-theme="tui"] .install-sums::before { content: "└ "; color: var(--text-2); }
 html[data-theme="tui"] .native-foot::before, html[data-theme="tui"] .native-open::before { content: "# "; }
 html[data-theme="tui"] .native-open { color: var(--text-2); }
 
@@ -572,6 +609,9 @@ html[data-theme="tui"] .chip:hover { background: var(--bg-3); }
   html[data-theme="tui"] .task { min-height: 48px; align-items: center; }
   html[data-theme="tui"] .native-stats > div { display: flex; border: 0; border-bottom: var(--hair) solid var(--line-strong); padding: 10px 0; }
   html[data-theme="tui"] .native-steps li { grid-template-columns: 4.5ch 1fr; }
+  html[data-theme="tui"] .install-cmd .ghost { min-height: 44px; border: var(--hair) solid var(--line-strong); }
+  html[data-theme="tui"] .install-files li { grid-template-columns: 2ch minmax(0, 1fr) auto; }
+  html[data-theme="tui"] .install-files .file { grid-column: 2 / -1; }
   html[data-theme="tui"] .popover { width: auto; padding: 14px; }
 }
 
