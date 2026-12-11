@@ -45,7 +45,7 @@ SOFTWARE.
 - 上游授權：SPDX `MIT`，copyright (c) 2021-2022 Modulz、copyright (c) 2022-present WorkOS（2026-12-08 以 `gh api repos/radix-ui/colors/license` 核對）。
 - 授權全文與附錄 A 的 MIT 文字相同，版權行以此處為準。
 
-## 3. `go.mod` 直接依賴（5 個）
+## 3. `go.mod` 直接依賴（6 個）
 
 版本與 `go.mod` 完全一致。「授權檔」是模組根目錄中實際讀到的檔案。
 
@@ -64,7 +64,14 @@ SOFTWARE.
 - 用途：原生桌寵視窗與 Detail Card 的元件。只連結進 `cmd/sideeye`。
 - 模組另附 `THIRD_PARTY_NOTICES.md` 與 `licenses/`，其中與連結範圍有關的部分收在本檔第 5 節。
 
-### 3.3 `github.com/egoist/mygo` v0.11.1
+### 3.3 `github.com/ebitengine/purego` v0.11.3
+
+- 上游：https://github.com/ebitengine/purego
+- SPDX：`Apache-2.0`（授權檔 `LICENSE` 是未填版權行的 Apache 2.0 全文（201 行）；原始檔檔頭有 `SPDX-FileCopyrightText: <年份> The Ebitengine Authors`（出現的年份為 2022 至 2026）；無 `NOTICE` 檔）
+- 用途：無 CGO 呼叫系統動態函式庫（macOS 原生視窗層級／樣式設定與 `mygo` 系統層）。只連結進 `cmd/sideeye`。
+- `internal/fakecgo` 等 27 個檔案另有 `Copyright <年份> The Go Authors` 檔頭（Go 專案的 `BSD-3-Clause`），見第 5.6 節。
+
+### 3.4 `github.com/egoist/mygo` v0.11.1
 
 - 上游：https://github.com/egoist/mygo
 - SPDX：`MIT`（授權檔 `LICENSE`）
@@ -72,14 +79,14 @@ SOFTWARE.
 - 用途：原生 GUI 框架。只連結進 `cmd/sideeye`。
 - 內含的 `internal/shader`（Apache-2.0）與 `plugins/loading`（MIT）有各自的聲明，收在第 5 節。
 
-### 3.4 `golang.org/x/sys` v0.50.0
+### 3.5 `golang.org/x/sys` v0.50.0
 
 - 上游：https://go.googlesource.com/sys（模組快取的 `Origin.URL`）
 - SPDX：`BSD-3-Clause`（授權檔 `LICENSE`，另有 `PATENTS`）
 - 版權：Copyright 2009 The Go Authors.
 - 用途：作業系統呼叫。`cmd/sideeye` 與 `cmd/sideeye-web` 都連結。
 
-### 3.5 `modernc.org/sqlite` v1.64.0
+### 3.6 `modernc.org/sqlite` v1.64.0
 
 - 上游：https://gitlab.com/cznic/sqlite（模組快取的 `Origin.URL`）
 - SPDX：`BSD-3-Clause`（授權檔 `LICENSE`，標題為 Sqlite Authors）
@@ -87,13 +94,12 @@ SOFTWARE.
 - 用途：決策帳本與稽核日誌的純 Go SQLite 驅動。`cmd/sideeye` 與 `cmd/sideeye-web` 都連結。
 - 模組另附 `AUTHORS`、`LICENSE-SQLITE`（SQLite 公有領域聲明）、`LICENSE-SQLITE_VEC` 與 `LICENSE-3RD-PARTY.md`。這個驅動把 SQLite C 程式轉譯成 Go，其繼承聲明收在第 5 節。
 
-## 4. `go.mod` 間接依賴（14 個）
+## 4. `go.mod` 間接依賴（13 個）
 
 | 模組 | 版本 | 上游 | SPDX | 授權檔與版權行 |
 |---|---|---|---|---|
 | `github.com/Cyenoch/mygoicons` | v0.3.0 | https://github.com/Cyenoch/mygoicons | `MIT` | `LICENSE`：Copyright (c) 2026 JGBingZi。另附 `THIRD_PARTY_NOTICES.md` 與 `licenses/`，見第 5 節 |
 | `github.com/dustin/go-humanize` | v1.1.0 | https://github.com/dustin/go-humanize | `MIT` | `LICENSE`：Copyright (c) 2005-2008 Dustin Sallings |
-| `github.com/ebitengine/purego` | v0.11.3 | https://github.com/ebitengine/purego | `Apache-2.0` | `LICENSE` 是未填版權行的 Apache 2.0 全文（201 行）。原始檔檔頭有 `SPDX-FileCopyrightText: <年份> The Ebitengine Authors`（出現的年份為 2022 至 2026）。無 `NOTICE` 檔。`internal/fakecgo` 等 27 個檔案另有 `Copyright <年份> The Go Authors` 檔頭（Go 專案的 `BSD-3-Clause`），見第 5.6 節 |
 | `github.com/go-text/typesetting` | v0.3.5 | https://github.com/go-text/typesetting | `Unlicense OR BSD-3-Clause` | `LICENSE` 原文：`SPDX-License-Identifier: Unlicense OR BSD-3-Clause`；BSD 版本為 Copyright 2021 The go-text authors。可擇一適用，本專案保守地依 BSD-3-Clause 條件保留聲明。子套件 `harfbuzz` 另有 MIT 授權檔，但 `go list -deps` 顯示未連結 |
 | `github.com/google/uuid` | v1.6.0 | https://github.com/google/uuid | `BSD-3-Clause` | `LICENSE`：Copyright (c) 2009,2014 Google Inc. All rights reserved. |
 | `github.com/mattn/go-isatty` | v0.0.24 | https://github.com/mattn/go-isatty | `MIT` | `LICENSE`（標題 `MIT License (Expat)`）：Copyright (c) Yasuhiro MATSUMOTO |

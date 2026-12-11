@@ -23,22 +23,22 @@ SideEye 的程式碼、角色圖、分件、字符包、腳本與部署範本，
 | 字體、音效、影片、外部 CDN | 無 | 見第 5 節稽核 | 不適用 | 不適用 |
 | 腳本與部署範本 | `scripts/`、`deploy/` | 第一方 | MIT | 不進執行檔 |
 | 離線回測黃金集 | `internal/eval/testdata/golden/` 的 30 份 JSON | 第一方，合成與高度脫敏的案例 | MIT | 經 `internal/eval/case.go` 的 `//go:embed` 內嵌於原生 `cmd/sideeye`（供 `sideeye eval` 離線回測），不在 `cmd/sideeye-web` |
-| 第三方 Go 依賴 | `go.mod` 5 個直接依賴與 14 個間接依賴 | 各模組上游 | 各自授權，逐項聲明在 `THIRD_PARTY_NOTICES.md` | 出現在哪個執行檔的建置依賴圖見該檔 4.1，是否留存於成品見該檔第 5、6 節 |
+| 第三方 Go 依賴 | `go.mod` 6 個直接依賴與 13 個間接依賴 | 各模組上游 | 各自授權，逐項聲明在 `THIRD_PARTY_NOTICES.md` | 出現在哪個執行檔的建置依賴圖見該檔 4.1，是否留存於成品見該檔第 5、6 節 |
 
 ## 2. 原創角色圖（6 張差分與 `character.json`）
 
 ### 2.1 實際檔案
 
-位置 `assets/characters/default/`，共 6 張 PNG，全部是 512×512、8-bit RGBA、非交錯，合計 1,309,214 bytes：
+位置 `assets/characters/default/`，共 6 張 PNG，全部是 512×512、8-bit RGBA、非交錯（Q 版全身坐姿），合計 1,304,892 bytes：
 
 | 檔案 | 位元組 | `character.json` 對應的狀態鍵 |
 |---|---|---|
-| `idle_open.png` | 220,361 | `calm` |
-| `idle_blink.png` | 213,795 | `blink`、`sleep` |
-| `talk_open.png` | 220,915 | `talk`、`alert` |
-| `side_eye.png` | 218,067 | `side_eye` |
-| `curious.png` | 219,817 | `curious` |
-| `smug.png` | 216,259 | `smug` |
+| `idle_open.png` | 218,396 | `calm` |
+| `idle_blink.png` | 214,890 | `blink`、`sleep` |
+| `talk_open.png` | 219,704 | `talk`、`alert` |
+| `side_eye.png` | 216,571 | `side_eye` |
+| `curious.png` | 219,093 | `curious` |
+| `smug.png` | 216,238 | `smug` |
 
 `character.json`（420 bytes）宣告 `schema: 1`、`id: default`、`name: SideEye`、`canvas: 512`、`skin: png`，並以 `frames` 把 8 個狀態鍵對應到上述 6 個檔案，`hold_ms` 為 `side_eye` 1500 與 `curious` 4000。
 
@@ -79,7 +79,7 @@ SideEye 的程式碼、角色圖、分件、字符包、腳本與部署範本，
 
 ### 3.1 實際檔案
 
-位置 `assets/characters/default/keshin/`：`model.json`（7,646 bytes，`schema: 1`、畫布 512×512）與 `parts/` 下 26 張 PNG，全部是 8-bit RGBA，寬 17 至 378 px、高 8 至 320 px，合計 264,438 bytes。`model.json` 的 `layers` 逐一登記 26 張的檔名、座標與尺寸，`base` 的繪製順序是 `hair_back`、`body`、`head`、`face_base`、`hair_front`，表情鍵有 `idle`、`blink`、`side_eye`、`curious`、`smug`、`alert`。
+位置 `assets/characters/default/keshin/`：`model.json`（7,644 bytes，`schema: 1`、畫布 512×512）與 `parts/` 下 26 張 PNG，全部是 8-bit RGBA，寬 17 至 364 px、高 4 至 268 px，合計 252,174 bytes。`model.json` 的 `layers` 逐一登記 26 張的檔名、座標與尺寸，`base` 的繪製順序是 `hair_back`、`body`、`head`、`face_base`、`hair_front`，表情鍵有 `idle`、`blink`、`side_eye`、`curious`、`smug`、`alert`。
 
 | 分類 | 檔名 | 張數 |
 |---|---|---|
@@ -116,11 +116,11 @@ PR #11 的提交說明也記載「zero third-party copyrighted images or mediapi
 
 ### 4.1 實際內容
 
-`assets/characters/default/tui.json`（51,746 bytes）：`schema: 1`、`id: default`、寬 28、高 32。28 是欄數，32 是像素列數，每個終端字元格以上半與下半兩個像素組成，所以實際佔 28 欄、16 列終端字元。姿態共 7 個：`idle_open`、`idle_blink`、`talk_open`、`side_eye`、`curious`、`smug`、`alert`，並以 `moods` 把 `calm`、`blink`、`sleep`、`talk`、`alert`、`side_eye`、`curious`、`smug` 對應到姿態。
+`assets/characters/default/tui.json`（45,670 bytes）：`schema: 1`、`id: default`、寬 28、高 32。28 是欄數，32 是像素列數，每個終端字元格以上半與下半兩個像素組成，所以實際佔 28 欄、16 列終端字元。姿態共 7 個：`idle_open`、`idle_blink`、`talk_open`、`side_eye`、`curious`、`smug`、`alert`，並以 `moods` 把 `calm`、`blink`、`sleep`、`talk`、`alert`、`side_eye`、`curious`、`smug` 對應到姿態。
 
 ### 4.2 產製方式
 
-由同一組原創 6 張 PNG，經 `scripts/gen_tui.go`（`//go:build ignore`，執行 `go run scripts/gen_tui.go`）離線轉換：依固定的裁切參數（頂部 66、高 446、中心 256.5）降採樣為 28×32 格，再做髮夾與髮絲輪廓的修飾。`alert` 不是第 7 張 PNG，而是腳本以 `curious` 的警戒眼神搭配 `side_eye` 的嚴肅一字嘴，再把瞳孔收小並在右上角加一枚小警示徽記組合出來的。2026-12-08 在 HEAD 重跑腳本，`tui.json` 沒有任何差異，所以轉換是可重現的。
+由同一組原創 6 張 PNG，經 `scripts/gen_tui.go`（`//go:build ignore`，執行 `go run scripts/gen_tui.go`）離線轉換：依固定的裁切參數（頂部 44、高 468、中心 256）降採樣為 28×32 格，再做髮夾與髮絲輪廓的修飾。`alert` 不是第 7 張 PNG，而是腳本以 `curious` 的警戒眼神搭配 `side_eye` 的嚴肅一字嘴，再把瞳孔收小並在右上角加一枚小警示徽記組合出來的。重跑腳本後 `tui.json` 逐位元組一致，轉換可重現。
 
 ### 4.3 使用方式與渲染技法
 
@@ -168,11 +168,12 @@ SideEye 在使用者或營運者自行配置金鑰與端點時，才會呼叫 Op
 |---|---|---|
 | `github.com/BurntSushi/toml` | v1.5.0 | `MIT` |
 | `github.com/Cyenoch/mygoui` | v0.3.1 | `MIT` |
+| `github.com/ebitengine/purego` | v0.11.3 | `Apache-2.0` |
 | `github.com/egoist/mygo` | v0.11.1 | `MIT` |
 | `golang.org/x/sys` | v0.50.0 | `BSD-3-Clause` |
 | `modernc.org/sqlite` | v1.64.0 | `BSD-3-Clause` |
 
-間接依賴 14 個，授權為 `MIT`（4 個）、`BSD-3-Clause`（8 個）、`Apache-2.0`（1 個）與 `Unlicense OR BSD-3-Clause`（1 個）。依賴的程式碼轉譯與嵌入資料帶有額外授權（SQLite 公有領域、musl 的 MIT、GCC 與 glibc 與 Apple 標頭的生成檔檔頭、Windows 目標的建置依賴圖有 Public Suffix List（MPL-2.0），但實測未留存於成品，另有 `purego` 自 Go 移植檔案的 BSD-3-Clause），完整例證見 `THIRD_PARTY_NOTICES.md` 第 5 節與 [`MYGO_SPIKE_NOTES.md`](MYGO_SPIKE_NOTES.md) 第 9.3 節。
+間接依賴 13 個，授權為 `MIT`（4 個）、`BSD-3-Clause`（8 個）與 `Unlicense OR BSD-3-Clause`（1 個）。依賴的程式碼轉譯與嵌入資料帶有額外授權（SQLite 公有領域、musl 的 MIT、GCC 與 glibc 與 Apple 標頭的生成檔檔頭、Windows 目標的建置依賴圖有 Public Suffix List（MPL-2.0），但實測未留存於成品，另有 `purego` 自 Go 移植檔案的 BSD-3-Clause），完整例證見 `THIRD_PARTY_NOTICES.md` 第 5 節與 [`MYGO_SPIKE_NOTES.md`](MYGO_SPIKE_NOTES.md) 第 9.3 節。
 
 非 Go 的內容：`deploy/` 的 systemd 與 nginx 範本、`internal/setup/omp_extension.ts`、`scripts/` 與黃金集 JSON 都是第一方檔案，MIT。其中只有 `omp_extension.ts`（`go:embed`）與黃金集 JSON（`go:embed`，30 份，2026-12-08 實測三個平台的 `cmd/sideeye` 都含，`cmd/sideeye-web` 不含）會進原生執行檔，`deploy/` 與 `scripts/` 不進；`omp_extension.ts` 只匯入 `node:` 內建模組，沒有 `package.json`；CI 用到 `actions/checkout@v4` 與 `actions/setup-go@v5`（MIT，只在 CI 執行）。本倉庫沒有 `adapters/` 目錄與任何 npm 依賴。
 

@@ -43,16 +43,16 @@ func TestDefaultTUIPackIntegrityAndPalette(t *testing.T) {
 			if lum < 75 && y < 14 {
 				hasHair = true
 			}
-			if int(g) > int(r)+20 && g > 125 && b > 100 && y >= 9 && y <= 14 {
+			if int(g) > int(r)+20 && g > 125 && b > 100 && y >= 8 && y <= 13 {
 				hasMint = true
 			}
-			if r > 145 && g > 75 && b < 115 && int(r)-int(b) > 55 && y >= 14 && y <= 18 {
+			if r > 145 && g > 75 && b < 115 && int(r)-int(b) > 55 && y >= 14 && y <= 17 {
 				hasAmber = true
 			}
-			if r > 200 && g > 165 && b > 140 && y >= 13 && y <= 21 {
+			if r > 200 && g > 165 && b > 140 && y >= 12 && y <= 20 {
 				hasSkin = true
 			}
-			if int(b) > int(g)+8 && r > 90 && y >= 24 {
+			if int(b) > int(g)+8 && r > 90 && y >= 20 {
 				hasHoodie = true
 			}
 		}
@@ -67,7 +67,7 @@ func TestDefaultTUIPackIntegrityAndPalette(t *testing.T) {
 			hasHair, hasMint, hasAmber, hasSkin, hasHoodie)
 	}
 
-	// 頂部呆毛與底部外套錨點不可為空。
+	// 頂部呆毛與底部坐姿鞋子錨點不可為空。
 	topPixels := 0
 	for _, c := range idle[0] {
 		if c != "" {
@@ -80,7 +80,7 @@ func TestDefaultTUIPackIntegrityAndPalette(t *testing.T) {
 			botPixels++
 		}
 	}
-	if topPixels == 0 || botPixels < p.Width/2 {
+	if topPixels == 0 || botPixels < 4 {
 		t.Fatalf("topPixels=%d botPixels=%d, silhouette anchor looks broken", topPixels, botPixels)
 	}
 }
@@ -101,33 +101,33 @@ func TestDefaultTUIPackPoseAndExpressionDifferences(t *testing.T) {
 		return n
 	}
 
-	// 每張姿態必須在眼睛（y=14..18）或嘴巴（y=19..20）區域與 idle_open 有實質差異。
+	// 每張姿態必須在眼睛（y=13..16）或嘴巴（y=18..19）區域與 idle_open 有實質差異。
 	eyeDiffMin := map[string]int{
 		"idle_blink": 8,
 		"side_eye":   8,
 		"curious":    1,
 		"smug":       8,
-		"alert":      1,
+		"alert":      3,
 	}
 	for pose, minDiff := range eyeDiffMin {
-		got := diffCount(idle, p.Poses[pose], 6, 14, 21, 18)
+		got := diffCount(idle, p.Poses[pose], 7, 13, 20, 16)
 		if got < minDiff {
 			t.Fatalf("%s eye region diff vs idle_open = %d, want >= %d", pose, got, minDiff)
 		}
 	}
 	for _, pose := range []string{"talk_open", "side_eye", "curious", "smug", "alert"} {
-		got := diffCount(idle, p.Poses[pose], 11, 19, 16, 20)
+		got := diffCount(idle, p.Poses[pose], 11, 18, 16, 19)
 		if got < 1 {
 			t.Fatalf("%s mouth region has no diff vs idle_open", pose)
 		}
 	}
 
-	// curious 與 alert 不得保留 idle_open 的微笑弧度，且兩者皆須為與 side_eye 相同的嚴肅一字嘴（y=20 嘴部為乾淨膚色）。
+	// curious 與 alert 不得保留 idle_open 的微笑弧度，且兩者皆須為與 side_eye 相同的嚴肅一字嘴（y=19 嘴部為乾淨膚色）。
 	for _, pose := range []string{"curious", "alert"} {
-		if diffCount(idle, p.Poses[pose], 11, 19, 16, 20) < 2 {
+		if diffCount(idle, p.Poses[pose], 11, 18, 16, 19) < 2 {
 			t.Fatalf("%s mouth too similar to idle_open smile", pose)
 		}
-		if diffCount(p.Poses["side_eye"], p.Poses[pose], 11, 18, 16, 20) != 0 {
+		if diffCount(p.Poses["side_eye"], p.Poses[pose], 11, 17, 16, 19) != 0 {
 			t.Fatalf("%s must share side_eye serious straight mouth", pose)
 		}
 	}
@@ -136,7 +136,7 @@ func TestDefaultTUIPackPoseAndExpressionDifferences(t *testing.T) {
 	if diffCount(p.Poses["curious"], p.Poses["alert"], 0, 0, p.Width-1, p.Height-1) < 6 {
 		t.Fatalf("curious and alert must be visually distinct")
 	}
-	if diffCount(p.Poses["curious"], p.Poses["alert"], 6, 14, 21, 18) < 3 {
+	if diffCount(p.Poses["curious"], p.Poses["alert"], 7, 13, 20, 16) < 3 {
 		t.Fatalf("curious and alert eye region must differ")
 	}
 	for _, y := range []int{3, 4, 6} {
@@ -145,32 +145,32 @@ func TestDefaultTUIPackPoseAndExpressionDifferences(t *testing.T) {
 		}
 	}
 
-	// 髮夾 '<' (21,10;20,11;21,12) 與 '>' (23,10;24,11;23,12) 須清晰且被 col 22 深髮隔開。
-	for _, pt := range [][2]int{{21, 10}, {20, 11}, {21, 12}, {23, 10}, {24, 11}, {23, 12}} {
+	// 髮夾 '<' (21,9;20,10;21,11) 與 '>' (23,9;24,10;23,11) 須清晰且被 col 22 深髮隔開。
+	for _, pt := range [][2]int{{21, 9}, {20, 10}, {21, 11}, {23, 9}, {24, 10}, {23, 11}} {
 		r, g, b := parseHex(idle[pt[1]][pt[0]])
 		if int(g) <= int(r)+20 || g <= 125 || b <= 100 {
 			t.Fatalf("hairpin pixel (%d,%d) = %s is not mint", pt[0], pt[1], idle[pt[1]][pt[0]])
 		}
 	}
-	for y := 10; y <= 12; y++ {
+	for y := 9; y <= 11; y++ {
 		r, g, _ := parseHex(idle[y][22])
 		if int(g) > int(r)+15 {
 			t.Fatalf("hairpin separator (%d,%d) = %s merged chevrons", 22, y, idle[y][22])
 		}
 	}
 
-	// idle_open / talk_open / smug 臉頰（y=18, x=9..10 與 x=17..18）不得出現深色雀斑或貓鬚雜點。
+	// idle_open / talk_open / smug 臉頰（y=17, x=9..10 與 x=17..18）不得出現深色雀斑或貓鬚雜點。
 	for _, pose := range []string{"idle_open", "talk_open", "smug"} {
 		for _, x := range []int{9, 10, 17, 18} {
-			r, g, b := parseHex(p.Poses[pose][18][x])
+			r, g, b := parseHex(p.Poses[pose][17][x])
 			lum := 0.299*float64(r) + 0.587*float64(g) + 0.114*float64(b)
 			if lum < 96 {
-				t.Fatalf("%s cheek (%d,18) = %s is dark freckle noise (lum=%.1f)", pose, x, p.Poses[pose][18][x], lum)
+				t.Fatalf("%s cheek (%d,17) = %s is dark freckle noise (lum=%.1f)", pose, x, p.Poses[pose][17][x], lum)
 			}
 		}
 	}
 
-	// idle_blink 左眼不可出現 (8,16)/(10,16) 深色空心方框；y=16 (9,16) 與 (10,16) 須為乾淨膚色。
+	// idle_blink 閉眼下方 y=16 (9,16)..(10,16) 與 (17,16)..(18,16) 須為乾淨膚色。
 	blink := p.Poses["idle_blink"]
 	for _, x := range []int{9, 10, 17, 18} {
 		r, g, b := parseHex(blink[16][x])
@@ -181,8 +181,18 @@ func TestDefaultTUIPackPoseAndExpressionDifferences(t *testing.T) {
 	}
 
 	// 最外圈紫黑髮絲應比內層髮色略亮，確保深色終端背景下輪廓可辨。
-	edgeR, edgeG, edgeB := parseHex(idle[11][1])
-	inR, inG, inB := parseHex(idle[11][3])
+	edgeX := -1
+	for x := 0; x < p.Width; x++ {
+		if idle[10][x] != "" {
+			edgeX = x
+			break
+		}
+	}
+	if edgeX < 0 || edgeX+2 >= p.Width {
+		t.Fatalf("could not locate outer hair pixel on row 10")
+	}
+	edgeR, edgeG, edgeB := parseHex(idle[10][edgeX])
+	inR, inG, inB := parseHex(idle[10][edgeX+2])
 	edgeLum := 0.299*float64(edgeR) + 0.587*float64(edgeG) + 0.114*float64(edgeB)
 	inLum := 0.299*float64(inR) + 0.587*float64(inG) + 0.114*float64(inB)
 	if edgeLum <= inLum {
@@ -240,8 +250,8 @@ func TestDefaultTUIPackFlatPaletteDespeckleFaceMaskAndIdempotency(t *testing.T) 
 
 		// 3. 臉部保護區（臉頰與鼻側）不得出現暗雜點。
 		for _, x := range []int{9, 10, 11, 12, 16, 17, 18} {
-			for _, y := range []int{18, 19, 20} {
-				if x == 18 && y == 20 {
+			for _, y := range []int{17, 18, 19} {
+				if (x == 9 || x == 18) && y == 19 {
 					continue
 				}
 				r, g, b := parseHex(grid[y][x])
@@ -253,18 +263,18 @@ func TestDefaultTUIPackFlatPaletteDespeckleFaceMaskAndIdempotency(t *testing.T) 
 		}
 	}
 
-	// 4. idle_open / idle_blink 必須是乾淨 2px 小嘴（(13,20)-(14,20)），y=19 不可留有 3 顆散落暗點。
+	// 4. idle_open / idle_blink 必須是乾淨 2px 小嘴（(13,19)-(14,19)），y=18 不可留有散落暗點。
 	for _, pose := range []string{"idle_open", "idle_blink"} {
 		for x := 12; x <= 15; x++ {
-			r, g, b := parseHex(p.Poses[pose][19][x])
+			r, g, b := parseHex(p.Poses[pose][18][x])
 			if 0.299*float64(r)+0.587*float64(g)+0.114*float64(b) < 160 {
-				t.Fatalf("%s (%d,19) should be clean skin above smile, got %s", pose, x, p.Poses[pose][19][x])
+				t.Fatalf("%s (%d,18) should be clean skin above smile, got %s", pose, x, p.Poses[pose][18][x])
 			}
 		}
 		for _, x := range []int{13, 14} {
-			r, g, b := parseHex(p.Poses[pose][20][x])
+			r, g, b := parseHex(p.Poses[pose][19][x])
 			if 0.299*float64(r)+0.587*float64(g)+0.114*float64(b) >= 96 {
-				t.Fatalf("%s (%d,20) should be smile pixel, got %s", pose, x, p.Poses[pose][20][x])
+				t.Fatalf("%s (%d,19) should be smile pixel, got %s", pose, x, p.Poses[pose][19][x])
 			}
 		}
 	}
