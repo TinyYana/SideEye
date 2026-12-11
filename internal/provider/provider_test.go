@@ -407,3 +407,21 @@ func TestOpenAIPreservesUsageOnEmptyContentAndNon200(t *testing.T) {
 		}
 	})
 }
+
+// HTTP 200 但內容不是合法 JSON：錯誤只能是固定類別，不能把回覆裡的任何字元帶出去。
+func TestOpenAIInvalidResponseErrorNeverEchoesPayload(t *testing.T) {
+	const payload = "sk-LEAKCHECK-PAYLOAD"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":` + payload + `}}]`))
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewOpenAI(OpenAIConfig{BaseURL: server.URL, Model: "m", APIKey: "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Complete(testContext(t), Request{User: "u"})
+	if !errors.Is(err, ErrInvalidResponse) || strings.Contains(err.Error(), "LEAKCHECK") || err.Error() != "http_invalid_response" {
+		t.Fatalf("錯誤應是固定類別：%v", err)
+	}
+}

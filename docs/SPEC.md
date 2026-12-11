@@ -46,7 +46,7 @@ SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognit
 | `sideeye eval` | 離線黃金集回測，`--live` 才切真實模型（待實測） |
 | `sideeye tui-preview` | 以終端 24-bit 半塊字符預覽內嵌預設或 `--character` 指定的角色（`--pose`、`--mood`、`--all`），不開視窗 |
 | `sideeye ledger` | 查詢與匯出專案決策帳本：列出、Shadow ADR、AGENTS.md 草稿，見第 6 節；不啟動 GUI 與常駐實例 |
-| `sideeye doctor` | 一秒自檢，只讀：常駐桌寵（`runtime.json` 加 `GET /v1/health`）、Codex 與 Claude Code 的 hooks 必要事件逐一核對（Codex 的 SessionStart、UserPromptSubmit、PostToolUse、Stop，Claude Code 另加 SessionEnd，缺哪個就點名）、OMP 擴充是否安裝，且 hook 指向的 `sideeye` 存在可執行、模型後端解析結果（診斷輸出只含欄位名稱與類別，不印金鑰，也不回顯任何設定值）；常駐存活時預設再 `POST /v1/notify-test` 請桌寵側目並冒出確認便箋（`--ping=false` 跳過）。`--llm` 實際呼叫一次模型量秒數。全部正常 exit 0，有項目要處理 exit 1 |
+| `sideeye doctor` | 一秒自檢，只讀：常駐桌寵（`runtime.json` 加 `GET /v1/health`）、Codex 與 Claude Code 的 hooks 必要事件逐一核對（Codex 的 SessionStart、UserPromptSubmit、PostToolUse、Stop，Claude Code 另加 SessionEnd），並嚴格驗證每筆命令：引號必須閉合可解析、實際傳給 `emit` 的 `--source` 與 `--event` 必須是該事件對應的值（例如 Stop 必須送 `stop`），缺哪個或寫錯哪個就點名、OMP 擴充是否安裝，且 hook 指向的 `sideeye` 存在可執行、模型後端解析結果（診斷輸出只含欄位名稱與類別，不印金鑰，也不回顯任何設定值）；常駐存活時預設再 `POST /v1/notify-test` 請桌寵側目並冒出確認便箋（`--ping=false` 跳過）。`--llm` 實際呼叫一次模型量秒數。全部正常 exit 0，有項目要處理 exit 1 |
 | `sideeye setup` | 安裝掛載。使用者主動執行才寫 adapter 設定（1.2 的唯一寫入例外），冪等且非破壞式 |
 | `sideeye version` | 版本 |
 
@@ -206,7 +206,7 @@ Stage 2 輸出欄位：`status`、`tag`、`attribution`、`severity`、`mood`、
 | `PostToolUse` | `: sideeye-hook-form=1; sideeye emit --source codex --event tool_step` | `tool_step` |
 | `Stop` | `: sideeye-hook-form=1; sideeye emit --source codex --event stop` | `turn_stop` |
 
-命令裡的 `sideeye` 在 `sideeye setup` 時換成目前執行檔的絕對路徑（`os.Executable` 加 `EvalSymlinks`；含空白或特殊字元用 POSIX 單引號；解析不到才退回裸 `sideeye`）。Windows 依宿主分兩種語法：Claude Code 在 Windows 用 Git Bash，反斜線會被吃掉，所以路徑換成正斜線（`C:/Program Files/SideEye/sideeye.exe`，含空白才加單引號）；Codex 在 Windows 的 hook shell 預期是 PowerShell，命令寫成 `$null='sideeye-hook-form=1'; & 'C:\dev\sideeye.exe' emit ...`，單引號字串保留反斜線、沒有 POSIX 語法（此標記是 PowerShell 版的認領前綴；Codex 在 Windows 實際使用哪個 shell 待實測）。兩種寫法都只在單元測試以字串驗證，Windows 實機未驗證。桌面 App 啟動的 agent 與非互動 shell 的 `PATH` 常不含 `~/.local/bin`，裸命令會靜默失效，實測抓到的就是這個。
+命令裡的 `sideeye` 在 `sideeye setup` 時換成目前執行檔的絕對路徑（`os.Executable` 加 `EvalSymlinks`；含空白或特殊字元用 POSIX 單引號；解析不到才退回裸 `sideeye`）。Windows 上 Codex 與 Claude Code 一律不假設有 Git Bash，兩邊都寫成 PowerShell 語法：`$null='sideeye-hook-form=1'; & 'C:\dev\sideeye.exe' emit ...`（單引號字串保留反斜線、路徑含空白也一樣、沒有 POSIX 語法；Claude 的版本結尾是 `2>$null` 而不是 `2>/dev/null || true`）。Claude 的 hook 項目另外寫入 `"shell": "powershell"` 明講執行方式。同一份 settings.json 在 POSIX 與 Windows 形式之間升級時原地改寫命令與 shell 欄位，不重複、不殘留。這些寫法只在單元測試以字串驗證；Codex 與 Claude Code 在 Windows 實際用哪個 shell、是否認得 hook 項目的 `shell` 欄位，都待 Windows 實機實測。桌面 App 啟動的 agent 與非互動 shell 的 `PATH` 常不含 `~/.local/bin`，裸命令會靜默失效，實測抓到的就是這個。
 
 `Stop` 必須回 `{"continue":true}` 且 exit 0，其他事件 stdout 空白。命令開頭的 `: sideeye-hook-form=1;` 是 SideEye 專屬的穩定識別標記（沿用 Orca 在同一檔案內採用的 `: <name>-hook-form=N;` 慣例，shell 空操作，不影響執行）。標記是 POSIX shell 語法；Windows 上 Codex 以什麼 shell 執行 hook 尚未驗證，驗證前 Windows 的標記形式標為待實測。
 

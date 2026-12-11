@@ -22,9 +22,6 @@ func TestQuoteExecutableAndParseBack(t *testing.T) {
 		{"darwin", hostPOSIX, "/opt/dev/My Tools/sideeye", "'/opt/dev/My Tools/sideeye'", "/opt/dev/My Tools/sideeye"},
 		{"darwin", hostPOSIX, "/opt/o'brien/bin/sideeye", `'/opt/o'\''brien/bin/sideeye'`, "/opt/o'brien/bin/sideeye"},
 		{"linux", hostPOSIX, "/tmp/a$b/`c`/sideeye", "'/tmp/a$b/`c`/sideeye'", "/tmp/a$b/`c`/sideeye"},
-		// Windows 的 Claude Code 用 Git Bash：反斜線會被吃掉，所以換成正斜線，不含空白就不需引號。
-		{"windows", hostPOSIX, `C:\dev\bin\sideeye.exe`, `C:/dev/bin/sideeye.exe`, `C:/dev/bin/sideeye.exe`},
-		{"windows", hostPOSIX, `C:\Program Files\SideEye\sideeye.exe`, `'C:/Program Files/SideEye/sideeye.exe'`, `C:/Program Files/SideEye/sideeye.exe`},
 		// Windows 的 Codex 用 PowerShell：單引號字串、反斜線照字面，完全沒有 POSIX 語法。
 		{"windows", hostPowerShell, `C:\dev\bin\sideeye.exe`, `'C:\dev\bin\sideeye.exe'`, `C:\dev\bin\sideeye.exe`},
 		{"windows", hostPowerShell, `C:\Program Files\SideEye\sideeye.exe`, `'C:\Program Files\SideEye\sideeye.exe'`, `C:\Program Files\SideEye\sideeye.exe`},
@@ -45,9 +42,6 @@ func TestQuoteExecutableAndParseBack(t *testing.T) {
 				t.Errorf("PowerShell 命令不該含 POSIX 語法：%s", cmd)
 			}
 		}
-		if c.goos == "windows" && c.host == hostPOSIX && strings.Contains(cmd, `\`) {
-			t.Errorf("Git Bash 命令不該含反斜線：%s", cmd)
-		}
 	}
 	if exe, ok := ExecutableOf(Options{}.command(hostPOSIX, "emit")); !ok || exe != "sideeye" {
 		t.Errorf("裸命令反解 = %q，%v", exe, ok)
@@ -62,25 +56,45 @@ func TestQuoteExecutableAndParseBack(t *testing.T) {
 	}
 }
 
-// Windows 的 hooks.json 與 settings.json 寫入後各自是正確的 shell 語法，--remove 兩種形式都能精準移除。
-func TestInstallWindowsHooksPerHostAndRemove(t *testing.T) {
+// Windows 的 Codex 與 Claude Code 都不假設有 Git Bash：兩邊都是 PowerShell 語法，反斜線保留，
+// Claude 的項目另外明講 shell=powershell；重複安裝冪等，--remove 精準移除。
+func TestInstallWindowsHooksPowerShellAndRemove(t *testing.T) {
 	for _, exe := range []string{`C:\dev\bin\sideeye.exe`, `C:\Program Files\SideEye\sideeye.exe`} {
 		opts := Options{Executable: exe, GOOS: "windows"}
 		dir := t.TempDir()
-		if _, err := SideEyeCodexHooks(dir, false, opts); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := SideEyeClaudeHooks(dir, false, opts); err != nil {
-			t.Fatal(err)
+		for i := 0; i < 2; i++ { // 第二次必須完全不改動檔案
+			rc, err := SideEyeCodexHooks(dir, false, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rl, err := SideEyeClaudeHooks(dir, false, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if i == 1 && (rc.Changed || rl.Changed) {
+				t.Fatalf("第二次安裝應冪等：codex=%v claude=%v", rc.Changed, rl.Changed)
+			}
 		}
 		codex, err := InstalledHooks(filepath.Join(dir, "hooks.json"))
 		if err != nil || len(codex["Stop"]) != 1 || !strings.Contains(codex["Stop"][0], `& '`+exe+`' emit --source codex`) {
 			t.Fatalf("Codex 應為 PowerShell 形式且保留反斜線：%v %v", codex, err)
 		}
 		claude, err := InstalledHooks(filepath.Join(dir, "settings.json"))
-		want := strings.ReplaceAll(exe, `\`, "/")
-		if err != nil || len(claude["Stop"]) != 1 || strings.Contains(claude["Stop"][0], `\`) || !strings.Contains(claude["Stop"][0], want) {
-			t.Fatalf("Claude 應為不含反斜線的 Git Bash 形式：%v %v", claude, err)
+		if err != nil || len(claude["SessionEnd"]) != 1 {
+			t.Fatalf("Claude hooks：%v %v", claude, err)
+		}
+		for ev, cmds := range claude {
+			c := cmds[0]
+			if !strings.HasPrefix(c, HookFormPrefixPS) || !strings.Contains(c, `& '`+exe+`' emit --source claude`) || strings.Contains(c, "/dev/null") || strings.Contains(c, "|| true") {
+				t.Fatalf("Claude %s 在 Windows 不該含 POSIX 語法：%s", ev, c)
+			}
+			if got, ok := ExecutableOf(c); !ok || got != exe {
+				t.Fatalf("反解 %q ok=%v", got, ok)
+			}
+		}
+		raw := string(readFile(t, filepath.Join(dir, "settings.json")))
+		if strings.Count(raw, `"shell": "powershell"`) != 5 {
+			t.Fatalf("5 個 Claude hook 都應明講 shell=powershell：\n%s", raw)
 		}
 		if _, err := SideEyeCodexHooks(dir, true, opts); err != nil {
 			t.Fatal(err)
@@ -92,6 +106,54 @@ func TestInstallWindowsHooksPerHostAndRemove(t *testing.T) {
 			if left, _ := InstalledHooks(filepath.Join(dir, f)); len(left) != 0 {
 				t.Errorf("%s 移除後仍有 SideEye hook：%v", f, left)
 			}
+		}
+	}
+}
+
+// 同一個 settings.json 從 POSIX 形式升級成 Windows 形式（與反向）會原地改寫，不重複、不殘留 shell 欄位。
+func TestClaudeHookShellFieldFollowsPlatformOnUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	posix := Options{Executable: "/opt/dev/bin/sideeye", GOOS: "linux"}
+	win := Options{Executable: `C:\dev\sideeye.exe`, GOOS: "windows"}
+	if _, err := SideEyeClaudeHooks(dir, false, posix); err != nil {
+		t.Fatal(err)
+	}
+	if raw := string(readFile(t, filepath.Join(dir, "settings.json"))); strings.Contains(raw, `"shell"`) {
+		t.Fatalf("POSIX 形式不該有 shell 欄位：\n%s", raw)
+	}
+	if res, err := SideEyeClaudeHooks(dir, false, win); err != nil || !res.Changed {
+		t.Fatalf("升級應改寫：%+v %v", res, err)
+	}
+	h, _ := InstalledHooks(filepath.Join(dir, "settings.json"))
+	if n := len(h["Stop"]); n != 1 || !strings.HasPrefix(h["Stop"][0], HookFormPrefixPS) {
+		t.Fatalf("升級後應只有一筆 PowerShell 形式：%v", h["Stop"])
+	}
+	if _, err := SideEyeClaudeHooks(dir, false, posix); err != nil {
+		t.Fatal(err)
+	}
+	raw := string(readFile(t, filepath.Join(dir, "settings.json")))
+	if strings.Contains(raw, `"shell"`) || strings.Contains(raw, HookFormPrefixPS) {
+		t.Fatalf("改回 POSIX 後不該殘留 PowerShell 形式或 shell 欄位：\n%s", raw)
+	}
+}
+
+// HookEmit 取出 hook 實際傳給 emit 的來源與事件名；引號損壞或不是 emit 的命令回傳 false。
+func TestHookEmitParsesSourceAndEvent(t *testing.T) {
+	for _, c := range []struct {
+		cmd, source, event string
+		ok                 bool
+	}{
+		{Options{Executable: "/opt/dev/My Tools/sideeye"}.command(hostPOSIX, "emit --source codex --event stop"), "codex", "stop", true},
+		{Options{Executable: `C:\Program Files\x\sideeye.exe`, GOOS: "windows"}.command(hostPowerShell, "emit --source claude --event tool_step 2>$null"), "claude", "tool_step", true},
+		{Options{}.command(hostPOSIX, "emit --source claude --event session_end 2>/dev/null || true"), "claude", "session_end", true},
+		{HookFormPrefix + " '/opt/dev/My Tools/sideeye emit --source codex --event stop", "", "", false},
+		{HookFormPrefix + " /opt/dev/sideeye doctor --source codex --event stop", "", "", false},
+		{HookFormPrefix + " /opt/dev/sideeye emit --source codex", "", "", false},
+		{"sideeye emit --source codex --event stop", "", "", false},
+	} {
+		src, ev, ok := HookEmit(c.cmd)
+		if src != c.source || ev != c.event || ok != c.ok {
+			t.Errorf("%q → %q %q %v，預期 %q %q %v", c.cmd, src, ev, ok, c.source, c.event, c.ok)
 		}
 	}
 }

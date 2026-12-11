@@ -38,6 +38,9 @@ type Client struct {
 	openCodeSessionID string
 }
 
+// ErrInvalidResponse 表示模型服務回了 HTTP 200，但內容不是合法 JSON。訊息是固定的診斷類別，不含任何回覆內容。
+var ErrInvalidResponse = errors.New("http_invalid_response")
+
 // DefaultMaxResponseBytes 限制模型回應大小；超過視為失敗而不是截斷後硬解析。
 const DefaultMaxResponseBytes = 1 << 20
 
@@ -156,7 +159,8 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 		return Response{}, fmt.Errorf("模型服務回傳 HTTP %d", resp.StatusCode)
 	}
 	if jsonErr != nil {
-		return Response{}, fmt.Errorf("模型回應不是合法 JSON：%w", jsonErr)
+		// json 的錯誤訊息會帶出回覆裡的字元，一律只報類別。
+		return Response{}, ErrInvalidResponse
 	}
 	if len(out.Choices) == 0 || out.Choices[0].Message.Content == "" {
 		return Response{Model: out.Model, Usage: usage}, errors.New("模型回應沒有內容")

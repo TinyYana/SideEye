@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"sync"
 	"time"
 
 	"github.com/TinyYana/SideEye/internal/audit"
@@ -113,6 +114,19 @@ func (logPresenter) Observe(string, pet.Mood)      {}
 func (logPresenter) Activity(string, pet.Activity) {}
 func (l logPresenter) Notice(text string, _ bool)  { fmt.Fprintf(l.w, "sideeye: 通知：%s\n", text) }
 
+// syncWriter 序列化對同一個 io.Writer 的寫入。事件迴圈、ping 迴圈與桌寵回呼會同時寫 stderr，
+// 呼叫端傳進來的往往是不保證執行緒安全的普通 Writer（測試用的 bytes.Buffer 也一樣）。
+type syncWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *syncWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}
+
 // core 串接審查管線與帳本：回饋按鈕的四個出口都在這裡落地。
 type core struct {
 	p   *pipeline.Pipeline
@@ -163,6 +177,11 @@ func pingLoop(ctx context.Context, pings <-chan struct{}, pres presenter) {
 	for {
 		select {
 		case <-ctx.Done():
+			select { // 已經排進來的 ping 在收尾前補送，不因關機就悄悄丟掉
+			case <-pings:
+				pres.Notice(noticePing, true)
+			default:
+			}
 			return
 		case <-pings:
 			pres.Notice(noticePing, true)
@@ -218,6 +237,7 @@ func residentRun(ctx context.Context, o residentOpts, stderr io.Writer) int {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	stderr = &syncWriter{w: stderr} // 之後所有執行緒共用這一個
 	name := "serve"
 	if o.gui {
 		name = "sideeye"
@@ -287,12 +307,16 @@ func residentRun(ctx context.Context, o residentOpts, stderr io.Writer) int {
 		pres = app
 		app.Notice(noticeStartup, false)
 	}
-	done := make(chan struct{})
+	var loops sync.WaitGroup // 事件迴圈與 ping 迴圈都收尾完才返回，ping 不會在回傳前被丟下
+	loops.Add(2)
 	go func() {
-		defer close(done)
+		defer loops.Done()
 		c.eventLoop(ctx, s.Events(), pres, stderr)
 	}()
-	go pingLoop(ctx, s.Pings(), pres)
+	go func() {
+		defer loops.Done()
+		pingLoop(ctx, s.Pings(), pres)
+	}()
 
 	code := 0
 	if app != nil {
@@ -314,6 +338,6 @@ func residentRun(ctx context.Context, o residentOpts, stderr io.Writer) int {
 	}
 	cancel()
 	s.Close()
-	<-done
+	loops.Wait()
 	return code
 }

@@ -366,3 +366,67 @@ func TestCauseTextHidesModelOutput(t *testing.T) {
 		t.Fatalf("provider 原因應保留：%s", got)
 	}
 }
+
+// doctor --llm 遇到服務回了不合法內容：只報固定類別，不印回覆內容。
+func TestDoctorLLMProbeInvalidHTTPResponseNeverEchoesPayload(t *testing.T) {
+	const payload = "sk-LEAKCHECK-PAYLOAD"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("{" + payload))
+	}))
+	t.Cleanup(srv.Close)
+	e := newDoctorEnv(t)
+	e.install(t, e.exe)
+	e.startServer(t)
+	t.Setenv(provider.APIKeyEnv, "k")
+	t.Setenv(provider.BaseURLEnv, srv.URL)
+	code, out := e.run("--ping=false", "--llm")
+	if code != 1 || !strings.Contains(out, "http_invalid_response") || strings.Contains(out, "LEAKCHECK") {
+		t.Fatalf("code=%d\n%s", code, out)
+	}
+}
+
+// 引號沒有閉合的損壞命令、事件名寫錯（Stop 條目送 tool_step）、來源寫錯，doctor 都要標示異常，不能判為正常。
+func TestDoctorFlagsBrokenQuotingAndWrongEventNames(t *testing.T) {
+	e := newDoctorEnv(t)
+	t.Setenv(provider.APIKeyEnv, "k")
+	e.install(t, e.exe)
+	e.startServer(t)
+	path := filepath.Join(e.codex, "hooks.json")
+	good := func(event string) string {
+		return `{"hooks":[{"type":"command","command":": sideeye-hook-form=1; '` + e.exe + `' emit --source codex --event ` + event + `","timeout":10}]}`
+	}
+	write := func(stop, prompt string) {
+		doc := `{"hooks":{"SessionStart":[` + good("session_start") + `],"UserPromptSubmit":[` + prompt + `],"PostToolUse":[` + good("tool_step") + `],"Stop":[` + stop + `]}}`
+		if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 全部正確：作為對照，必須正常。
+	write(good("stop"), good("prompt_submit"))
+	if code, out := e.run("--ping=false"); code != 0 {
+		t.Fatalf("全部正確卻被標異常：\n%s", out)
+	}
+
+	// Stop 條目實際送 tool_step。
+	write(good("tool_step"), good("prompt_submit"))
+	code, out := e.run("--ping=false")
+	if code != 1 || !strings.Contains(out, "Codex 的 Stop hook 沒有送 emit --source codex --event stop") || !strings.Contains(out, "--event tool_step") || !strings.Contains(out, "少了 Stop 的 hook") {
+		t.Fatalf("Stop 送錯事件名要標異常：code=%d\n%s", code, out)
+	}
+
+	// 引號沒有閉合。
+	broken := `{"hooks":[{"type":"command","command":": sideeye-hook-form=1; '` + e.exe + ` emit --source codex --event prompt_submit","timeout":10}]}`
+	write(good("stop"), broken)
+	code, out = e.run("--ping=false")
+	if code != 1 || !strings.Contains(out, "Codex 的 UserPromptSubmit hook 命令無法解析") || !strings.Contains(out, "少了 UserPromptSubmit 的 hook") {
+		t.Fatalf("引號未閉合要標異常：code=%d\n%s", code, out)
+	}
+
+	// 來源寫成 claude。
+	wrongSrc := strings.ReplaceAll(good("prompt_submit"), "--source codex", "--source claude")
+	write(good("stop"), wrongSrc)
+	if code, out = e.run("--ping=false"); code != 1 || !strings.Contains(out, "UserPromptSubmit hook 沒有送") {
+		t.Fatalf("來源寫錯要標異常：code=%d\n%s", code, out)
+	}
+}

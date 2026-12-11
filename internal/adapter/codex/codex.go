@@ -83,7 +83,10 @@ func normalizeResponseItem(raw json.RawMessage, ts time.Time) (adapter.Step, boo
 			return adapter.Step{}, false, nil
 		}
 		text := adapter.TextOf(p.Content)
-		if text == "" || (p.Role == "user" && injectedContext(p.Content, text)) {
+		if p.Role == "user" {
+			text = withoutInjectedParts(p.Content, text)
+		}
+		if text == "" {
 			return adapter.Step{}, false, nil
 		}
 		return adapter.Step{Kind: adapter.KindMessage, Role: p.Role, Text: text, TS: ts}, true, nil
@@ -101,18 +104,44 @@ func normalizeResponseItem(raw json.RawMessage, ts time.Time) (adapter.Step, boo
 	}
 }
 
-// injectedContext 辨認 Codex 在使用者訊息位置自動塞入的專案指引與環境描述，不是使用者本人的請求。
+// withoutInjectedParts 去掉 Codex 自己塞進 user 訊息的指引區塊，回傳剩下的真實文字。
 //
-// 只認 Codex 信封的完整結構，不看單一前綴：整則訊息只有一個 input_text 區塊，內容從信封開頭
-// 一路到信封結尾標籤為止，中間不再出現同名開頭。使用者在問題前後引用或貼上這些字樣，
-// 訊息就不會同時符合開頭與結尾，一律保留。信封之外的人話不會被丟掉。
-func injectedContext(content json.RawMessage, text string) bool {
-	var parts []struct {
-		Type string `json:"type"`
+// 實測（Codex 0.177 的 rollout）：注入的 user 訊息是「多個 input_text 區塊，每個區塊各自是一個完整信封」
+// （AGENTS.md 一個、environment_context 一個），訊息上沒有任何來源欄位可以和真實提問區分。
+// 所以只在訊息有兩個以上區塊時，逐區塊拿掉「整個區塊就是完整信封」的那些；剩下的區塊（真實提問、附帶文字）保留，
+// 全部都被拿掉才整則略過。單一區塊的 user 訊息永遠完整保留：使用者整段手貼指令、或在信封之後接著提問，
+// 文字上與舊版 Codex 單區塊注入無從分辨，寧可多留一段，也不丟掉真實使用者內容。
+func withoutInjectedParts(content json.RawMessage, text string) string {
+	var parts []json.RawMessage
+	if json.Unmarshal(content, &parts) != nil || len(parts) < 2 {
+		return text
 	}
-	if json.Unmarshal(content, &parts) != nil || len(parts) != 1 || parts[0].Type != "input_text" {
-		return false
+	var kept []json.RawMessage
+	for _, raw := range parts {
+		var part struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(raw, &part) == nil && part.Type == "input_text" && completeEnvelope(part.Text) {
+			continue
+		}
+		kept = append(kept, raw)
 	}
+	if len(kept) == len(parts) {
+		return text
+	}
+	if len(kept) == 0 {
+		return ""
+	}
+	rest, err := json.Marshal(kept)
+	if err != nil {
+		return text
+	}
+	return adapter.TextOf(rest)
+}
+
+// completeEnvelope 判斷一個區塊的全文是不是 Codex 的完整信封：從開頭一路到結尾標籤，中間不再有第二個開頭。
+func completeEnvelope(text string) bool {
 	t := strings.TrimSpace(text)
 	if rest, ok := strings.CutPrefix(t, "# AGENTS.md instructions for "); ok {
 		head, body, ok := strings.Cut(rest, "\n\n<INSTRUCTIONS>\n")

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/TinyYana/SideEye/internal/config"
+	"github.com/TinyYana/SideEye/internal/pipeline"
 	"github.com/TinyYana/SideEye/internal/provider"
 )
 
@@ -86,11 +87,15 @@ func setupBackendLine(stderr io.Writer) string {
 // causeText 把審查失敗原因轉成可印出的一句話。provider 錯誤由 provider 套件保證只含端點與類別；
 // 解析與 Critic 的錯誤可能回顯模型輸出，一律只報類別。
 func causeText(dropped string, err error) string {
-	switch dropped {
-	case "parse":
-		return "模型回覆不符合輸出格式"
-	case "critic":
-		return "Critic 沒有給出可用結論"
+	switch {
+	case errors.Is(err, pipeline.ErrStage1Parse):
+		return pipeline.ErrStage1Parse.Error()
+	case dropped == "parse":
+		return "stage2_parse_failed"
+	case dropped == "critic":
+		return "critic_failed"
+	case errors.Is(err, provider.ErrInvalidResponse):
+		return provider.ErrInvalidResponse.Error()
 	}
 	return err.Error()
 }

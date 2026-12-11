@@ -65,6 +65,9 @@ type Config struct {
 	Diff          func(context.Context, string, string) ([]byte, error)
 }
 
+// ErrStage1Parse 表示 Stage 1 的回覆不符合輸出契約。訊息是固定的診斷類別，不帶模型輸出的任何內容。
+var ErrStage1Parse = errors.New("stage1_parse_failed")
+
 // Result 是單次事件處理後的可觀察狀態。Signal 只在通過全部防線且 mood 達 Lv.2 以上時非空。
 type Result struct {
 	SessionID  string
@@ -190,7 +193,10 @@ func (p *Pipeline) Handle(ctx context.Context, ev protocol.Event) (Result, error
 	case protocol.EventPromptSubmit:
 		err := p.stage1(ctx, s, ev.Prompt)
 		res := p.result(s)
-		if err != nil {
+		switch {
+		case errors.Is(err, ErrStage1Parse):
+			res.Dropped, res.Cause = "parse", err
+		case err != nil:
 			res.Dropped, res.Cause = "provider", err
 		}
 		return res, nil
@@ -345,7 +351,8 @@ func (p *Pipeline) stage1(ctx context.Context, s *session, prompt string) error 
 	}
 	out, err := observer.ParseStage1([]byte(resp.Text))
 	if err != nil {
-		return fmt.Errorf("回覆無法解析：%w", err)
+		// 解析錯誤會回顯模型輸出的欄位值，不往外傳；只留固定類別。
+		return ErrStage1Parse
 	}
 	s.watchlist = out.Watchlist
 	if out.HighRisk {

@@ -35,8 +35,8 @@ const HookFormPrefixPS = "$null='sideeye-hook-form=1';"
 type hookHost int
 
 const (
-	hostPOSIX      hookHost = iota // sh、bash、zsh，以及 Windows 上的 Git Bash（Claude Code 在 Windows 的 hook shell）
-	hostPowerShell                 // Windows 上的 Codex
+	hostPOSIX      hookHost = iota // sh、bash、zsh（macOS 與 Linux 的所有宿主）
+	hostPowerShell                 // Windows 上的 Codex 與 Claude Code：不假設有 Git Bash
 )
 
 func hasHookPrefix(command string) bool {
@@ -45,7 +45,9 @@ func hasHookPrefix(command string) bool {
 
 const hookTimeout = 10
 
-type hookSpec struct{ Event, Command string }
+// hookSpec 是一筆要安裝的 hook。Shell 非空時一併寫入 hook 項目的 shell 欄位，明確指定宿主用哪種 shell 執行
+// （Windows 的 Claude Code 預設用 Git Bash，沒裝 Git Bash 的環境會失敗，所以明講 powershell）。
+type hookSpec struct{ Event, Command, Shell string }
 
 // bareExecutable 是解析不到絕對路徑時的退路：命令列上的 sideeye 要靠宿主的 PATH 找到。
 const bareExecutable = "sideeye"
@@ -87,7 +89,7 @@ func (o Options) command(host hookHost, args string) string {
 	case ps:
 		exe = quotePowerShell(o.Executable)
 	default:
-		exe = quoteExecutable(o.Executable, goos)
+		exe = quoteExecutable(o.Executable)
 	}
 	if ps {
 		return HookFormPrefixPS + " & " + exe + " " + args
@@ -98,43 +100,70 @@ func (o Options) command(host hookHost, args string) string {
 // safePath 是不必引用的字元集：一般乾淨路徑維持原樣，不加多餘引號。
 var safePath = regexp.MustCompile(`^[A-Za-z0-9_./+:@%=,-]+$`)
 
-// quoteExecutable 讓含空白或特殊字元的路徑在 POSIX shell 的 hook 命令裡仍是單一個字，用單引號，內含的單引號寫成 '\”。
-// Windows 的 Git Bash 會把未引用或雙引號內的反斜線當跳脫字元吃掉，所以先把 \ 換成 /；
-// Windows 的程式一律接受正斜線路徑。
-func quoteExecutable(path, goos string) string {
-	if goos == "windows" {
-		path = strings.ReplaceAll(path, `\`, "/")
-	}
+// quoteExecutable 讓含空白或特殊字元的路徑在 POSIX shell 的 hook 命令裡仍是單一個字：
+// 用單引號包起來；路徑裡的單引號先收尾、補一個跳脫的單引號、再重新開頭。
+func quoteExecutable(path string) string {
 	if safePath.MatchString(path) {
 		return path
 	}
 	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
 }
 
-// quotePowerShell 用單引號字串（不展開變數、反斜線照字面），內含的單引號寫成兩個。
+// quotePowerShell 用單引號字串（不展開變數、反斜線照字面），路徑裡的單引號重複一次來跳脫。
 func quotePowerShell(path string) string {
 	return "'" + strings.ReplaceAll(path, "'", "''") + "'"
 }
 
-// ExecutableOf 取出 SideEye hook 命令裡的執行檔（第一個 shell 字）；不是 SideEye 的命令回傳 ok=false。
-// 它是 quoteExecutable 的反向，doctor 靠它檢查 hook 指向的檔案是否還在。
+// ExecutableOf 取出 SideEye hook 命令裡的執行檔（第一個 shell 字）；不是 SideEye 的命令、
+// 或引號沒有閉合而無法解析時回傳 ok=false。它是 quoteExecutable 的反向，doctor 靠它檢查 hook 指向的檔案是否還在。
 func ExecutableOf(command string) (exe string, ok bool) {
+	exe, _, ok = splitHookCommand(command)
+	return exe, ok
+}
+
+// HookEmit 回傳 hook 命令實際傳給 `sideeye emit` 的 --source 與 --event。
+// 不是 SideEye 的命令、引號損壞、或參數不是 emit 時 ok=false。doctor 用它確認每個宿主事件接到對的事件名。
+func HookEmit(command string) (source, event string, ok bool) {
+	_, args, ok := splitHookCommand(command)
+	if !ok {
+		return "", "", false
+	}
+	f := strings.Fields(args)
+	if len(f) == 0 || f[0] != "emit" {
+		return "", "", false
+	}
+	for i := 1; i+1 < len(f); i++ {
+		switch f[i] {
+		case "--source":
+			source = f[i+1]
+		case "--event":
+			event = f[i+1]
+		}
+	}
+	if source == "" || event == "" {
+		return "", "", false
+	}
+	return source, event, true
+}
+
+// splitHookCommand 把 SideEye 的 hook 命令拆成執行檔與其後的參數字串。
+func splitHookCommand(command string) (exe, args string, ok bool) {
 	if psRest, isPS := strings.CutPrefix(command, HookFormPrefixPS); isPS {
 		psRest = strings.TrimPrefix(strings.TrimLeft(psRest, " "), "&")
 		return parsePowerShellWord(strings.TrimLeft(psRest, " "))
 	}
 	rest, ok := strings.CutPrefix(command, HookFormPrefix)
 	if !ok {
-		return "", false
+		return "", "", false
 	}
 	rest = strings.TrimLeft(rest, " ")
 	switch {
 	case strings.HasPrefix(rest, `"`):
 		end := strings.Index(rest[1:], `"`)
 		if end < 0 {
-			return "", false
+			return "", "", false
 		}
-		return rest[1 : 1+end], true
+		return rest[1 : 1+end], rest[2+end:], true
 	case strings.HasPrefix(rest, "'"):
 		var b strings.Builder
 		for i := 1; i < len(rest); i++ {
@@ -143,22 +172,22 @@ func ExecutableOf(command string) (exe string, ok bool) {
 				b.WriteByte('\'')
 				i += 3
 			case rest[i] == '\'':
-				return b.String(), true
+				return b.String(), rest[i+1:], true
 			default:
 				b.WriteByte(rest[i])
 			}
 		}
-		return "", false
+		return "", "", false
 	}
-	exe, _, _ = strings.Cut(rest, " ")
-	return exe, exe != ""
+	exe, args, _ = strings.Cut(rest, " ")
+	return exe, args, exe != ""
 }
 
-// parsePowerShellWord 取出 PowerShell 命令的第一個字：單引號字串（” 是一個單引號）或裸字。
-func parsePowerShellWord(rest string) (string, bool) {
+// parsePowerShellWord 取出 PowerShell 命令的第一個字：單引號字串（路徑裡的單引號重複一次）或裸字，以及其後的參數。
+func parsePowerShellWord(rest string) (exe, args string, ok bool) {
 	if !strings.HasPrefix(rest, "'") {
-		exe, _, _ := strings.Cut(rest, " ")
-		return exe, exe != ""
+		exe, args, _ = strings.Cut(rest, " ")
+		return exe, args, exe != ""
 	}
 	var b strings.Builder
 	for i := 1; i < len(rest); i++ {
@@ -167,21 +196,21 @@ func parsePowerShellWord(rest string) (string, bool) {
 			b.WriteByte('\'')
 			i++
 		case rest[i] == '\'':
-			return b.String(), true
+			return b.String(), rest[i+1:], true
 		default:
 			b.WriteByte(rest[i])
 		}
 	}
-	return "", false
+	return "", "", false
 }
 
 func (o Options) codexHooks() []hookSpec {
 	cmd := func(event string) string { return o.command(hostPowerShell, "emit --source codex --event "+event) }
 	return []hookSpec{
-		{"SessionStart", cmd("session_start")},
-		{"UserPromptSubmit", cmd("prompt_submit")},
-		{"PostToolUse", cmd("tool_step")},
-		{"Stop", cmd("stop")},
+		{Event: "SessionStart", Command: cmd("session_start")},
+		{Event: "UserPromptSubmit", Command: cmd("prompt_submit")},
+		{Event: "PostToolUse", Command: cmd("tool_step")},
+		{Event: "Stop", Command: cmd("stop")},
 	}
 }
 
@@ -189,15 +218,25 @@ func (o Options) codexHooks() []hookSpec {
 // emit 自己有 100ms 讀取與 150ms 轉發的硬上限，2>/dev/null || true 確保任何失敗都不影響宿主。
 // SubagentStop 只在 adapter 對應，不安裝。
 func (o Options) claudeHooks() []hookSpec {
+	goos := o.GOOS
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	host, tail, shell := hostPOSIX, " 2>/dev/null || true", ""
+	if goos == "windows" {
+		// 不假設有 Git Bash：命令寫成 PowerShell 語法，並在項目上明講 shell。
+		// 未驗證：宿主是否認得 hook 項目的 shell 欄位（待 Windows 實機）。
+		host, tail, shell = hostPowerShell, " 2>$null", "powershell"
+	}
 	cmd := func(event string) string {
-		return o.command(hostPOSIX, "emit --source claude --event "+event+" 2>/dev/null || true")
+		return o.command(host, "emit --source claude --event "+event+tail)
 	}
 	return []hookSpec{
-		{"SessionStart", cmd("session_start")},
-		{"UserPromptSubmit", cmd("prompt_submit")},
-		{"PostToolUse", cmd("tool_step")},
-		{"Stop", cmd("stop")},
-		{"SessionEnd", cmd("session_end")},
+		{Event: "SessionStart", Command: cmd("session_start"), Shell: shell},
+		{Event: "UserPromptSubmit", Command: cmd("prompt_submit"), Shell: shell},
+		{Event: "PostToolUse", Command: cmd("tool_step"), Shell: shell},
+		{Event: "Stop", Command: cmd("stop"), Shell: shell},
+		{Event: "SessionEnd", Command: cmd("session_end"), Shell: shell},
 	}
 }
 
@@ -312,7 +351,7 @@ func mergeHooksFile(path string, specs []hookSpec, remove, indent bool) (Result,
 				return res, fmt.Errorf("%s 的 hooks.%s 需為陣列，未做任何修改", path, h.Event)
 			}
 		}
-		next, eventChanged, err := mergeEvent(groups, h.Command, remove)
+		next, eventChanged, err := mergeEvent(groups, h, remove)
 		if err != nil {
 			return res, fmt.Errorf("%s 的 hooks.%s：%w", path, h.Event, err)
 		}
@@ -370,7 +409,7 @@ func mergeHooksFile(path string, specs []hookSpec, remove, indent bool) (Result,
 }
 
 // mergeEvent 回傳處理後的事件陣列。安裝只 append 一個群組；移除只拿掉精確認領的 hook。
-func mergeEvent(groups []json.RawMessage, command string, remove bool) ([]json.RawMessage, bool, error) {
+func mergeEvent(groups []json.RawMessage, spec hookSpec, remove bool) ([]json.RawMessage, bool, error) {
 	if remove {
 		var out []json.RawMessage
 		changed := false
@@ -396,7 +435,7 @@ func mergeEvent(groups []json.RawMessage, command string, remove bool) ([]json.R
 	var out []json.RawMessage
 	found, changed := false, false
 	for _, groupRaw := range groups {
-		next, hit, edited, err := upgradeGroup(groupRaw, command, found)
+		next, hit, edited, err := upgradeGroup(groupRaw, spec, found)
 		if err != nil {
 			return nil, false, err
 		}
@@ -409,7 +448,7 @@ func mergeEvent(groups []json.RawMessage, command string, remove bool) ([]json.R
 	if found {
 		return out, changed, nil
 	}
-	group, err := sideEyeGroup(command)
+	group, err := sideEyeGroup(spec)
 	if err != nil {
 		return nil, false, err
 	}
@@ -418,7 +457,7 @@ func mergeEvent(groups []json.RawMessage, command string, remove bool) ([]json.R
 
 // upgradeGroup 處理一個群組：第一個 SideEye hook 改寫成 command，已經見過（dup）的後續 SideEye hook 移除；
 // 其他 hook 與未知欄位一字不動。hit 表示這個群組含 SideEye hook，edited 表示內容有變。
-func upgradeGroup(raw json.RawMessage, command string, dup bool) (next json.RawMessage, hit, edited bool, err error) {
+func upgradeGroup(raw json.RawMessage, spec hookSpec, dup bool) (next json.RawMessage, hit, edited bool, err error) {
 	if !groupHasSideEye(raw) {
 		return raw, false, false, nil
 	}
@@ -445,10 +484,16 @@ func upgradeGroup(raw json.RawMessage, command string, dup bool) (next json.RawM
 		if err := json.Unmarshal(h, &fs); err != nil {
 			return nil, false, false, errors.New("hook 項目需為 JSON 物件")
 		}
-		var old string
+		var old, oldShell string
 		_ = json.Unmarshal(fs["command"], &old)
-		if old != command {
-			fs["command"] = mustMarshal(command)
+		_ = json.Unmarshal(fs["shell"], &oldShell)
+		if old != spec.Command || oldShell != spec.Shell {
+			fs["command"] = mustMarshal(spec.Command)
+			if spec.Shell != "" {
+				fs["shell"] = mustMarshal(spec.Shell)
+			} else {
+				delete(fs, "shell") // 從 Windows 的 PowerShell 形式改回 POSIX 命令時不能留下 shell 欄位
+			}
 			h = mustMarshal(fs)
 			edited = true
 		}
@@ -532,12 +577,12 @@ func isSideEyeHook(raw json.RawMessage) bool {
 	return hasHookPrefix(h.Command)
 }
 
-func sideEyeGroup(command string) (json.RawMessage, error) {
-	group := map[string]any{
-		"hooks": []map[string]any{{
-			"type": "command", "command": command, "timeout": hookTimeout,
-		}},
+func sideEyeGroup(spec hookSpec) (json.RawMessage, error) {
+	entry := map[string]any{"type": "command", "command": spec.Command, "timeout": hookTimeout}
+	if spec.Shell != "" {
+		entry["shell"] = spec.Shell
 	}
+	group := map[string]any{"hooks": []map[string]any{entry}}
 	return marshalCompact(group)
 }
 
@@ -765,16 +810,26 @@ func InstalledHooks(path string) (map[string][]string, error) {
 	return out, nil
 }
 
-// CodexHookEvents 與 ClaudeHookEvents 是 sideeye setup 會安裝的事件名，doctor 逐一核對。
-func CodexHookEvents() []string  { return hookEvents(Options{}.codexHooks()) }
-func ClaudeHookEvents() []string { return hookEvents(Options{}.claudeHooks()) }
+// HookEvent 是一個必要的宿主事件，以及該 hook 必須傳給 `sideeye emit` 的事件名。
+type HookEvent struct{ Name, Emit string }
 
-func hookEvents(specs []hookSpec) []string {
-	names := make([]string, len(specs))
-	for i, sp := range specs {
-		names[i] = sp.Event
+// HookContract 是 sideeye setup 對某個宿主安裝的 hook 規格：doctor 逐一核對事件名、傳給 emit 的來源與事件名。
+type HookContract struct {
+	Source string
+	Events []HookEvent
+}
+
+func CodexHookContract() HookContract  { return contractOf(Options{}.codexHooks()) }
+func ClaudeHookContract() HookContract { return contractOf(Options{}.claudeHooks()) }
+
+func contractOf(specs []hookSpec) HookContract {
+	var c HookContract
+	for _, sp := range specs {
+		src, ev, _ := HookEmit(sp.Command)
+		c.Source = src
+		c.Events = append(c.Events, HookEvent{Name: sp.Event, Emit: ev})
 	}
-	return names
+	return c
 }
 
 // OMPExtensionPath 是 OMP 擴充檔的位置。

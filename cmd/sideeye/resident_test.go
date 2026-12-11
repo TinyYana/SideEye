@@ -436,3 +436,67 @@ func TestResidentRunURISpecialDBPathUsesOneFile(t *testing.T) {
 		t.Fatalf("目錄內容 %v", names)
 	}
 }
+
+// signalLLM 每次被呼叫都通知一次，然後回傳失敗。
+type signalLLM struct{ called chan struct{} }
+
+func (s signalLLM) Complete(context.Context, provider.Request) (provider.Response, error) {
+	select {
+	case s.called <- struct{}{}:
+	default:
+	}
+	return provider.Response{}, errors.New("本機 omp CLI 超過 30s 未完成，已終止")
+}
+
+// stderr 是普通（非執行緒安全）的 bytes.Buffer：事件迴圈的失敗訊息與 ping 迴圈的通知同時寫入，
+// 必須零 data race（以 -race 驗證），而且返回之前 ping 已經送達並寫完。
+func TestResidentRunSerializesStderrAndWaitsForPingLoop(t *testing.T) {
+	dir := isolate(t)
+	t.Setenv(provider.APIKeyEnv, "")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	llm := signalLLM{called: make(chan struct{}, 1)}
+	var errb bytes.Buffer // 刻意不加鎖
+	done := make(chan int, 1)
+	go func() {
+		done <- residentRun(ctx, residentOpts{
+			runtimePath: os.Getenv("SIDEEYE_RUNTIME"), dbPath: filepath.Join(dir, "sideeye.db"),
+			reviewEvery: 6, llm: llm,
+		}, &errb)
+	}()
+	var rt protocol.Runtime
+	waitFor(t, "runtime.json", func() bool {
+		var err error
+		rt, err = protocol.LoadRuntime(os.Getenv("SIDEEYE_RUNTIME"))
+		return err == nil
+	})
+	post := func(typ, prompt string) {
+		body := `{"source":"codex","session_id":"s1","type":"` + typ + `","cwd":"/w","ts":"` + time.Now().UTC().Format(time.RFC3339Nano) + `","prompt":"` + prompt + `"}`
+		if code, err := localCall(rt, http.MethodPost, protocol.EventsPath, []byte(body), time.Second); err != nil || code >= 300 {
+			t.Fatalf("送事件 %s：%d %v", typ, code, err)
+		}
+	}
+	post(protocol.EventSessionStart, "")
+	post(protocol.EventPromptSubmit, "做事")
+	select {
+	case <-llm.called:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stage 1 沒有被呼叫")
+	}
+	if code, err := localCall(rt, http.MethodPost, protocol.NotifyTestPath, nil, time.Second); err != nil || code != http.StatusNoContent {
+		t.Fatalf("notify-test = %d %v", code, err)
+	}
+	cancel() // ping 可能還在佇列裡：收尾前必須送完
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("exit %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("residentRun 沒有返回")
+	}
+	out := errb.String() // 返回之後讀取：兩條迴圈都已結束
+	if !strings.Contains(out, "通知："+noticePing) || !strings.Contains(out, "審查沒有結果") {
+		t.Fatalf("返回前 ping 與失敗訊息都該寫完：\n%s", out)
+	}
+}

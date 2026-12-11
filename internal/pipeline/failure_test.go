@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -177,5 +178,20 @@ func TestRepeatedStopRetriesFailedRangeAtMostOnce(t *testing.T) {
 	handle(t, p, event("codex", "s1", protocol.EventTurnStop, path, ""))
 	if got := llm.count("stage2"); got != 3 {
 		t.Fatalf("新步數應再補審一次：%d", got)
+	}
+}
+
+// Stage 1 回覆無法解析：類別固定為 stage1_parse_failed，不標成 provider，也不帶模型輸出。
+func TestStage1ParseFailureIsSafeCategory(t *testing.T) {
+	llm := &scriptedLLM{results: []scriptedResult{{text: `{"watchlist":"sk-LEAKCHECK-PAYLOAD","high_risk":"maybe"}`}}}
+	now := time.Unix(1000, 0)
+	p := clockedPipeline(t, llm, &now)
+	path := writeTranscript(t, codexMessage("user", "fix db"))
+	res := handle(t, p, event("codex", "s1", protocol.EventPromptSubmit, path, "/w"))
+	if res.Dropped != "parse" || !errors.Is(res.Cause, ErrStage1Parse) {
+		t.Fatalf("Stage 1 解析失敗應標 parse：%+v", res)
+	}
+	if got := res.Cause.Error(); got != "stage1_parse_failed" || strings.Contains(got, "LEAKCHECK") {
+		t.Fatalf("原因只能是固定類別：%q", got)
 	}
 }

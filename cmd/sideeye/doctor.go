@@ -120,10 +120,10 @@ func (d *doctorRun) hooks(codexHome, claudeHome, ompHome string) {
 	mounted := 0
 	for _, a := range []struct {
 		name, file string
-		required   []string
+		required   setup.HookContract
 	}{
-		{"Codex", filepath.Join(codexHome, "hooks.json"), setup.CodexHookEvents()},
-		{"Claude Code", filepath.Join(claudeHome, "settings.json"), setup.ClaudeHookEvents()},
+		{"Codex", filepath.Join(codexHome, "hooks.json"), setup.CodexHookContract()},
+		{"Claude Code", filepath.Join(claudeHome, "settings.json"), setup.ClaudeHookContract()},
 	} {
 		if d.hookFile(a.name, a.file, a.required) {
 			mounted++
@@ -141,8 +141,9 @@ func (d *doctorRun) hooks(codexHome, claudeHome, ompHome string) {
 	}
 }
 
-// hookFile 回傳該 agent 是否有掛 SideEye；掛了就逐一核對必要事件與每筆 hook 指向的執行檔。
-func (d *doctorRun) hookFile(name, file string, required []string) bool {
+// hookFile 回傳該 agent 是否有掛 SideEye；掛了就逐一核對必要事件、每筆命令能不能解析、
+// 實際傳給 emit 的事件名是不是對應的那個，以及指向的執行檔。
+func (d *doctorRun) hookFile(name, file string, want setup.HookContract) bool {
 	byEvent, err := setup.InstalledHooks(file)
 	if err != nil {
 		d.bad("%s：%v", name, err)
@@ -152,34 +153,55 @@ func (d *doctorRun) hookFile(name, file string, required []string) bool {
 		d.say("   %s：沒有掛。用 %s 才需要。", name, name)
 		return false
 	}
-	var missing []string
-	for _, ev := range required {
-		if len(byEvent[ev]) == 0 {
-			missing = append(missing, ev)
+	var missing, names []string
+	seen := map[string]bool{}
+	healthy := true
+	for _, ev := range want.Events {
+		names = append(names, ev.Name)
+		good := 0
+		for _, c := range byEvent[ev.Name] {
+			exe, ok := setup.ExecutableOf(c)
+			if !ok {
+				d.bad("%s 的 %s hook 命令無法解析（引號沒有閉合或格式損壞）。重新執行 sideeye setup 修復。", name, ev.Name)
+				healthy = false
+				continue
+			}
+			src, emit, ok := setup.HookEmit(c)
+			if !ok || src != want.Source || emit != ev.Emit {
+				d.bad("%s 的 %s hook 沒有送 emit --source %s --event %s（實際：%s）。重新執行 sideeye setup 修復。", name, ev.Name, want.Source, ev.Emit, hookEmitSummary(src, emit, ok))
+				healthy = false
+				continue
+			}
+			good++
+			if !seen[exe] {
+				seen[exe] = true
+				d.say("   %s：hook 指向 %s。", name, tilde(exe))
+				d.checkExecutable(name, exe)
+			}
+		}
+		if good == 0 {
+			missing = append(missing, ev.Name)
 		}
 	}
 	if len(missing) > 0 {
 		d.bad("%s 少了 %s 的 hook。重新執行 sideeye setup 補齊。", name, strings.Join(missing, "、"))
+		healthy = false
 	}
-	seen := map[string]bool{}
-	for _, ev := range required {
-		for _, c := range byEvent[ev] {
-			exe, ok := setup.ExecutableOf(c)
-			if !ok || seen[exe] {
-				continue
-			}
-			seen[exe] = true
-			d.say("   %s：hook 指向 %s。", name, tilde(exe))
-			d.checkExecutable(name, exe)
-		}
-	}
-	if len(missing) == 0 {
-		d.say("   %s：%s 都已掛上。", name, strings.Join(required, "、"))
+	if healthy {
+		d.say("   %s：%s 都已掛上。", name, strings.Join(names, "、"))
 	}
 	if name == "Codex" {
 		d.say("   Codex 在新增或改過 hook 後要信任才會執行：進 Codex 輸入 /hooks，確認 SideEye 那幾筆已信任。")
 	}
 	return true
+}
+
+// hookEmitSummary 描述一筆 hook 實際送的事件，給診斷訊息用；只含解析出的來源與事件名，不印原始命令。
+func hookEmitSummary(source, event string, ok bool) string {
+	if !ok {
+		return "不是 emit 命令，或缺少 --source、--event"
+	}
+	return "--source " + source + " --event " + event
 }
 
 // checkExecutable 確認 hook 指向的 sideeye 真的存在而且可執行。
@@ -233,7 +255,7 @@ func (d *doctorRun) backend(probe bool) {
 	took := time.Since(start).Round(100 * time.Millisecond)
 	switch {
 	case err != nil:
-		d.bad("實際呼叫失敗（%s）：%v", took, err)
+		d.bad("實際呼叫失敗（%s）：%s", took, causeText("provider", err))
 	case took > pipeline.DefaultStage1Timeout/2:
 		d.bad("呼叫成功，但一個極短的請求就花了 %s。審查要處理的內容大得多，容易逾時（提問階段上限 %s，增量審查上限 %s）。換較快的模型或後端。", took, pipeline.DefaultStage1Timeout, pipeline.DefaultStage2Timeout)
 	default:
