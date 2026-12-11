@@ -335,3 +335,53 @@ func TestParseHookFullArgvValidation(t *testing.T) {
 		}
 	}
 }
+
+// 未引用的換行、命令分隔符與 shell 控制字元：shell 會把後面的內容當成另一條命令，一律拒絕；
+// 引號內的同樣字元是字面值，仍然合法；PowerShell 只放行最開頭的 & 呼叫運算子。
+func TestParseHookRejectsUnquotedShellMetacharacters(t *testing.T) {
+	good := " /opt/dev/sideeye emit --source codex --event stop"
+	for name, tail := range map[string]string{
+		"未引用換行":    "\n--extra",
+		"未引用 CR":   "\r--extra",
+		"分號":       "; rm -rf x",
+		"管線":       " | cat",
+		"邏輯與":      " && echo hi",
+		"背景 &":     " & echo hi",
+		"重導向":      " > /tmp/x",
+		"輸入重導向":    " < /tmp/x",
+		"反引號替換":    " `id`",
+		"錢字號展開":    " $HOME",
+		"NUL":      "\x00",
+		"反斜線續行":    " \\\n",
+		"雙引號內命令替換": ` "$(id)"`,
+		"雙引號內反引號":  " \"`id`\"",
+	} {
+		if _, err := ParseHook(HookFormPrefix + good + tail); !errors.Is(err, ErrHookSyntax) {
+			t.Errorf("%s：%q 應為語法錯誤，得到 %v", name, tail, err)
+		}
+	}
+	// 引號內的字面值合法。
+	if h, err := ParseHook(HookFormPrefix + " '/opt/dev/a;b|c&d$e/sideeye' emit --source codex --event stop"); err != nil || h.Exe != "/opt/dev/a;b|c&d$e/sideeye" {
+		t.Errorf("單引號內的特殊字元是字面值：%+v %v", h, err)
+	}
+	// 固定尾段合法；尾段之前或之後多出的分隔符不合法。
+	if _, err := ParseHook(HookFormPrefix + good + " 2>/dev/null || true"); err != nil {
+		t.Errorf("安裝時的固定尾段應合法：%v", err)
+	}
+	if _, err := ParseHook(HookFormPrefix + good + "; echo x 2>/dev/null || true"); !errors.Is(err, ErrHookSyntax) {
+		t.Errorf("固定尾段前的分號應拒絕：%v", err)
+	}
+	// PowerShell：開頭 & 合法，中段未引用的分隔符拒絕。
+	ps := HookFormPrefixPS + " & 'C:\\dev\\sideeye.exe' emit --source codex --event stop"
+	if _, err := ParseHook(ps); err != nil {
+		t.Errorf("PowerShell 的合法命令：%v", err)
+	}
+	if _, err := ParseHook(ps + " 2>$null"); err != nil {
+		t.Errorf("PowerShell 的固定尾段：%v", err)
+	}
+	for name, tail := range map[string]string{"分號": "; calc", "管線": " | more", "後面的 &": " & calc", "換行": "\ncalc", "子運算式": " $(calc)"} {
+		if _, err := ParseHook(ps + tail); !errors.Is(err, ErrHookSyntax) {
+			t.Errorf("PowerShell %s 應為語法錯誤：%v", name, err)
+		}
+	}
+}

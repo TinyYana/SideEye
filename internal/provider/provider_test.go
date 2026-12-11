@@ -479,3 +479,55 @@ func TestOpenAITransportErrorsNeverEchoURLOrStatusLine(t *testing.T) {
 		t.Fatalf("畸形狀態行應只報 http_transport_error：%v", err)
 	}
 }
+
+// 讀本文階段的錯誤：畸形 trailer 不能把原字串帶出去；本文卡住逾時要回 http_timeout。
+func TestOpenAIBodyReadErrorsAreFixedCategories(t *testing.T) {
+	const sentinel = "SENTINEL-trailer-9c1e"
+	serve := func(t *testing.T, reply func(c net.Conn)) string {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func() {
+					defer c.Close()
+					_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+					_, _ = c.Read(make([]byte, 8192))
+					reply(c)
+				}()
+			}
+		}()
+		return "http://" + ln.Addr().String()
+	}
+
+	bad := serve(t, func(c net.Conn) {
+		_, _ = c.Write([]byte("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: X\r\n\r\n0\r\n" + sentinel + "\r\n\r\n"))
+	})
+	client, err := NewOpenAI(OpenAIConfig{BaseURL: bad, Model: "m", APIKey: "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Complete(testContext(t), Request{User: "u"})
+	if !errors.Is(err, ErrTransport) || strings.Contains(err.Error(), sentinel) || strings.Contains(err.Error(), "malformed") {
+		t.Fatalf("畸形 trailer 應只報 http_transport_error：%v", err)
+	}
+
+	stuck := serve(t, func(c net.Conn) {
+		_, _ = c.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{"))
+		time.Sleep(1500 * time.Millisecond) // 本文只送一個字元就卡住
+	})
+	client, err = NewOpenAI(OpenAIConfig{BaseURL: stuck, Model: "m", APIKey: "k", HTTPClient: &http.Client{Timeout: 300 * time.Millisecond}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Complete(testContext(t), Request{User: "u"})
+	if !errors.Is(err, ErrTimeout) || strings.Contains(err.Error(), "Client.Timeout") {
+		t.Fatalf("本文讀取逾時應報 http_timeout：%v", err)
+	}
+}

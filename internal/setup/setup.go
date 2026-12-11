@@ -116,7 +116,7 @@ func quotePowerShell(path string) string {
 
 // 解析 hook 命令的兩種錯誤：語法壞掉（引號沒有閉合）與結構不是 SideEye 安裝的那一種。
 var (
-	ErrHookSyntax    = errors.New("hook 命令語法錯誤：引號沒有閉合")
+	ErrHookSyntax    = errors.New("hook 命令語法錯誤：引號沒有閉合，或含未引用的命令分隔符與 shell 控制字元")
 	ErrHookStructure = errors.New("hook 命令結構不是 sideeye emit --source <來源> --event <事件>")
 )
 
@@ -137,19 +137,12 @@ type HookCommand struct{ Exe, Source, Event string }
 // 其後只允許安裝時附的固定尾段（POSIX 的 2>/dev/null || true、PowerShell 的 2>$null）。
 // 引號未閉合回傳 ErrHookSyntax；多餘的參數、放錯位置的旗標、-- 之後的旗標一律回傳 ErrHookStructure。
 func ParseHook(command string) (HookCommand, error) {
-	argv, ps, err := hookArgv(command)
+	argv, _, err := hookArgv(command)
 	if err != nil {
 		return HookCommand{}, err
 	}
-	tail := []string{"2>/dev/null", "||", "true"}
-	if ps {
-		tail = []string{"2>$null"}
-	}
-	if len(argv) < 6 || argv[1] != "emit" || argv[2] != "--source" || argv[4] != "--event" ||
+	if len(argv) != 6 || argv[1] != "emit" || argv[2] != "--source" || argv[4] != "--event" ||
 		argv[3] == "" || argv[5] == "" || strings.HasPrefix(argv[3], "-") || strings.HasPrefix(argv[5], "-") {
-		return HookCommand{}, ErrHookStructure
-	}
-	if extra := argv[6:]; len(extra) != 0 && !equalStrings(extra, tail) {
 		return HookCommand{}, ErrHookStructure
 	}
 	return HookCommand{Exe: argv[0], Source: argv[3], Event: argv[5]}, nil
@@ -164,36 +157,23 @@ func HookEmit(command string) (source, event string, ok bool) {
 	return h.Source, h.Event, true
 }
 
-func equalStrings(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
 // hookArgv 去掉標記前綴後把整條命令切成 argv。ps 表示這是 PowerShell 形式。
 // 整條字串任何位置的引號沒有閉合都回傳 ErrHookSyntax；不是 SideEye 的命令回傳 ErrHookStructure。
 func hookArgv(command string) (argv []string, ps bool, err error) {
 	if rest, isPS := strings.CutPrefix(command, HookFormPrefixPS); isPS {
-		argv, err = splitWords(rest, true)
-		if err != nil {
-			return nil, true, err
-		}
-		if len(argv) == 0 || argv[0] != "&" {
+		// 只放行最開頭的呼叫運算子 & 與安裝時附的固定尾段；其餘位置的未引用 & ; | < > $ 一律拒絕。
+		call, ok := strings.CutPrefix(strings.TrimLeft(rest, " "), "& ")
+		if !ok {
 			return nil, true, ErrHookStructure
 		}
-		return argv[1:], true, nil
+		argv, err = splitWords(strings.TrimSuffix(call, " 2>$null"), true)
+		return argv, true, err
 	}
 	rest, ok := strings.CutPrefix(command, HookFormPrefix)
 	if !ok {
 		return nil, false, ErrHookStructure
 	}
-	argv, err = splitWords(rest, false)
+	argv, err = splitWords(strings.TrimSuffix(rest, " 2>/dev/null || true"), false)
 	return argv, false, err
 }
 
@@ -215,8 +195,13 @@ func splitWords(s string, ps bool) ([]string, error) {
 	for i := 0; i < len(rs); i++ {
 		c := rs[i]
 		switch {
-		case c == ' ' || c == '\t' || c == '\n':
+		case c == 0:
+			return nil, ErrHookSyntax
+		case c == ' ' || c == '\t':
 			flush()
+		case strings.ContainsRune("\n\r;|&<>`$", c):
+			// 未引用的換行與命令分隔符、重導向、命令替換：shell 會把它們後面的內容當成另一條命令或展開。
+			return nil, ErrHookSyntax
 		case c == '\'':
 			inWord = true
 			closed := false
@@ -252,14 +237,17 @@ func splitWords(s string, ps bool) ([]string, error) {
 					closed = true
 					break
 				}
+				if rs[i] == 0 || rs[i] == '$' || rs[i] == '`' {
+					return nil, ErrHookSyntax // 雙引號內仍會做變數與命令替換
+				}
 				cur.WriteRune(rs[i])
 			}
 			if !closed {
 				return nil, ErrHookSyntax
 			}
 		case c == '\\' && !ps:
-			if i+1 >= len(rs) {
-				return nil, ErrHookSyntax // 結尾的反斜線後面沒有字元可跳脫
+			if i+1 >= len(rs) || rs[i+1] == '\n' || rs[i+1] == '\r' || rs[i+1] == 0 {
+				return nil, ErrHookSyntax // 結尾的反斜線沒有字元可跳脫，或跳脫的是換行（續行）
 			}
 			inWord = true
 			i++

@@ -510,3 +510,42 @@ func TestDoctorFlagsTrailingQuoteAndFlagsAfterDoubleDash(t *testing.T) {
 		}
 	}
 }
+
+// emit 之後夾未引用的換行、分號、管線或 &&：shell 會把後面當成另一條命令，doctor 不能判為健康。
+func TestDoctorFlagsUnquotedShellSeparatorsAfterEmit(t *testing.T) {
+	e := newDoctorEnv(t)
+	t.Setenv(provider.APIKeyEnv, "k")
+	e.install(t, e.exe)
+	e.startServer(t)
+	path := filepath.Join(e.codex, "hooks.json")
+	entry := func(event, command string) string {
+		return `"` + event + `":[{"hooks":[{"type":"command","command":` + strconv.Quote(command) + `,"timeout":10}]}]`
+	}
+	prefix := ": sideeye-hook-form=1; '" + e.exe + "' emit "
+	write := func(stop string) {
+		doc := `{"hooks":{` + entry("SessionStart", prefix+"--source codex --event session_start") + `,` +
+			entry("UserPromptSubmit", prefix+"--source codex --event prompt_submit") + `,` +
+			entry("PostToolUse", prefix+"--source codex --event tool_step") + `,` + entry("Stop", stop) + `}}`
+		if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(prefix + "--source codex --event stop")
+	if code, out := e.run("--ping=false"); code != 0 {
+		t.Fatalf("對照組應正常：\n%s", out)
+	}
+	for name, stop := range map[string]string{
+		"emit 後未引用換行": prefix + "\n--source codex --event stop",
+		"事件後換行接命令":    prefix + "--source codex --event stop\ntouch /tmp/x",
+		"分號":          prefix + "--source codex --event stop; touch /tmp/x",
+		"管線":          prefix + "--source codex --event stop | cat",
+		"&&":          prefix + "--source codex --event stop && touch /tmp/x",
+		"背景 &":        prefix + "--source codex --event stop &",
+	} {
+		write(stop)
+		code, out := e.run("--ping=false")
+		if code != 1 || !strings.Contains(out, "Codex 的 Stop hook 命令") || !strings.Contains(out, "少了 Stop 的 hook") {
+			t.Errorf("%s 應被標異常：code=%d\n%s", name, code, out)
+		}
+	}
+}

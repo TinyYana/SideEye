@@ -155,7 +155,8 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, c.maxResponse+1))
 	if err != nil {
-		return Response{}, fmt.Errorf("讀取模型回應失敗：%w", err)
+		// 讀本文的錯誤（例如畸形的 chunk 或 trailer）會回顯對方送來的原字串，一律只報固定類別。
+		return Response{}, fmt.Errorf("讀取模型回應失敗（%w）", classifyTransport(err))
 	}
 	if int64(len(data)) > c.maxResponse {
 		return Response{}, fmt.Errorf("模型回應超過上限 %d bytes", c.maxResponse)

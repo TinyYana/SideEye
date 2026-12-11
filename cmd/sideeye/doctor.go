@@ -162,7 +162,7 @@ func (d *doctorRun) hookFile(name, file string, want setup.HookContract) bool {
 		for _, c := range byEvent[ev.Name] {
 			h, err := setup.ParseHook(c)
 			if errors.Is(err, setup.ErrHookSyntax) {
-				d.bad("%s 的 %s hook 命令無法解析（引號沒有閉合或格式損壞）。重新執行 sideeye setup 修復。", name, ev.Name)
+				d.bad("%s 的 %s hook 命令無法解析（引號沒有閉合，或含未引用的換行、分號、管線、& 等會讓 shell 多執行別條命令的字元）。重新執行 sideeye setup 修復。", name, ev.Name)
 				healthy = false
 				continue
 			}
