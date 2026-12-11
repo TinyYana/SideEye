@@ -29,16 +29,16 @@ SideEye 的程式碼、角色圖、分件、字符包、腳本與部署範本，
 
 ### 2.1 實際檔案
 
-位置 `assets/characters/default/`，共 6 張 PNG，全部是 512×512、8-bit RGBA、非交錯（Q 版全身坐姿），合計 1,304,892 bytes：
+位置 `assets/characters/default/`，共 6 張 PNG，全部是 512×512、8-bit RGBA、非交錯（Q 版全身坐姿），合計 1,275,764 bytes：
 
 | 檔案 | 位元組 | `character.json` 對應的狀態鍵 |
 |---|---|---|
-| `idle_open.png` | 218,396 | `calm` |
-| `idle_blink.png` | 214,890 | `blink`、`sleep` |
-| `talk_open.png` | 219,704 | `talk`、`alert` |
-| `side_eye.png` | 216,571 | `side_eye` |
-| `curious.png` | 219,093 | `curious` |
-| `smug.png` | 216,238 | `smug` |
+| `idle_open.png` | 213,879 | `calm` |
+| `idle_blink.png` | 208,997 | `blink`、`sleep` |
+| `talk_open.png` | 215,210 | `talk`、`alert` |
+| `side_eye.png` | 211,891 | `side_eye` |
+| `curious.png` | 214,571 | `curious` |
+| `smug.png` | 211,216 | `smug` |
 
 `character.json`（420 bytes）宣告 `schema: 1`、`id: default`、`name: SideEye`、`canvas: 512`、`skin: png`，並以 `frames` 把 8 個狀態鍵對應到上述 6 個檔案，`hold_ms` 為 `side_eye` 1500 與 `curious` 4000。
 
@@ -69,7 +69,7 @@ SideEye 的程式碼、角色圖、分件、字符包、腳本與部署範本，
 
 ### 2.4 驗證
 
-`bash scripts/verify-character-pack.sh` 會編譯並執行 `internal/pet` 的 `TestDefaultCharacterPack*` 與 `internal/tui` 的 `TestDefaultTUIPack*`。針對差分檢查（另有一組測試重組 26 張分件並驗證各表情與視線位移極值）：每個狀態鍵都有對應檔、尺寸為 512×512、可解碼為 RGBA8、輪廓與非臉部像素在各差分之間一致、頂部與左右留白落在 12% 至 15%、底部錨點不透明、沒有離散的剪影像素。PR #11 本文記載實測結果為 alpha 逐像素一致，左、上、右、下留白為 67、66、67、0 px。
+`bash scripts/verify-character-pack.sh` 會編譯並執行 `internal/pet` 的 `TestDefaultCharacterPack*` 與 `internal/tui` 的 `TestDefaultTUIPack*`。針對差分檢查（另有一組測試重組 26 張分件並驗證各表情與視線位移極值）：每個狀態鍵都有對應檔、尺寸為 512×512、可解碼為 RGBA8、輪廓與非臉部像素在各差分之間一致、頂部留白落在 6% 至 15%、左右留白落在 12% 至 17%（實測左、上、右、下留白為 74、44、74、0 px，頂部 8.6%）、底部錨點不透明、沒有離散的剪影像素。
 
 ### 2.5 著作權歸屬與授權
 
@@ -79,7 +79,7 @@ SideEye 的程式碼、角色圖、分件、字符包、腳本與部署範本，
 
 ### 3.1 實際檔案
 
-位置 `assets/characters/default/keshin/`：`model.json`（7,644 bytes，`schema: 1`、畫布 512×512）與 `parts/` 下 26 張 PNG，全部是 8-bit RGBA，寬 17 至 364 px、高 4 至 268 px，合計 252,174 bytes。`model.json` 的 `layers` 逐一登記 26 張的檔名、座標與尺寸，`base` 的繪製順序是 `hair_back`、`body`、`head`、`face_base`、`hair_front`，表情鍵有 `idle`、`blink`、`side_eye`、`curious`、`smug`、`alert`。
+位置 `assets/characters/default/keshin/`：`model.json`（7,644 bytes，`schema: 1`、畫布 512×512）與 `parts/` 下 26 張 PNG，全部是 8-bit RGBA，寬 15 至 364 px、高 4 至 268 px，合計 239,246 bytes。`model.json` 的 `layers` 逐一登記 26 張的檔名、座標與尺寸，`base` 的繪製順序是 `hair_back`、`body`、`head`、`face_base`、`hair_front`，表情鍵有 `idle`、`blink`、`side_eye`、`curious`、`smug`、`alert`。
 
 | 分類 | 檔名 | 張數 |
 |---|---|---|
