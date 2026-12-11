@@ -283,3 +283,49 @@ func TestNormalizeStillDropsRealInjectedEnvelopes(t *testing.T) {
 		}
 	}
 }
+
+func messageLineWithParts(t *testing.T, parts ...map[string]string) []byte {
+	t.Helper()
+	line, err := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "message", "role": "user", "content": parts}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return line
+}
+
+// 與附圖同傳的手貼指令是使用者自己的訊息：不能因為其中一個區塊長得像信封就刪掉。
+func TestNormalizeKeepsPastedEnvelopeSentWithImage(t *testing.T) {
+	envelope := "# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>\n規則\n</INSTRUCTIONS>"
+	step, ok, err := Normalize(messageLineWithParts(t,
+		map[string]string{"type": "input_text", "text": envelope},
+		map[string]string{"type": "input_image", "image_url": "data:image/png;base64,AAAA"},
+	))
+	if err != nil || !ok || !strings.Contains(step.Text, "規則") {
+		t.Fatalf("與 input_image 同傳的指令應保留：%+v ok=%v err=%v", step, ok, err)
+	}
+	// 環境信封配附圖也一樣。
+	step, ok, _ = Normalize(messageLineWithParts(t,
+		map[string]string{"type": "input_text", "text": "<environment_context>\n<cwd>/repo</cwd>\n</environment_context>"},
+		map[string]string{"type": "input_image", "image_url": "data:image/png;base64,AAAA"},
+		map[string]string{"type": "input_text", "text": "這張圖是什麼"},
+	))
+	if !ok || !strings.Contains(step.Text, "cwd") || !strings.Contains(step.Text, "這張圖是什麼") {
+		t.Fatalf("含非 input_text 區塊的訊息一個區塊都不能刪：%+v ok=%v", step, ok)
+	}
+}
+
+// 結尾標籤重複、或夾帶在標籤之間的真實提問：不是單一純信封，整個區塊保留。
+func TestNormalizeKeepsBlocksWithRepeatedClosingTagOrEmbeddedQuestion(t *testing.T) {
+	env := "<environment_context>\n<cwd>/repo</cwd>\n</environment_context>"
+	cases := map[string]string{
+		"AGENTS 結尾標籤前夾帶提問": "# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>\n規則\n</INSTRUCTIONS>\n請問為什麼 hook 沒跑？\n</INSTRUCTIONS>",
+		"AGENTS 內含第二個開頭標籤": "# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>\n規則 <INSTRUCTIONS> 再來\n</INSTRUCTIONS>",
+		"環境標籤中間夾提問":        "<environment_context>\n<cwd>/repo</cwd>\n</environment_context>\n真實提問\n</environment_context>",
+	}
+	for name, block := range cases {
+		step, ok, err := Normalize(userMessageLine(t, block, env))
+		if err != nil || !ok || !strings.Contains(step.Text, block[:20]) {
+			t.Errorf("%s：區塊應保留：%+v ok=%v err=%v", name, step, ok, err)
+		}
+	}
+}

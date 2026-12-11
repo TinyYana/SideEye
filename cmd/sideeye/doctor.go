@@ -160,18 +160,23 @@ func (d *doctorRun) hookFile(name, file string, want setup.HookContract) bool {
 		names = append(names, ev.Name)
 		good := 0
 		for _, c := range byEvent[ev.Name] {
-			exe, ok := setup.ExecutableOf(c)
-			if !ok {
+			h, err := setup.ParseHook(c)
+			if errors.Is(err, setup.ErrHookSyntax) {
 				d.bad("%s 的 %s hook 命令無法解析（引號沒有閉合或格式損壞）。重新執行 sideeye setup 修復。", name, ev.Name)
 				healthy = false
 				continue
 			}
-			src, emit, ok := setup.HookEmit(c)
-			if !ok || src != want.Source || emit != ev.Emit {
-				d.bad("%s 的 %s hook 沒有送 emit --source %s --event %s（實際：%s）。重新執行 sideeye setup 修復。", name, ev.Name, want.Source, ev.Emit, hookEmitSummary(src, emit, ok))
+			if err != nil {
+				d.bad("%s 的 %s hook 命令結構不對：應該恰為 emit --source %s --event %s，不能有多餘參數、放錯位置的旗標或 -- 之後的旗標。重新執行 sideeye setup 修復。", name, ev.Name, want.Source, ev.Emit)
 				healthy = false
 				continue
 			}
+			if h.Source != want.Source || h.Event != ev.Emit {
+				d.bad("%s 的 %s hook 沒有送 emit --source %s --event %s（實際：--source %s --event %s）。重新執行 sideeye setup 修復。", name, ev.Name, want.Source, ev.Emit, h.Source, h.Event)
+				healthy = false
+				continue
+			}
+			exe := h.Exe
 			good++
 			if !seen[exe] {
 				seen[exe] = true
@@ -194,14 +199,6 @@ func (d *doctorRun) hookFile(name, file string, want setup.HookContract) bool {
 		d.say("   Codex 在新增或改過 hook 後要信任才會執行：進 Codex 輸入 /hooks，確認 SideEye 那幾筆已信任。")
 	}
 	return true
-}
-
-// hookEmitSummary 描述一筆 hook 實際送的事件，給診斷訊息用；只含解析出的來源與事件名，不印原始命令。
-func hookEmitSummary(source, event string, ok bool) string {
-	if !ok {
-		return "不是 emit 命令，或缺少 --source、--event"
-	}
-	return "--source " + source + " --event " + event
 }
 
 // checkExecutable 確認 hook 指向的 sideeye 真的存在而且可執行。

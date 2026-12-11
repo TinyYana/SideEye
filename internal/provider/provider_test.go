@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -343,8 +344,8 @@ func TestOpenAICallErrorRedactsPathSecrets(t *testing.T) {
 	if strings.Contains(err.Error(), secret) {
 		t.Fatalf("error leaked path secret: %v", err)
 	}
-	if !strings.Contains(err.Error(), "api.example.com/v1/keys/redacted") {
-		t.Fatalf("endpoint not readable: %v", err)
+	if err.Error() != "模型呼叫失敗（http_transport_error）" {
+		t.Fatalf("錯誤應只有固定類別：%v", err)
 	}
 }
 
@@ -423,5 +424,58 @@ func TestOpenAIInvalidResponseErrorNeverEchoesPayload(t *testing.T) {
 	_, err = client.Complete(testContext(t), Request{User: "u"})
 	if !errors.Is(err, ErrInvalidResponse) || strings.Contains(err.Error(), "LEAKCHECK") || err.Error() != "http_invalid_response" {
 		t.Fatalf("錯誤應是固定類別：%v", err)
+	}
+}
+
+// 無效的 base URL 與畸形的 HTTP 狀態行：錯誤只能是固定類別，哨兵字串與原始狀態行都不能出現。
+func TestOpenAITransportErrorsNeverEchoURLOrStatusLine(t *testing.T) {
+	const sentinel = "SENTINEL-8f3a"
+	for name, baseURL := range map[string]string{
+		"缺 scheme":   sentinel + "-host/v1",
+		"scheme 不支援": "ftp://" + sentinel + "/v1",
+		"控制字元":       "http://" + sentinel + "\x7f.example/v1",
+		"空 host":     "http:///" + sentinel,
+	} {
+		client, err := NewOpenAI(OpenAIConfig{BaseURL: baseURL, Model: "m", APIKey: "k"})
+		if err != nil {
+			t.Fatalf("%s：NewOpenAI：%v", name, err)
+		}
+		_, err = client.Complete(testContext(t), Request{User: "u"})
+		if err == nil || strings.Contains(err.Error(), sentinel) {
+			t.Fatalf("%s：錯誤不該含哨兵：%v", name, err)
+		}
+		if !errors.Is(err, ErrInvalidURL) && !errors.Is(err, ErrTransport) {
+			t.Fatalf("%s：應是固定類別：%v", name, err)
+		}
+	}
+
+	// 假 TCP server 回畸形狀態行。
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+				buf := make([]byte, 4096)
+				_, _ = c.Read(buf)
+				_, _ = c.Write([]byte("HTTP/9.9 " + sentinel + "-BADSTATUS\r\n\r\n"))
+			}()
+		}
+	}()
+	client, err := NewOpenAI(OpenAIConfig{BaseURL: "http://" + ln.Addr().String(), Model: "m", APIKey: "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Complete(testContext(t), Request{User: "u"})
+	if !errors.Is(err, ErrTransport) || strings.Contains(err.Error(), sentinel) || strings.Contains(err.Error(), "HTTP/9.9") {
+		t.Fatalf("畸形狀態行應只報 http_transport_error：%v", err)
 	}
 }

@@ -122,7 +122,11 @@ func withoutInjectedParts(content json.RawMessage, text string) string {
 			Type string `json:"type"`
 			Text string `json:"text"`
 		}
-		if json.Unmarshal(raw, &part) == nil && part.Type == "input_text" && completeEnvelope(part.Text) {
+		if json.Unmarshal(raw, &part) != nil || part.Type != "input_text" {
+			// 只要訊息裡有 input_text 以外的區塊（例如使用者附的 input_image），就是使用者自己送的訊息：一個區塊都不刪。
+			return text
+		}
+		if completeEnvelope(part.Text) {
 			continue
 		}
 		kept = append(kept, raw)
@@ -140,13 +144,16 @@ func withoutInjectedParts(content json.RawMessage, text string) string {
 	return adapter.TextOf(rest)
 }
 
-// completeEnvelope 判斷一個區塊的全文是不是 Codex 的完整信封：從開頭一路到結尾標籤，中間不再有第二個開頭。
+// completeEnvelope 判斷一個區塊的全文是不是 Codex 的完整信封：開頭標籤在最前、結尾標籤在最後，
+// 而且兩者各自恰好出現一次，中間沒有重複的結尾標籤或夾帶的文字。無法百分之百確認的區塊一律不算信封。
 func completeEnvelope(text string) bool {
 	t := strings.TrimSpace(text)
 	if rest, ok := strings.CutPrefix(t, "# AGENTS.md instructions for "); ok {
 		head, body, ok := strings.Cut(rest, "\n\n<INSTRUCTIONS>\n")
 		return ok && head != "" && !strings.Contains(head, "\n") &&
-			strings.HasSuffix(body, "\n</INSTRUCTIONS>") && !strings.Contains(body, "# AGENTS.md instructions for ")
+			strings.HasSuffix(body, "\n</INSTRUCTIONS>") &&
+			strings.Count(t, "<INSTRUCTIONS>") == 1 && strings.Count(t, "</INSTRUCTIONS>") == 1 &&
+			strings.Count(t, "# AGENTS.md instructions for ") == 1
 	}
 	return taggedBlock(t, "environment_context") || taggedBlock(t, "user_instructions")
 }

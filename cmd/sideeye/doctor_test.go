@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -428,5 +430,83 @@ func TestDoctorFlagsBrokenQuotingAndWrongEventNames(t *testing.T) {
 	write(good("stop"), wrongSrc)
 	if code, out = e.run("--ping=false"); code != 1 || !strings.Contains(out, "UserPromptSubmit hook 沒有送") {
 		t.Fatalf("來源寫錯要標異常：code=%d\n%s", code, out)
+	}
+}
+
+// 無效的 LLM_BASE_URL 與回畸形狀態行的服務：doctor --llm 只報固定類別。
+func TestDoctorLLMProbeNeverEchoesBaseURLOrStatusLine(t *testing.T) {
+	const sentinel = "SENTINEL-8f3a"
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+				_, _ = c.Read(make([]byte, 4096))
+				_, _ = c.Write([]byte("HTTP/9.9 " + sentinel + "-BADSTATUS\r\n\r\n"))
+			}()
+		}
+	}()
+	for name, want := range map[string]struct{ base, code string }{
+		"無效網址":  {sentinel + "-host/v1", "http_invalid_url"},
+		"畸形狀態行": {"http://" + ln.Addr().String(), "http_transport_error"},
+	} {
+		e := newDoctorEnv(t)
+		e.install(t, e.exe)
+		e.startServer(t)
+		t.Setenv(provider.APIKeyEnv, "k")
+		t.Setenv(provider.BaseURLEnv, want.base)
+		code, out := e.run("--ping=false", "--llm")
+		if code != 1 || !strings.Contains(out, want.code) || strings.Contains(out, sentinel) || strings.Contains(out, "HTTP/9.9") || strings.Contains(out, ln.Addr().String()) {
+			t.Fatalf("%s：code=%d\n%s", name, code, out)
+		}
+	}
+}
+
+// 尾端引號沒有閉合的 Stop、旗標被放到 -- 之後或夾了多餘參數的 Stop，都不能被判為健康。
+func TestDoctorFlagsTrailingQuoteAndFlagsAfterDoubleDash(t *testing.T) {
+	e := newDoctorEnv(t)
+	t.Setenv(provider.APIKeyEnv, "k")
+	e.install(t, e.exe)
+	e.startServer(t)
+	path := filepath.Join(e.codex, "hooks.json")
+	entry := func(event, command string) string {
+		return `"` + event + `":[{"hooks":[{"type":"command","command":` + strconv.Quote(command) + `,"timeout":10}]}]`
+	}
+	exe := "'" + e.exe + "'"
+	prefix := ": sideeye-hook-form=1; " + exe + " emit "
+	write := func(stop string) {
+		doc := `{"hooks":{` + entry("SessionStart", prefix+"--source codex --event session_start") + `,` +
+			entry("UserPromptSubmit", prefix+"--source codex --event prompt_submit") + `,` +
+			entry("PostToolUse", prefix+"--source codex --event tool_step") + `,` + entry("Stop", stop) + `}}`
+		if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(prefix + "--source codex --event stop")
+	if code, out := e.run("--ping=false"); code != 0 {
+		t.Fatalf("對照組應正常：\n%s", out)
+	}
+	for name, stop := range map[string]string{
+		"尾端單引號未閉合":    prefix + "--source codex --event stop 'oops",
+		"尾端雙引號未閉合":    prefix + `--source codex --event stop "oops`,
+		"旗標在 -- 之後":   prefix + "-- --source codex --event stop",
+		"事件旗標在 -- 之後": prefix + "--source codex -- --event stop",
+		"多餘尾段":        prefix + "--source codex --event stop --extra x",
+		"旗標順序錯":       prefix + "--event stop --source codex",
+	} {
+		write(stop)
+		code, out := e.run("--ping=false")
+		if code != 1 || !strings.Contains(out, "Codex 的 Stop hook 命令") || !strings.Contains(out, "少了 Stop 的 hook") {
+			t.Errorf("%s 應被標異常：code=%d\n%s", name, code, out)
+		}
 	}
 }

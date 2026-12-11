@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -36,6 +37,32 @@ type Client struct {
 	maxResponse int64
 	// openCodeSessionID 只在 opencode.ai 上游使用，其他端點為空字串。
 	openCodeSessionID string
+}
+
+// 診斷類別：錯誤訊息只含這些固定字串，不含端點網址、狀態行或任何對方回的內容。
+var (
+	ErrInvalidURL = errors.New("http_invalid_url")
+	ErrTimeout    = errors.New("http_timeout")
+	ErrTransport  = errors.New("http_transport_error")
+)
+
+// classifyTransport 把 http.Client.Do 的錯誤歸到固定類別。
+func classifyTransport(err error) error {
+	var ne net.Error
+	switch {
+	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()):
+		return ErrTimeout
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	}
+	// 網址本身有問題（例如少了 scheme 或 host）時，http.Client 會在送出前就失敗。
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		if msg := ue.Err.Error(); strings.Contains(msg, "unsupported protocol scheme") || strings.Contains(msg, "no Host in request URL") {
+			return ErrInvalidURL
+		}
+	}
+	return ErrTransport
 }
 
 // ErrInvalidResponse 表示模型服務回了 HTTP 200，但內容不是合法 JSON。訊息是固定的診斷類別，不含任何回覆內容。
@@ -112,7 +139,7 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
 	if err != nil {
-		return Response{}, fmt.Errorf("建立模型請求失敗（%s）", safeEndpoint(c.endpoint))
+		return Response{}, fmt.Errorf("建立模型請求失敗（%w）", ErrInvalidURL)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json")
@@ -122,7 +149,8 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 	}
 	resp, err := c.http.Do(httpReq)
 	if err != nil {
-		return Response{}, fmt.Errorf("模型呼叫失敗（%s）：%s", safeEndpoint(c.endpoint), safeCause(err))
+		// 底層錯誤會帶出端點網址或對方回的畸形狀態行，一律只報固定類別。
+		return Response{}, fmt.Errorf("模型呼叫失敗（%w）", classifyTransport(err))
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, c.maxResponse+1))

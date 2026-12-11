@@ -114,94 +114,163 @@ func quotePowerShell(path string) string {
 	return "'" + strings.ReplaceAll(path, "'", "''") + "'"
 }
 
+// 解析 hook 命令的兩種錯誤：語法壞掉（引號沒有閉合）與結構不是 SideEye 安裝的那一種。
+var (
+	ErrHookSyntax    = errors.New("hook 命令語法錯誤：引號沒有閉合")
+	ErrHookStructure = errors.New("hook 命令結構不是 sideeye emit --source <來源> --event <事件>")
+)
+
 // ExecutableOf 取出 SideEye hook 命令裡的執行檔（第一個 shell 字）；不是 SideEye 的命令、
-// 或引號沒有閉合而無法解析時回傳 ok=false。它是 quoteExecutable 的反向，doctor 靠它檢查 hook 指向的檔案是否還在。
+// 或整條命令任何一處引號沒有閉合時回傳 ok=false。它是 quoteExecutable 的反向，doctor 靠它檢查 hook 指向的檔案是否還在。
 func ExecutableOf(command string) (exe string, ok bool) {
-	exe, _, ok = splitHookCommand(command)
-	return exe, ok
+	argv, _, err := hookArgv(command)
+	if err != nil || len(argv) == 0 {
+		return "", false
+	}
+	return argv[0], true
 }
 
-// HookEmit 回傳 hook 命令實際傳給 `sideeye emit` 的 --source 與 --event。
-// 不是 SideEye 的命令、引號損壞、或參數不是 emit 時 ok=false。doctor 用它確認每個宿主事件接到對的事件名。
+// HookCommand 是通過完整驗證的 SideEye hook 命令。
+type HookCommand struct{ Exe, Source, Event string }
+
+// ParseHook 把整條 hook 命令完整切成 argv 並驗證結構：必須恰為「執行檔 emit --source <來源> --event <事件>」，
+// 其後只允許安裝時附的固定尾段（POSIX 的 2>/dev/null || true、PowerShell 的 2>$null）。
+// 引號未閉合回傳 ErrHookSyntax；多餘的參數、放錯位置的旗標、-- 之後的旗標一律回傳 ErrHookStructure。
+func ParseHook(command string) (HookCommand, error) {
+	argv, ps, err := hookArgv(command)
+	if err != nil {
+		return HookCommand{}, err
+	}
+	tail := []string{"2>/dev/null", "||", "true"}
+	if ps {
+		tail = []string{"2>$null"}
+	}
+	if len(argv) < 6 || argv[1] != "emit" || argv[2] != "--source" || argv[4] != "--event" ||
+		argv[3] == "" || argv[5] == "" || strings.HasPrefix(argv[3], "-") || strings.HasPrefix(argv[5], "-") {
+		return HookCommand{}, ErrHookStructure
+	}
+	if extra := argv[6:]; len(extra) != 0 && !equalStrings(extra, tail) {
+		return HookCommand{}, ErrHookStructure
+	}
+	return HookCommand{Exe: argv[0], Source: argv[3], Event: argv[5]}, nil
+}
+
+// HookEmit 回傳 hook 命令實際傳給 `sideeye emit` 的 --source 與 --event（通過 ParseHook 的完整驗證才 ok）。
 func HookEmit(command string) (source, event string, ok bool) {
-	_, args, ok := splitHookCommand(command)
-	if !ok {
+	h, err := ParseHook(command)
+	if err != nil {
 		return "", "", false
 	}
-	f := strings.Fields(args)
-	if len(f) == 0 || f[0] != "emit" {
-		return "", "", false
+	return h.Source, h.Event, true
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
 	}
-	for i := 1; i+1 < len(f); i++ {
-		switch f[i] {
-		case "--source":
-			source = f[i+1]
-		case "--event":
-			event = f[i+1]
+	for i := range a {
+		if a[i] != b[i] {
+			return false
 		}
 	}
-	if source == "" || event == "" {
-		return "", "", false
-	}
-	return source, event, true
+	return true
 }
 
-// splitHookCommand 把 SideEye 的 hook 命令拆成執行檔與其後的參數字串。
-func splitHookCommand(command string) (exe, args string, ok bool) {
-	if psRest, isPS := strings.CutPrefix(command, HookFormPrefixPS); isPS {
-		psRest = strings.TrimPrefix(strings.TrimLeft(psRest, " "), "&")
-		return parsePowerShellWord(strings.TrimLeft(psRest, " "))
+// hookArgv 去掉標記前綴後把整條命令切成 argv。ps 表示這是 PowerShell 形式。
+// 整條字串任何位置的引號沒有閉合都回傳 ErrHookSyntax；不是 SideEye 的命令回傳 ErrHookStructure。
+func hookArgv(command string) (argv []string, ps bool, err error) {
+	if rest, isPS := strings.CutPrefix(command, HookFormPrefixPS); isPS {
+		argv, err = splitWords(rest, true)
+		if err != nil {
+			return nil, true, err
+		}
+		if len(argv) == 0 || argv[0] != "&" {
+			return nil, true, ErrHookStructure
+		}
+		return argv[1:], true, nil
 	}
 	rest, ok := strings.CutPrefix(command, HookFormPrefix)
 	if !ok {
-		return "", "", false
+		return nil, false, ErrHookStructure
 	}
-	rest = strings.TrimLeft(rest, " ")
-	switch {
-	case strings.HasPrefix(rest, `"`):
-		end := strings.Index(rest[1:], `"`)
-		if end < 0 {
-			return "", "", false
-		}
-		return rest[1 : 1+end], rest[2+end:], true
-	case strings.HasPrefix(rest, "'"):
-		var b strings.Builder
-		for i := 1; i < len(rest); i++ {
-			switch {
-			case strings.HasPrefix(rest[i:], `'\''`):
-				b.WriteByte('\'')
-				i += 3
-			case rest[i] == '\'':
-				return b.String(), rest[i+1:], true
-			default:
-				b.WriteByte(rest[i])
-			}
-		}
-		return "", "", false
-	}
-	exe, args, _ = strings.Cut(rest, " ")
-	return exe, args, exe != ""
+	argv, err = splitWords(rest, false)
+	return argv, false, err
 }
 
-// parsePowerShellWord 取出 PowerShell 命令的第一個字：單引號字串（路徑裡的單引號重複一次）或裸字，以及其後的參數。
-func parsePowerShellWord(rest string) (exe, args string, ok bool) {
-	if !strings.HasPrefix(rest, "'") {
-		exe, args, _ = strings.Cut(rest, " ")
-		return exe, args, exe != ""
-	}
-	var b strings.Builder
-	for i := 1; i < len(rest); i++ {
-		switch {
-		case strings.HasPrefix(rest[i:], "''"):
-			b.WriteByte('\'')
-			i++
-		case rest[i] == '\'':
-			return b.String(), rest[i+1:], true
-		default:
-			b.WriteByte(rest[i])
+// splitWords 依 shell 規則切字：單引號內全部照字面（PowerShell 的 ” 是一個單引號），
+// 雙引號內 POSIX 的反斜線可跳脫 " \ $ `，PowerShell 的跳脫字元是反引號；POSIX 引號外的反斜線跳脫下一個字元。
+// 任何引號沒有閉合就是語法錯誤。
+func splitWords(s string, ps bool) ([]string, error) {
+	var words []string
+	var cur strings.Builder
+	inWord := false
+	flush := func() {
+		if inWord {
+			words = append(words, cur.String())
+			cur.Reset()
+			inWord = false
 		}
 	}
-	return "", "", false
+	rs := []rune(s)
+	for i := 0; i < len(rs); i++ {
+		c := rs[i]
+		switch {
+		case c == ' ' || c == '\t' || c == '\n':
+			flush()
+		case c == '\'':
+			inWord = true
+			closed := false
+			for i++; i < len(rs); i++ {
+				if rs[i] == '\'' {
+					if ps && i+1 < len(rs) && rs[i+1] == '\'' {
+						cur.WriteRune('\'')
+						i++
+						continue
+					}
+					closed = true
+					break
+				}
+				cur.WriteRune(rs[i])
+			}
+			if !closed {
+				return nil, ErrHookSyntax
+			}
+		case c == '"':
+			inWord = true
+			closed := false
+			for i++; i < len(rs); i++ {
+				esc := '\\'
+				if ps {
+					esc = '`'
+				}
+				if rs[i] == esc && i+1 < len(rs) && (rs[i+1] == '"' || rs[i+1] == esc || rs[i+1] == '$' || (!ps && rs[i+1] == '`')) {
+					cur.WriteRune(rs[i+1])
+					i++
+					continue
+				}
+				if rs[i] == '"' {
+					closed = true
+					break
+				}
+				cur.WriteRune(rs[i])
+			}
+			if !closed {
+				return nil, ErrHookSyntax
+			}
+		case c == '\\' && !ps:
+			if i+1 >= len(rs) {
+				return nil, ErrHookSyntax // 結尾的反斜線後面沒有字元可跳脫
+			}
+			inWord = true
+			i++
+			cur.WriteRune(rs[i])
+		default:
+			inWord = true
+			cur.WriteRune(c)
+		}
+	}
+	flush()
+	return words, nil
 }
 
 func (o Options) codexHooks() []hookSpec {

@@ -94,8 +94,12 @@ func causeText(dropped string, err error) string {
 		return "stage2_parse_failed"
 	case dropped == "critic":
 		return "critic_failed"
-	case errors.Is(err, provider.ErrInvalidResponse):
-		return provider.ErrInvalidResponse.Error()
+	}
+	// provider 的錯誤只可能是固定類別或本機 CLI 的結束碼與名稱，不信任其他任何文字。
+	for _, known := range []error{provider.ErrInvalidResponse, provider.ErrInvalidURL, provider.ErrTimeout, provider.ErrTransport} {
+		if errors.Is(err, known) {
+			return known.Error()
+		}
 	}
 	return err.Error()
 }

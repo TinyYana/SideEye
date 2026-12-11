@@ -2,6 +2,7 @@ package setup
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -291,5 +292,46 @@ func TestResolveExecutableIsAbsolute(t *testing.T) {
 	}
 	if _, err := os.Stat(ResolveExecutable()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// ParseHook 完整切分 argv：尾端引號未閉合是語法錯誤，-- 之後或多餘的參數是結構錯誤，安裝時產生的命令全數通過。
+func TestParseHookFullArgvValidation(t *testing.T) {
+	for _, o := range []Options{
+		{Executable: "/opt/dev/My Tools/sideeye", GOOS: "linux"},
+		{Executable: "/opt/o'brien/sideeye", GOOS: "darwin"},
+		{Executable: `C:\Program Files\SideEye\sideeye.exe`, GOOS: "windows"},
+		{GOOS: "linux"},
+	} {
+		for _, specs := range [][]hookSpec{o.codexHooks(), o.claudeHooks()} {
+			for _, sp := range specs {
+				h, err := ParseHook(sp.Command)
+				if err != nil || h.Source == "" || h.Event == "" {
+					t.Errorf("安裝產生的命令應通過：%q → %+v %v", sp.Command, h, err)
+				}
+			}
+		}
+	}
+	base := Options{Executable: "/opt/dev/sideeye", GOOS: "linux"}.command(hostPOSIX, "emit --source codex --event stop")
+	for name, c := range map[string]struct {
+		cmd  string
+		want error
+	}{
+		"尾端單引號未閉合":         {base + " 'oops", ErrHookSyntax},
+		"尾端雙引號未閉合":         {base + ` "oops`, ErrHookSyntax},
+		"結尾反斜線":            {base + ` \`, ErrHookSyntax},
+		"旗標在 -- 之後":        {HookFormPrefix + " /opt/dev/sideeye emit -- --source codex --event stop", ErrHookStructure},
+		"事件在 -- 之後":        {HookFormPrefix + " /opt/dev/sideeye emit --source codex -- --event stop", ErrHookStructure},
+		"多餘尾段":             {base + " --extra x", ErrHookStructure},
+		"順序錯":              {HookFormPrefix + " /opt/dev/sideeye emit --event stop --source codex", ErrHookStructure},
+		"不是 emit":          {HookFormPrefix + " /opt/dev/sideeye doctor --source codex --event stop", ErrHookStructure},
+		"旗標值是旗標":           {HookFormPrefix + " /opt/dev/sideeye emit --source --event stop", ErrHookStructure},
+		"PowerShell 尾端未閉合": {Options{Executable: `C:\dev\sideeye.exe`, GOOS: "windows"}.command(hostPowerShell, "emit --source codex --event stop") + " 'oops", ErrHookSyntax},
+		"PowerShell 缺 &":   {HookFormPrefixPS + " 'C:\\dev\\sideeye.exe' emit --source codex --event stop", ErrHookStructure},
+		"不是 SideEye":       {"sideeye emit --source codex --event stop", ErrHookStructure},
+	} {
+		if _, err := ParseHook(c.cmd); !errors.Is(err, c.want) {
+			t.Errorf("%s：%q → %v，預期 %v", name, c.cmd, err, c.want)
+		}
 	}
 }
