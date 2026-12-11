@@ -15,7 +15,11 @@
   var KEEP_DIM = 512;
   var MAX_TONE = 60, MAX_RULES = 240, MAX_LINES = 3;
   var FACES = [['idle_open', '待機'], ['idle_blink', '眨眼'], ['talk_open', '說話'], ['side_eye', '側目'], ['curious', '好奇'], ['smug', '得意']];
-  var SENS = { conservative: '只攔重大盲點，其他不打擾', balanced: '預設節奏', proactive: '多提醒，每一則仍要有原文證據' };
+  var SENS = {
+    conservative: '只攔重大盲點，關閉日常回合點評',
+    balanced: '回合結束給一句點評，抓到真風險才亮提醒',
+    proactive: '回合結束給一句點評，並提早抓出潛在風險'
+  };
   var DEFAULTS = { skin: '2d', scale: 'standard', dock: 'right', tone: '', sens: 'balanced', rules: '' };
 
   var cfg = clone(DEFAULTS);
@@ -331,6 +335,7 @@
   SE.custom = {
     init: init,
     saveSkin: function (k) { cfg.skin = k === 'tui' ? 'tui' : '2d'; save(); },
+    sensitivity: function () { return cfg.sens; },
     // 自由對話帶給後端的設定；空值省略，後端另外驗證一次
     chatPrefs: function () {
       var out = { sensitivity: cfg.sens };

@@ -11,6 +11,7 @@ import (
 	"github.com/TinyYana/SideEye/internal/config"
 	"github.com/TinyYana/SideEye/internal/gui"
 	"github.com/TinyYana/SideEye/internal/ledger"
+	"github.com/TinyYana/SideEye/internal/observer"
 	"github.com/TinyYana/SideEye/internal/pet"
 	"github.com/TinyYana/SideEye/internal/pipeline"
 	"github.com/TinyYana/SideEye/internal/protocol"
@@ -24,6 +25,7 @@ type residentOpts struct {
 	socket      string
 	dbPath      string
 	reviewEvery int64
+	sensitivity string
 	gui         bool
 	character   string
 	notesDir    string
@@ -39,6 +41,7 @@ func parseResident(name string, defaultGUI bool, args []string, stderr io.Writer
 	fs.StringVar(&o.socket, "socket", "", "改用 UDS 路徑（預設綁 127.0.0.1 隨機埠）")
 	fs.StringVar(&o.dbPath, "db", config.Path("sideeye.db"), "SQLite 資料庫路徑")
 	fs.Int64Var(&o.reviewEvery, "review-every", pipeline.DefaultReviewEvery, "Stage 2 每幾步審查一次")
+	fs.StringVar(&o.sensitivity, "sensitivity", observer.SensitivityMid, "介入靈敏度：conservative（克制，關閉日常點評）、balanced（平衡，預設）、proactive（積極）")
 	fs.StringVar(&o.character, "character", "", "角色包目錄（預設與載入失敗皆使用內嵌預設角色包）")
 	fs.StringVar(&o.notesDir, "notes-dir", "", "歸檔匯出 Markdown 的目錄（預設為資料目錄下的 notes）")
 	fs.StringVar(&o.candidates, "regressions-dir", "", "誤報回歸候選的目錄（預設為資料目錄下的 regressions）")
@@ -54,6 +57,10 @@ func parseResident(name string, defaultGUI bool, args []string, stderr io.Writer
 	}
 	if *pet && *noGUI {
 		fmt.Fprintf(stderr, "sideeye %s: --pet 與 --no-gui 不能同時使用\n", name)
+		return o, 2
+	}
+	if _, err := observer.ParsePreferences(o.sensitivity, "", ""); err != nil {
+		fmt.Fprintf(stderr, "sideeye %s: --sensitivity 只接受 conservative、balanced 或 proactive\n", name)
 		return o, 2
 	}
 	o.gui = defaultGUI
@@ -74,13 +81,19 @@ type presenter interface {
 	Activity(session string, act pet.Activity)
 	// Notice 顯示約 3 秒自動消失的便箋（開場確認、doctor --ping）；glance 為 true 時同時側目。
 	Notice(text string, glance bool)
+	// Murmur 顯示約 4.5 秒自動淡出的回合結束角色碎念：無警告點、不可點開卡片。
+	Murmur(text string)
 }
 
-// 便箋文字。開場與連線確認各一句，其餘時候桌寵保持安靜。
+// 便箋文字。開場與連線確認保留活人搭檔口吻，其餘時候只在回合結束或真風險出聲。
 const (
-	noticeStartup = "我在右下角看著，有事會叫你"
-	noticePing    = "連線正常，我在右下角看著了"
+	noticeStartup = "就定位了，你先忙，它偷懶我會叫你"
+	noticePing    = "連上了，放它跑吧，有偷懶我會叫你"
 )
+
+func noticeSession(source string) string {
+	return "盯上 " + sourceName(source) + " 了，你忙你的"
+}
 
 // sourceName 是 session 來源在便箋裡的顯示名稱。
 func sourceName(source string) string {
@@ -113,6 +126,7 @@ func (l logPresenter) Present(c ledger.Card) {
 func (logPresenter) Observe(string, pet.Mood)      {}
 func (logPresenter) Activity(string, pet.Activity) {}
 func (l logPresenter) Notice(text string, _ bool)  { fmt.Fprintf(l.w, "sideeye: 通知：%s\n", text) }
+func (l logPresenter) Murmur(text string)          { fmt.Fprintf(l.w, "sideeye: 碎念：%s\n", text) }
 
 // syncWriter 序列化對同一個 io.Writer 的寫入。事件迴圈、ping 迴圈與桌寵回呼會同時寫 stderr，
 // 呼叫端傳進來的往往是不保證執行緒安全的普通 Writer（測試用的 bytes.Buffer 也一樣）。
@@ -129,8 +143,9 @@ func (s *syncWriter) Write(p []byte) (int, error) {
 
 // core 串接審查管線與帳本：回饋按鈕的四個出口都在這裡落地。
 type core struct {
-	p   *pipeline.Pipeline
-	led *ledger.Ledger
+	p     *pipeline.Pipeline
+	led   *ledger.Ledger
+	prefs observer.Preferences
 }
 
 // feedback 套用一次回饋。帳本成功後才改管線狀態，失敗時什麼都不動，使用者可以重試。
@@ -149,11 +164,16 @@ func (c *core) feedback(ctx context.Context, card ledger.Card, act ledger.Action
 	return nil
 }
 
-// dispatch 把一次事件的結果推給出口：先同步 mood，再顯示通過全部防線的訊號。
+// dispatch 把一次事件的結果推給出口：先同步 mood，再顯示通過全部防線的訊號；
+// 無真風險但回合結束有角色碎念時，透過 Murmur 顯示約 4.5 秒輕量氣泡。
 func dispatch(res pipeline.Result, pres presenter) {
 	pres.Observe(res.SessionID, res.Mood)
 	if res.Signal != nil {
 		pres.Present(ledger.Card{SessionID: res.SessionID, CWD: res.CWD, Signal: *res.Signal})
+		return
+	}
+	if res.Murmur != "" {
+		pres.Murmur(res.Murmur)
 	}
 }
 
@@ -200,6 +220,9 @@ func (c *core) eventLoop(ctx context.Context, events <-chan protocol.Event, pres
 		case ev := <-events:
 			if !seen[ev.SessionID] {
 				seen[ev.SessionID] = true
+				if !c.prefs.IsDefault() {
+					c.p.SetPreferences(ev.SessionID, c.prefs)
+				}
 				if n, err := c.led.ReviewEvery(ctx, ev.SessionID); err == nil && n != ledger.BackoffSteps[0] {
 					c.p.SetReviewEvery(ev.SessionID, n)
 				}
@@ -224,7 +247,7 @@ func (c *core) eventLoop(ctx context.Context, events <-chan protocol.Event, pres
 			}
 			if ev.Type == protocol.EventSessionStart && !res.Ignored && !greeted {
 				greeted = true
-				pres.Notice("連上 "+sourceName(ev.Source)+" 了，我在旁邊看著", false)
+				pres.Notice(noticeSession(ev.Source), false)
 			}
 			dispatch(res, pres)
 		}
@@ -287,7 +310,8 @@ func residentRun(ctx context.Context, o residentOpts, stderr io.Writer) int {
 	for _, t := range topics {
 		p.Suppress(t)
 	}
-	c := &core{p: p, led: led}
+	prefs, _ := observer.ParsePreferences(o.sensitivity, "", "")
+	c := &core{p: p, led: led, prefs: prefs}
 
 	s, err := server.Start(server.Options{RuntimePath: o.runtimePath, SocketPath: o.socket})
 	if err != nil {

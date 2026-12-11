@@ -129,6 +129,12 @@ func (a *App) Notice(text string, glance bool) {
 	a.do(func() { a.ctrl.Notice(text, glance, now) })
 }
 
+// Murmur 顯示一則約 4.5 秒自動淡出的日常回合角色碎念：無警告點、不可點開 Detail Card、不改 mood。
+func (a *App) Murmur(text string) {
+	now := time.Now()
+	a.do(func() { a.ctrl.Murmur(text, now) })
+}
+
 // do 在視窗就緒後執行 fn；就緒前的呼叫排隊，不丟事件。
 func (a *App) do(fn func()) {
 	a.mu.Lock()
@@ -351,10 +357,12 @@ func (a *App) petView(c *ui.Context) {
 				held = held || h
 			}
 			box.Children(func() {
-				// 語意標記點：高嚴重度改為方形，不只靠顏色區分（對齊 Detail Card 的標記）。
-				dot := ui.Box(c).Size(pet.BubbleDot, pet.BubbleDot).Shrink(0).Background(uiColor(b.Accent, dark, 1)).Radius(pet.BubbleDot / 2)
-				if b.Accent == pet.TokTomato9 {
-					dot.Radius(2)
+				// 語意標記點：日常角色碎念不帶警告點；高嚴重度改為方形，不只靠顏色區分（對齊 Detail Card 的標記）。
+				if b.Accent != "" {
+					dot := ui.Box(c).Size(pet.BubbleDot, pet.BubbleDot).Shrink(0).Background(uiColor(b.Accent, dark, 1)).Radius(pet.BubbleDot / 2)
+					if b.Accent == pet.TokTomato9 {
+						dot.Radius(2)
+					}
 				}
 				ui.Text(c, b.Text).FontSize(pet.BubbleFont).TextColor(uiColor(pet.TokBubbleText, dark, 1)).Grow(1).MaxLines(1).Ellipsis("…")
 			})

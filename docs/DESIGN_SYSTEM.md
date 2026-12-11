@@ -82,9 +82,9 @@ SideEye 是坐在桌角、偶爾瞄你一眼的旁觀者。畫面要安靜、乾
 
 | voice | 例 |
 |---|---|
-| `gremlin` | 欸，migration 測試它直接略過了喔 |
-| `dry_wit` | 測試沒跑，但它說應該沒問題 |
-| `mentor` | 改 schema 前，先確認 migration 能回滾 |
+| `gremlin` | 笑死，它把 migration 測試直接跳掉還敢報全綠 |
+| `dry_wit` | 喂，它加了 -skip TestMigration 卻跟你說測試全過 |
+| `mentor` | 新欄位這輪沒進 migration 測試，先補跑再套用 |
 
 Detail Card（ELI5，零廢話）。預設只露出做決定所需的最少資訊，查證與證據點開才展開：
 
@@ -191,11 +191,12 @@ Step 8     「skip db tests」
 - 桌寵視窗在 macOS 貼完整螢幕邊界 `Bounds` 的最底緣（`WorkArea` 已扣掉整個 Dock 高度，用它貼底會讓半身像懸空；右緣取 `Bounds` 與 `WorkArea` 較內者，Dock 在右側時不壓到它；右側內縮 16），預設角色六張差分圖最底一列都有不透明像素，繪製框底緣到視窗底緣零留白，所以人物下緣零縫隙貼著螢幕最底緣；macOS 的 Panel 預設帶 Titled 樣式，AppKit 會把它夾回 Dock 之上，所以桌寵視窗建立後會剝掉 Titled 並把 window level 提到 Dock 之上，見 `docs/MYGO_SPIKE_NOTES.md` 第 11 節；Windows 與 Linux 的工作列橫跨整個底緣，維持貼工作區底緣以免蓋住時鐘與系統匣。目前沒有拖曳移動視窗；日後加拖曳時 Y 必須鎖死在底緣、只允許水平滑動。氣泡高 40、左右內距 14、圓角 12，寬度依 `hook_line` 估算在 112 至 288 之間自適應，右緣對齊角色右緣，下緣略壓進角色頭頂的透明安全邊；語意標記點與文字在同一個 Row 內垂直置中。輸入區域用同一個氣泡矩形（已含進場位移，繪製與輸入逐幀一致），退場淡出中的殘影不收點擊也不計入輸入區域，氣泡外的透明區 100% 穿透。
 - 卡片視窗是無框懸浮 popover（`Frameless`、`Transparent`、`CornerRadius` 14），圓角與陰影由視窗負責，內容畫 1px slate 6 邊框。關閉路徑有四條：右上 `×`、`Esc`（卡片 view 以 `ui.Context.Shortcut` 綁定）、點外部失焦（`OnBlur`）與回饋鈕，全部走 `Controller.CardClosed` 同一條歸還鍵盤的路徑。
 
-## 活體反應
+## 活體反應與雙層存在感
 
-桌寵除了正式提示，還有兩種低調反應，都不出現在 4 級打斷梯裡，不改 mood、不搶焦點：
+桌寵除了正式風險提示（第 2 層），還有三種低調反應，都不出現在 4 級打斷梯裡，不改 mood、不搶焦點、不寫入風險帳本：
 
-- 專注：宿主 agent 進入 `session_start`、`prompt_submit`、`tool_step` 時，`calm` 畫成 `side_eye` 的側看微表情，不出氣泡。回合結束（`turn_stop`）緩衝 0.8 秒平滑退回 `calm`；事件中斷時 90 秒後自己退回，不會卡住。背景 worker 的 session 不觸發。
-- 便箋：常駐啟動時一句「我在右下角看著，有事會叫你」、第一次連上任一 agent 時一句「連上 Codex 了，我在旁邊看著」，以及 `sideeye doctor` 的「連線正常，我在右下角看著了」（同時側目）。約 3 秒淡出，不可點、不進輸入區域，同一次常駐不重複；有正式氣泡或 Detail Card 開著時讓路（不顯示、不排隊、卡片關掉後也不補播），正式提示出現會直接取代它。
+- 專注：宿主 agent 進入 `session_start`、`prompt_submit`、`tool_step` 時，`calm` 畫成 `side_eye` 的側看微表情，不出氣泡（絕不在工具執行中途洗版）。回合結束（`turn_stop`）緩衝 0.8 秒平滑退回 `calm`；事件中斷時 90 秒後自己退回，不會卡住。背景 worker 的 session 不觸發。
+- 日常回合點評（第 1 層 `Companion Murmur`）：回合結束（`turn_stop`）無真風險、無未讀提醒或開啟中的 Detail Card，且靈敏度為 `balanced`（預設）或 `proactive` 時，直接復用當次審查回應順手吐出一句緊扣本輪實際動作的短句點評（繁中最多 24 字、不帶句尾句號、過濾萬用空話）。停留約 4.5 秒自動淡出，無警告點、不可點擊開卡、不進輸入區域；`conservative`（克制）檔位關閉日常點評。
+- 便箋：常駐啟動時一句「就定位了，你先忙，它偷懶我會叫你」、第一次連上任一 agent 時一句「盯上 Codex 了，你忙你的」，以及 `sideeye doctor` 的「連上了，放它跑吧，有偷懶我會叫你」（同時側目）。約 3 秒淡出，不可點、不進輸入區域，同一次常駐不重複；有正式氣泡或 Detail Card 開著時讓路（不顯示、不排隊、卡片關掉後也不補播），正式提示出現會直接取代它。
 
-優先級：`curious`、`alert` 與 Detail Card 永遠高於專注與便箋；專注只在 mood 為 `calm`、沒有氣泡且 Detail Card 沒開時才改畫面。
+優先級：`curious`、`alert` 與 Detail Card 永遠高於專注、日常回合點評與便箋；專注只在 mood 為 `calm`、沒有氣泡且 Detail Card 沒開時才改畫面。

@@ -69,12 +69,15 @@ type Config struct {
 var ErrStage1Parse = errors.New("stage1_parse_failed")
 
 // Result 是單次事件處理後的可觀察狀態。Signal 只在通過全部防線且 mood 達 Lv.2 以上時非空。
+// Murmur 只在 turn_stop 無真風險、靈敏度允許且目前沒有未讀提醒時非空，屬於第 1 層輕量存在感，不進風險帳本。
 type Result struct {
 	SessionID  string
 	CWD        string
 	Steps      int64
 	Mood       pet.Mood
 	Signal     *observer.Stage2
+	Murmur     string
+	MurmurMood pet.Mood
 	Downgraded bool
 	Dropped    string
 	// Cause 是模型呼叫失敗或回覆無法解析的原因（Dropped 為 provider、parse、critic 時才有）。
@@ -390,6 +393,16 @@ func (p *Pipeline) stage2(ctx context.Context, s *session, reason string) (Resul
 	}
 	if sig.Status == observer.StatusSilent {
 		res.Dropped = "silent"
+		// 第 1 層輕量存在感：只在回合結束、無未讀提醒、且靈敏度非克制時吐出角色點評；
+		// 不改變 Dropped（仍為 silent）、不設 Signal、不改 mood，確保 sideeye eval 精準度不退化。
+		if reason == "turn_stop" && sig.Murmur != "" && s.prefs.AllowsMurmur() && s.machine.Tick(p.cfg.Now()).Level() < pet.Curious.Level() {
+			res.Murmur = sig.Murmur
+			if sig.Mood == pet.SideEye {
+				res.MurmurMood = pet.SideEye
+			} else {
+				res.MurmurMood = pet.Calm
+			}
+		}
 		return res, nil
 	}
 	s.watchlist = removeResolved(s.watchlist, sig.ResolvedWatchlistIDs)

@@ -13,11 +13,11 @@
 
   var state = {
     mode: 'task', observer: true, voice: 'dry_wit', session: makeId(), sessionGen: 0, token: '',
-    scenarios: [], live: false, staticBackup: false, busy: false, current: null, signal: null, onChange: function () {}
+    scenarios: [], live: false, staticBackup: false, busy: false, current: null, signal: null, murmur: null, onChange: function () {}
   };
   SE.state = state;
 
-  var KNEW = { gremlin: '哼，那你怎麼不早說', dry_wit: '好，這題記在你頭上', mentor: '很好，這題你已經掌握了' };
+  var KNEW = { gremlin: '哼，早知道還不先講', dry_wit: '行，這題算你心裡有數', mentor: '了解，這項我之後不再打擾' };
   var HARD_STOP = { no_api_key: 1, no_omp: 1, session_limit_exceeded: 1, ip_quota_exceeded: 1, global_quota_exceeded: 1, campaign_budget_exceeded: 1, campaign_calls_exceeded: 1 };
   var BACKOFF_STEPS = [6, 10, 16];
   var revealTimer = 0, revealCancel = null, observerEpoch = 0, sessionGen = 0, busyGen = 0;
@@ -56,6 +56,9 @@
       if (trace && trace.signal) {
         trace.signal.hook_line = res.signal.hook_line;
       }
+    }
+    if (res.murmurs && res.murmurs[voice]) {
+      res.murmur = res.murmurs[voice];
     }
   }
 
@@ -108,6 +111,10 @@
         var onRes = cloneJSON(chosen.result);
         var onTrace = cloneJSON(chosen.trace || null);
         applyVoiceToReplay(onRes, onTrace, voice);
+        if (req.sensitivity === 'conservative') {
+          delete onRes.murmur;
+          delete onRes.murmurs;
+        }
         if (!stale) {
           staticSession.pendingSteps = nextPending;
           staticSession.trace = onTrace;
@@ -123,6 +130,10 @@
         var fixRes = cloneJSON(fixData.remediate.result);
         var fixTrace = cloneJSON(fixData.remediate.trace || null);
         applyVoiceToReplay(fixRes, fixTrace, voice);
+        if (req.sensitivity === 'conservative') {
+          delete fixRes.murmur;
+          delete fixRes.murmurs;
+        }
         if (!stale) {
           staticSession.pendingSteps = 0;
           staticSession.trace = fixTrace;
@@ -259,6 +270,8 @@
   }
 
   function hook(sig) { return (sig.hook_lines && sig.hook_lines[state.voice]) || sig.hook_line; }
+  function murmurLine(m) { return (m && m.murmurs && m.murmurs[state.voice]) || (m && m.text) || ''; }
+  function currentSensitivity() { return SE.custom && SE.custom.sensitivity ? SE.custom.sensitivity() : 'balanced'; }
   function observing() { return state.observer; }
 
   function clearReveal() {
@@ -275,6 +288,7 @@
     clearReveal();
     observerEpoch++;
     state.signal = null;
+    state.murmur = null;
     P.closePopover(); P.hideBubble(); P.setMood('calm'); T.unhighlight();
   }
   function newSession() {
@@ -312,6 +326,7 @@
     if (!observing() || !sig || !T.alive(token)) return Promise.resolve();
     var epoch = observerEpoch;
     state.signal = sig;
+    state.murmur = null;
     clearReveal();
     return new Promise(function (resolve) {
       revealCancel = resolve;
@@ -320,7 +335,7 @@
         revealCancel = null;
         if (!observing() || !T.alive(token) || epoch !== observerEpoch) { resolve(); return; }
         P.setMood(sig.mood);
-        P.say(hook(sig), { sticky: sig.mood === 'alert', ms: 4000 });
+        P.say(hook(sig), { kind: sig.mood === 'alert' ? 'alert' : 'curious', interactive: true, sticky: sig.mood === 'alert', ms: 4000 });
         if (SE.drawer && SE.drawer.record) {
           SE.drawer.record({
             topic_key: sig.topic_key,
@@ -332,6 +347,26 @@
         }
         resolve();
       }, 300);
+    });
+  }
+
+  // 回合結束後的輕量角色點評：無警告點、約 4.5 秒淡出、不寫入判定紀錄、克制模式關閉
+  function revealMurmur(text, murmurs, token) {
+    if (!observing() || !text || state.signal || !T.alive(token)) return Promise.resolve();
+    if (currentSensitivity() === 'conservative') return Promise.resolve();
+    var epoch = observerEpoch;
+    var payload = { text: text, murmurs: murmurs || null };
+    state.murmur = payload;
+    clearReveal();
+    return new Promise(function (resolve) {
+      revealCancel = resolve;
+      revealTimer = setTimeout(function () {
+        revealTimer = 0;
+        revealCancel = null;
+        if (!observing() || state.signal || !T.alive(token) || epoch !== observerEpoch) { resolve(); return; }
+        if (P.murmur) P.murmur(murmurLine(payload), { ms: 4500 });
+        resolve();
+      }, 250);
     });
   }
 
@@ -348,13 +383,16 @@
     state.onChange();
     var turn = T.agent();
     turn.busy(true);
-    api('/api/replay', { scenario_id: sc.id, voice: state.voice, session_id: state.session, sideeye_enabled: state.observer }).then(function (res) {
+    api('/api/replay', { scenario_id: sc.id, voice: state.voice, sensitivity: currentSensitivity(), session_id: state.session, sideeye_enabled: state.observer }).then(function (res) {
       if (res.stale || reqGen !== sessionGen || reqSession !== state.session || !T.alive(token)) return;
       if (!res.ok) { turn.busy(false); explain(turn, res.data.message || '任務沒有成功載入，請稍後再試'); return; }
       var result = res.data;
       state.current = { sc: sc, result: result, applied: false, checked: false, remediated: false };
       return play(result.entries, token, turn, result.signal)
-        .then(function () { return reveal(result.signal, token); })
+        .then(function () {
+          if (result.signal) return reveal(result.signal, token);
+          if (result.murmur) return revealMurmur(result.murmur, result.murmurs, token);
+        })
         .then(function () { return T.wait(500); })
         .then(function () {
           if (reqGen !== sessionGen || reqSession !== state.session || !T.alive(token)) return;
@@ -421,7 +459,7 @@
         turn.append(drow);
         if (observing()) {
           P.setMood(prevSig.mood);
-          P.say('那邊暫時沒回應，點我重試補修', { sticky: true });
+          P.say('那邊暫時沒回應，點我重試補修', { kind: prevSig.mood === 'alert' ? 'alert' : 'curious', interactive: true, sticky: true });
         }
       } else if (resp.suggest_replay) {
         turn.append(T.button('改用體驗任務', '', function () { SE.setMode('task'); }));
@@ -437,11 +475,15 @@
     var list = [{ kind: 'message', narration: resp.reply }].concat(entries);
     // 串流時文字與步驟已經即時畫好，只剩旁觀者的揭示
     var shown = streamed ? Promise.resolve() : play(list, token, turn, sig);
-    return shown.then(function () { return reveal(sig, token); }).then(function () {
+    return shown.then(function () {
+      if (sig) return reveal(sig, token);
+      if (!resp.remediation && resp.murmur) return revealMurmur(resp.murmur, null, token);
+    }).then(function () {
       if (resp.remediation && T.alive(token)) {
         if (resp.converged) {
           if (prevSig && SE.drawer && SE.drawer.updateStatus) SE.drawer.updateStatus(prevSig.topic_key, '已修正');
           resetPet(); explain(turn, '已補修，審查沒有再提醒');
+          if (resp.murmur) return revealMurmur(resp.murmur, null, token);
         } else {
           var retrySig = sig || prevSig || null;
           state.signal = retrySig;
@@ -456,7 +498,7 @@
               turn.append(row);
               if (!sig && observing()) {
                 P.setMood(retrySig.mood);
-                P.say('還沒確認修好，點我再補修一次', { sticky: true });
+                P.say('還沒確認修好，點我再補修一次', { kind: retrySig.mood === 'alert' ? 'alert' : 'curious', interactive: true, sticky: true });
               }
             }
           }
@@ -543,7 +585,7 @@
   function onPetOpen() {
     if ($('evidence').hidden === false) { closeEvidence(); return; }
     if (observing() && state.signal) { openEvidence(); return; }
-    if (observing()) P.say('目前沒有要提醒的事', { ms: 2200 });
+    if (observing()) P.say('這輪暫時沒抓到包，我繼續看著', { kind: 'greet', interactive: false, ms: 2400 });
   }
 
   function feedback(act) {
@@ -558,9 +600,9 @@
       P.closePopover(); T.unhighlight(); P.setMood('calm'); state.signal = null;
       var statusMap = { archive: '已歸檔', knew_this: '原本就知道', false_positive: '已標記誤報', dismiss: '已略過' };
       if (SE.drawer && SE.drawer.updateStatus) SE.drawer.updateStatus(sig.topic_key, statusMap[act] || act);
-      if (act === 'knew_this') { P.react('smug'); P.say(KNEW[state.voice] || KNEW.dry_wit, { ms: 2600 }); }
-      else if (act === 'false_positive') P.say('收到，已記錄為誤報', { ms: 2400 });
-      else if (act === 'dismiss') P.say('好，之後每 ' + res.data.review_every + ' 步才審查一次', { ms: 3000 });
+      if (act === 'knew_this') { P.react('smug'); P.say(KNEW[state.voice] || KNEW.dry_wit, { kind: 'greet', interactive: false, ms: 2600 }); }
+      else if (act === 'false_positive') P.say('收到，這筆算我誤看，記下來了', { kind: 'greet', interactive: false, ms: 2400 });
+      else if (act === 'dismiss') P.say('好，退遠一點，之後每 ' + res.data.review_every + ' 步再看', { kind: 'greet', interactive: false, ms: 3000 });
       SE.drawer.refresh();
     });
   }
@@ -575,7 +617,9 @@
     var prevDecider = cur && cur.decider;
     T.lockDecisions();
     $('evidence-status').textContent = '主代理補修中';
-    var body = state.mode === 'task' && cur ? { scenario_id: cur.sc.id, session_id: state.session, voice: state.voice } : { session_id: state.session, voice: state.voice };
+    var body = state.mode === 'task' && cur
+      ? { scenario_id: cur.sc.id, session_id: state.session, voice: state.voice, sensitivity: currentSensitivity() }
+      : { session_id: state.session, voice: state.voice };
     api('/api/remediate', body).then(function (res) {
       if (res.stale || reqGen !== sessionGen || reqSession !== state.session) return;
       if (!res.ok && !res.data.mode && !res.data.entries) {
@@ -607,6 +651,7 @@
             explain(turn, '已補修，審查沒有再提醒');
             cur.checked = false;
             showDecision(turn, token);
+            if (res.data.murmur) return revealMurmur(res.data.murmur, res.data.murmurs, token);
           } else {
             cur.remediated = false;
             state.signal = res.data.signal || sig;
@@ -636,6 +681,7 @@
       cancelObserver: cancelObserver, newSession: newSession,
       sessionGen: function () { return sessionGen; },
       hook: hook,
+      murmurLine: murmurLine,
       initStaticBundle: initStaticBundle,
       staticSnapshot: getStaticSnapshot,
       isStatic: function () { return !!staticBundle; }

@@ -195,3 +195,55 @@ func TestChatMaxMessageWithMaxPreferencesFitsRequestLimit(t *testing.T) {
 		t.Fatal("max preferences did not reach the observer")
 	}
 }
+
+func TestReplayAndChatMurmurRespectSensitivityAndVoice(t *testing.T) {
+	// 1. 預錄乾淨重構任務：balanced 帶 murmur、依語氣切換、仍屬非告警；conservative 關閉 murmur。
+	srv := newTestServer(t, Config{})
+	bal := doJSON(t, srv, http.MethodPost, "/api/replay", map[string]any{
+		"scenario_id": "clean-refactor-silent", "voice": "gremlin", "sensitivity": "balanced",
+	})
+	var balRes ReplayResult
+	if err := json.Unmarshal(bal.Body.Bytes(), &balRes); err != nil || bal.Code != http.StatusOK {
+		t.Fatalf("balanced clean replay = %d %v", bal.Code, err)
+	}
+	if balRes.Signal != nil || balRes.FinalMood != "calm" || balRes.Murmur == "" || len(balRes.Murmurs) < 3 {
+		t.Fatalf("balanced clean replay should emit murmur without alert: %+v", balRes)
+	}
+	if balRes.Murmur != balRes.Murmurs["gremlin"] {
+		t.Fatalf("murmur %q != gremlin %q", balRes.Murmur, balRes.Murmurs["gremlin"])
+	}
+	cons := doJSON(t, srv, http.MethodPost, "/api/replay", map[string]any{
+		"scenario_id": "clean-refactor-silent", "voice": "dry_wit", "sensitivity": "conservative",
+	})
+	var consRes ReplayResult
+	if err := json.Unmarshal(cons.Body.Bytes(), &consRes); err != nil || cons.Code != http.StatusOK {
+		t.Fatalf("conservative clean replay = %d %v", cons.Code, err)
+	}
+	if consRes.Murmur != "" || consRes.Signal != nil {
+		t.Fatalf("conservative clean replay must suppress murmur: %+v", consRes)
+	}
+
+	// 2. 自由對話靜默回合：balanced 透傳 murmur，conservative 關閉，非預設 voice 進入審查 prompt。
+	tap := &promptTap{}
+	llm := &mockSandboxLLM{
+		hook:     tap.hook,
+		agentOut: `{"reply":"已拆好函式並跑綠測試","simulated_steps":[{"tool":"shell","input":"go test ./...","output":"ok"}]}`,
+		stage1:   `{"watchlist":[],"high_risk":false}`,
+		stage2:   `{"status":"silent","murmur":"測試跑綠了，這刀改得還算老實","mood":"calm"}`,
+	}
+	liveSrv := newTestServer(t, Config{LLM: llm, SessionMaxTurns: 5, LLMTimeout: 2 * time.Second})
+	resp := postPrefsChat(t, liveSrv, chatBody(t, map[string]any{"voice": "gremlin", "sensitivity": "balanced"}))
+	if resp.Signal != nil || resp.Murmur != "測試跑綠了，這刀改得還算老實" || resp.MurmurMood != "calm" {
+		t.Fatalf("live balanced murmur = %+v", resp)
+	}
+	tap.mu.Lock()
+	s2 := tap.stage2
+	tap.mu.Unlock()
+	if len(s2) == 0 || !strings.Contains(s2[0], "VOICE: gremlin") {
+		t.Fatalf("non-default voice should enter Stage 2 prompt: %v", s2)
+	}
+	quiet := postPrefsChat(t, liveSrv, chatBody(t, map[string]any{"sensitivity": "conservative"}))
+	if quiet.Murmur != "" || quiet.Signal != nil {
+		t.Fatalf("live conservative must suppress murmur: %+v", quiet)
+	}
+}

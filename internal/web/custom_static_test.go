@@ -607,7 +607,7 @@ assert.strictEqual(doc.documentElement.dataset.sheet, undefined);
 // 顯示中切換停靠側也立刻改寫，不留角色已在左邊、氣泡還寫「右下角」的狀態。
 func TestPetGreetingFollowsDockHeadlessDOM(t *testing.T) {
 	app := readWeb(t, "app.js")
-	for _, want := range []string{"我在右下角看著，有事會叫你", "corner: true"} {
+	for _, want := range []string{"我在右下角就位了，放它跑吧，出包我會叫你", "corner: true"} {
 		if !strings.Contains(app, want) {
 			t.Errorf("app.js greeting missing %q", want)
 		}
@@ -687,20 +687,29 @@ const SE = sandbox.window.SE;
 
 SE.pet.init({});
 SE.pet.setDock('left');
-SE.pet.say('我在右下角看著，有事會叫你', { ms: 4800, corner: true });
+SE.pet.say('我在右下角就位了，放它跑吧，出包我會叫你', { ms: 4800, corner: true, kind: 'greet', interactive: false });
 assert.strictEqual(bubble.hidden, false);
-assert.strictEqual(bubbleText.textContent, '我在左下角看著，有事會叫你', 'left dock greeting must say 左下角');
+assert.strictEqual(bubbleText.textContent, '我在左下角就位了，放它跑吧，出包我會叫你', 'left dock greeting must say 左下角');
 
 SE.pet.setDock('right');
-assert.strictEqual(bubbleText.textContent, '我在右下角看著，有事會叫你', 'switching while visible must rewrite the greeting');
+assert.strictEqual(bubbleText.textContent, '我在右下角就位了，放它跑吧，出包我會叫你', 'switching while visible must rewrite the greeting');
+
+// 日常回合點評（murmur）不可互動、無警告點，且有未讀 alert 時讓路
+SE.pet.hideBubble();
+assert.strictEqual(SE.pet.murmur('只順了結構沒偷改行為，race 也跑綠了'), true);
+assert.strictEqual(bubble.dataset.kind, 'murmur');
+assert.strictEqual(bubble.dataset.interactive, 'false');
+SE.pet.setMood('alert');
+assert.strictEqual(SE.pet.murmur('不該蓋過警告'), false, 'murmur must yield to active alert');
+SE.pet.setMood('calm');
 
 // 不是開場氣泡的提示不跟著換邊改字
-SE.pet.say('先停一下，這裡有問題', { ms: 4000 });
+SE.pet.say('先別套用，它剛把檢查關了', { ms: 4000, kind: 'alert', interactive: true });
 SE.pet.setDock('left');
-assert.strictEqual(bubbleText.textContent, '先停一下，這裡有問題');
+assert.strictEqual(bubbleText.textContent, '先別套用，它剛把檢查關了');
 
 SE.pet.hideBubble();
-SE.pet.say('我在右下角看著，有事會叫你', { ms: 4800, corner: true });
+SE.pet.say('我在右下角就位了，放它跑吧，出包我會叫你', { ms: 4800, corner: true, kind: 'greet', interactive: false });
 SE.pet.hideBubble();
 SE.pet.setDock('right');
 assert.strictEqual(bubbleText.textContent, '', 'hidden bubble must stay empty after switching dock');

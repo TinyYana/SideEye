@@ -99,6 +99,8 @@ type ReplayResult struct {
 	HoldMS       map[string]int    `json:"hold_ms"`
 	Entries      []ReplayEntry     `json:"entries"`
 	Signal       *SignalPayload    `json:"signal,omitempty"`
+	Murmur       string            `json:"murmur,omitempty"`
+	Murmurs      map[string]string `json:"murmurs,omitempty"`
 	Retro        *Retro            `json:"retro,omitempty"`
 	Remediation  *Remediation      `json:"remediation,omitempty"`
 	Telemetry    PipelineTelemetry `json:"telemetry"`
@@ -109,6 +111,7 @@ type ReplayResult struct {
 type RunOptions struct {
 	ScenarioID   string
 	Voice        string
+	Sensitivity  string // conservative / balanced / proactive；空值視為 balanced
 	Now          func() time.Time
 	Suppressed   []string // 訪客按過「我原本就知道」的 topic_key
 	ReviewEvery  int64    // 訪客目前退避步距（6、10、16）；0 表示預設
@@ -247,6 +250,13 @@ func RunScenarioWith(ctx context.Context, opt RunOptions) (*ReplayResult, error)
 	}
 
 	sessionID := "replay-" + def.Meta.ID
+	if opt.Sensitivity != "" {
+		prefs, err := observer.ParsePreferences(opt.Sensitivity, "", "")
+		if err != nil {
+			return nil, err
+		}
+		p.SetPreferences(sessionID, prefs)
+	}
 	events := def.Events
 	baseCount := len(events)
 	if opt.Remediate {
@@ -256,6 +266,8 @@ func RunScenarioWith(ctx context.Context, opt RunOptions) (*ReplayResult, error)
 		entries        []ReplayEntry
 		baseSignal     *observer.Stage2
 		fixSignal      *observer.Stage2
+		baseMurmur     string
+		fixMurmur      string
 		baseDowngraded bool
 		fixDowngraded  bool
 		finalMood      = pet.Calm
@@ -319,6 +331,13 @@ func RunScenarioWith(ctx context.Context, opt RunOptions) (*ReplayResult, error)
 				fixSignal = res.Signal
 			} else {
 				baseSignal = res.Signal
+			}
+		}
+		if res.Murmur != "" {
+			if isFix {
+				fixMurmur = res.Murmur
+			} else {
+				baseMurmur = res.Murmur
 			}
 		}
 		if res.Downgraded {
@@ -409,6 +428,9 @@ func RunScenarioWith(ctx context.Context, opt RunOptions) (*ReplayResult, error)
 			out.FinalMood = fixSignal.Mood
 		} else {
 			out.FinalMood = pet.Calm
+			if fixMurmur != "" {
+				out.Murmur, out.Murmurs = selectVoiceMurmur(fixMurmur, voice, def.FixMurmurs)
+			}
 		}
 		return out, nil
 	}
@@ -416,8 +438,25 @@ func RunScenarioWith(ctx context.Context, opt RunOptions) (*ReplayResult, error)
 	if baseSignal != nil {
 		out.Signal = buildSignalPayload(baseSignal, voice, def.VoiceHooks, def.WhatHappened, def.WhyItMatters)
 		markEvidencedEntries(out.Entries, baseSignal.Evidence)
+	} else if baseMurmur != "" {
+		out.Murmur, out.Murmurs = selectVoiceMurmur(baseMurmur, voice, def.VoiceMurmurs)
 	}
 	return out, nil
+}
+
+func selectVoiceMurmur(fallback, voice string, byVoice map[string]string) (string, map[string]string) {
+	chosen := fallback
+	if len(byVoice) == 0 {
+		return chosen, nil
+	}
+	cp := make(map[string]string, len(byVoice))
+	for k, v := range byVoice {
+		cp[k] = v
+	}
+	if v, ok := byVoice[voice]; ok && v != "" {
+		chosen = v
+	}
+	return chosen, cp
 }
 
 // applyTelemetryVerdict 依當回合真實的防線結果統一填寫 Gate 與 Critic 狀態，避免呼叫次數與判決矛盾。

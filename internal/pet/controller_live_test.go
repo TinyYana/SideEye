@@ -188,3 +188,28 @@ func TestOpenCardBlocksNoticeAndWorkingGlance(t *testing.T) {
 		t.Fatal("卡片關閉後便箋恢復顯示")
 	}
 }
+
+func TestMurmurAutoHidesWithoutDotAndYieldsToAlert(t *testing.T) {
+	h, spy := liveHarness()
+	h.c.Murmur("測試跑綠了，這刀改得還算老實", h.at(0))
+	v := h.c.Paint(h.at(time.Second), 0, 0, false)
+	if !v.Bubble.Visible || v.Bubble.Interactive || v.Bubble.Accent != "" || v.Bubble.Text != "測試跑綠了，這刀改得還算老實" {
+		t.Fatalf("murmur 應可見、無警告點且不可互動：%+v", v.Bubble)
+	}
+	if spy.last != Calm {
+		t.Fatalf("murmur 不應拉高 mood：%s", spy.last)
+	}
+	if h.c.Click(h.at(time.Second)) {
+		t.Fatal("點 murmur 不可開 Detail Card")
+	}
+	if v := h.c.Paint(h.at(MurmurHold+time.Millisecond), 0, 0, false); v.Bubble.Visible {
+		t.Fatalf("murmur 4.5s 後應自動淡出：%+v", v.Bubble)
+	}
+	// 有未讀 alert 時 murmur 讓路
+	h.c.Show(bubble(Alert), h.at(10*time.Second))
+	h.c.Murmur("不該蓋過警告", h.at(11*time.Second))
+	v = h.c.Paint(h.at(12*time.Second), 0, 0, false)
+	if v.Bubble.Text != "測試沒跑" || !v.Bubble.Interactive {
+		t.Fatalf("alert 期間 murmur 不可覆蓋：%+v", v.Bubble)
+	}
+}

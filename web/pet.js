@@ -20,7 +20,7 @@
 
   var st = { mood: 'calm', reaction: null, sleeping: false, blink: false, breath: 0, bounce: 0, mouth: 0, lookX: 0, lookY: 0, dt: 0.016 };
   var target = { x: 0, y: 0 };
-  var timers = { blinkAt: 0, blinkUntil: 0, bounceStart: -1, talkUntil: 0, hide: 0, react: 0 };
+  var timers = { blinkAt: 0, blinkUntil: 0, bounceStart: -1, talkUntil: 0, hide: 0, fade: 0, react: 0 };
   var last = 0, raf = 0, dirty = true;
   var dragging = false, suppressClick = false;
 
@@ -152,9 +152,13 @@
 
   function hideBubble() {
     clearTimeout(timers.hide);
+    clearTimeout(timers.fade);
     timers.talkUntil = 0;
     bubbleCorner = null;
     if (!bubble) return;
+    delete bubble.dataset.fading;
+    delete bubble.dataset.kind;
+    delete bubble.dataset.interactive;
     bubble.hidden = true;
     bubbleText.textContent = '';
   }
@@ -168,19 +172,42 @@
     if (st.sleeping || !bubble) return;
     opts = opts || {};
     clearTimeout(timers.hide);
+    clearTimeout(timers.fade);
+    var kind = opts.kind || (opts.sticky ? 'alert' : 'greet');
+    var interactive = opts.interactive !== undefined ? !!opts.interactive : (kind === 'alert' || kind === 'curious');
     bubbleCorner = opts.corner ? text : null;
+    bubble.dataset.kind = kind;
+    bubble.dataset.interactive = interactive ? 'true' : 'false';
+    delete bubble.dataset.fading;
     bubbleText.textContent = opts.corner ? cornerText(text) : text;
     bubble.hidden = !text || !popover.hidden;
     var talk = Math.max(800, Math.min(2400, text.length * 80));
     timers.talkUntil = now() + talk;
-    if (!opts.sticky) timers.hide = setTimeout(hideBubble, opts.ms || 4000);
+    if (!opts.sticky) {
+      var hold = opts.ms || 4000;
+      if (!reduce() && hold >= 600) {
+        timers.fade = setTimeout(function () { if (bubble && !bubble.hidden) bubble.dataset.fading = 'true'; }, hold - 180);
+      }
+      timers.hide = setTimeout(hideBubble, hold);
+    }
     dirty = true; schedule();
+  }
+
+  // 回合結束後的輕量角色點評：不亮警告點、不可點開證據彈窗、有未讀提醒或彈窗開著時讓路
+  function murmur(text, opts) {
+    if (st.sleeping || !bubble || !text) return false;
+    if (popover && !popover.hidden) return false;
+    if (RANK[st.mood] >= RANK.curious) return false;
+    if (!bubble.hidden && bubble.dataset.interactive === 'true') return false;
+    say(text, { kind: 'murmur', interactive: false, ms: (opts && opts.ms) || 4500 });
+    return true;
   }
 
   function setSleeping(on) {
     st.sleeping = !!on;
     if (on) {
       clearTimeout(timers.hide);
+      clearTimeout(timers.fade);
       clearTimeout(timers.react);
       timers.bounceStart = -1;
       timers.talkUntil = 0;
@@ -286,11 +313,11 @@
 
   // 試看表情：暫時喚醒桌寵展示一個狀態，結束後回到真實狀態（睡眠、提醒中的 mood）
   var LOOKS = {
-    idle: ['calm', '我在旁邊看著'],
-    think: ['calm', '等一下，我再看一眼'],
-    side_eye: ['side_eye', '嗯，這步有點怪'],
-    notice: ['curious', '這件事你可能想知道'],
-    alert: ['alert', '先停一下，這裡有問題']
+    idle: ['calm', '你先寫，我在角落看著', 'greet'],
+    think: ['calm', '等等，剛那段我再瞄一眼', 'murmur'],
+    side_eye: ['side_eye', '嗯，這步有點像偷吃步', 'murmur'],
+    notice: ['curious', '喂，這個改動你最好看一下', 'curious'],
+    alert: ['alert', '先別套用，它剛把檢查關了', 'alert']
   };
   function endPreview() {
     previewTimer = 0;
@@ -310,7 +337,7 @@
       setSleeping(false);
       st.reaction = null;
       setMood(LOOKS[kind][0]);
-      say(LOOKS[kind][1], { ms: 4200 });
+      say(LOOKS[kind][1], { kind: LOOKS[kind][2], interactive: false, ms: 4200 });
     } else {
       return;
     }
@@ -351,7 +378,10 @@
     root.hidden = false;
     setSleeping(st.sleeping);
     body.addEventListener('click', function () { if (!suppressClick) onOpen('pet'); });
-    bubbleText.addEventListener('click', function () { onOpen('bubble'); });
+    bubbleText.addEventListener('click', function () {
+      if (bubble && bubble.dataset.interactive === 'false') return;
+      onOpen('bubble');
+    });
     document.addEventListener('pointermove', onPointerMove, { passive: true });
     document.addEventListener('visibilitychange', function () { if (!document.hidden) { last = 0; schedule(); } });
     narrowMq.addEventListener('change', layout);
@@ -362,7 +392,7 @@
   }
 
   SE.pet = {
-    init: init, loadManifest: loadManifest, setSkin: setSkin, setMood: setMood, react: react, say: say, hideBubble: hideBubble,
+    init: init, loadManifest: loadManifest, setSkin: setSkin, setMood: setMood, react: react, say: say, murmur: murmur, hideBubble: hideBubble,
     setSleeping: setSleeping, openPopover: openPopover, closePopover: closePopover,
     setScale: setScale, setDock: setDock, setCustomImages: setCustomImages, preview: preview,
     mood: function () { return st.mood; },

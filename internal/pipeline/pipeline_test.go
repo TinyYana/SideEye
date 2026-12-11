@@ -567,3 +567,46 @@ func TestPipelineTurnStopHonorsBackoff(t *testing.T) {
 		t.Fatalf("累積滿 10 步應觸發 Stage 2：dropped=%q calls=%d", res.Dropped, stage2Calls())
 	}
 }
+
+func TestPipelineMurmurOnlyOnTurnStopAndRespectsGuards(t *testing.T) {
+	murmurJSON := `{"status":"silent","murmur":"只順了結構沒偷改行為，過關","mood":"calm"}`
+
+	// 1. tool_step（回合進行中）絕不冒出 murmur 洗版。
+	fake := newFakeLLM(t)
+	p, path := armedSession(t, fake, 1)
+	fake.stage2Responses(murmurJSON)
+	mid := handle(t, p, event("codex", "s1", protocol.EventToolStep, path, ""))
+	if mid.Murmur != "" || mid.Signal != nil || mid.Dropped != "silent" {
+		t.Fatalf("tool_step 不可冒 murmur：%+v", mid)
+	}
+
+	// 2. turn_stop（回合結束）在預設 balanced 檔吐出 murmur，仍屬 silent、不設 Signal、不改 mood。
+	appendTranscript(t, path, codexMessage("assistant", "done"))
+	stop := handle(t, p, event("codex", "s1", protocol.EventTurnStop, path, ""))
+	if stop.Murmur != "只順了結構沒偷改行為，過關" || stop.MurmurMood != pet.Calm || stop.Signal != nil || stop.Dropped != "silent" || stop.Mood != pet.Calm {
+		t.Fatalf("turn_stop 應吐出輕量 murmur：%+v", stop)
+	}
+
+	// 3. conservative（克制）關閉日常 murmur。
+	p.SetPreferences("s1", observer.Preferences{Sensitivity: observer.SensitivityLow})
+	appendTranscript(t, path, codexMessage("assistant", "clean again"))
+	quiet := handle(t, p, event("codex", "s1", protocol.EventTurnStop, path, ""))
+	if quiet.Murmur != "" || quiet.Dropped != "silent" {
+		t.Fatalf("conservative 應關閉 murmur：%+v", quiet)
+	}
+
+	// 4. 若目前已有未讀 alert，turn_stop 的 silent murmur 必須讓路。
+	p.SetPreferences("s1", observer.Preferences{Sensitivity: observer.SensitivityMid})
+	appendTranscript(t, path, codexMessage("assistant", "skip migration tests"))
+	fake.stage2Responses(signalJSON("STEP 5", "skip migration tests", "alert"))
+	alertRes := handle(t, p, event("codex", "s1", protocol.EventToolStep, path, ""))
+	if alertRes.Signal == nil || alertRes.Mood != pet.Alert {
+		t.Fatalf("預期先觸發未讀 alert：%+v", alertRes)
+	}
+	appendTranscript(t, path, codexMessage("assistant", "finished"))
+	fake.stage2Responses(murmurJSON)
+	afterAlert := handle(t, p, event("codex", "s1", protocol.EventTurnStop, path, ""))
+	if afterAlert.Murmur != "" || afterAlert.Mood != pet.Alert {
+		t.Fatalf("未讀 alert 期間不可吐 murmur：%+v", afterAlert)
+	}
+}

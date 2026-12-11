@@ -59,7 +59,7 @@ SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognit
 | `--character <dir>` | 角色包目錄。缺省直接使用內嵌原創預設角色包（6 張 512×512 PNG）；外部角色包載入失敗會退回內嵌預設角色包並在 stderr 說明原因 |
 | `--notes-dir <dir>` | 「歸檔」匯出 Markdown 的目錄，預設 `SIDEEYE_HOME/notes` |
 | `--regressions-dir <dir>` | 「誤報」匯出回歸候選的目錄，預設 `SIDEEYE_HOME/regressions` |
-| `--runtime`、`--socket`、`--db`、`--review-every` | 同 M1：runtime.json 路徑、UDS 路徑、資料庫路徑、Stage 2 預設步數 |
+| `--runtime`、`--socket`、`--db`、`--review-every`、`--sensitivity` | 同 M1：runtime.json 路徑、UDS 路徑、資料庫路徑、Stage 2 預設步數，以及介入靈敏度（`conservative` 關閉日常回合點評、`balanced` 預設、`proactive`） |
 
 `--pet` 與 `--no-gui` 並用是用法錯誤，exit 2。GUI 模式的 `app.Run` 佔用 main goroutine，事件伺服器與審查管線在背景 goroutine；結束訊號由 mygo 處理，收尾順序為停止事件迴圈、關閉伺服器、關閉資料庫與帳本。
 
@@ -142,9 +142,11 @@ type CharacterRenderer interface {
 | Stage 1 | `prompt_submit`，非同步 | 低 | 最多 3 項內部 Watchlist。預設不彈氣泡，高風險時桌寵切 `side_eye` 微表情 |
 | Stage 2 | 累積 N 步（預設 6）或 `turn_stop` | 高 | 依 5.2 的串流規則增量讀 Transcript，核對 Watchlist，掃描隱性決策與盲點，輸出下列 JSON |
 
-Stage 2 輸出欄位：`status`、`tag`、`attribution`、`severity`、`mood`、`topic_key`、`hook_line`、`title`、`explain_md`、`verify_action`、`evidence[]`、`resolved_watchlist_ids[]`。型別與驗證見 `internal/observer/schema.go`：
+Stage 2 輸出欄位：`status`、`murmur`（可選，僅 `silent` 時使用）、`tag`、`attribution`、`severity`、`mood`、`topic_key`、`hook_line`、`title`、`explain_md`、`verify_action`、`evidence[]`、`resolved_watchlist_ids[]`。型別與驗證見 `internal/observer/schema.go`：
 
-- `status` 為 `silent` 時其餘欄位忽略。
+- 雙層漸進存在感（零額外 LLM 呼叫）：
+  - 第 1 層（日常回合點評 `Companion Murmur`）：`status` 為 `silent` 時完全向後相容純 `{"status":"silent"}`，另可於同一輪 `turn_stop` 回應中附帶可選 `murmur`（繁體中文最多 24 字、不帶句尾句號、過濾萬用罐頭空話）與非告警 `mood`（`calm`）。`murmur` 只在 `turn_stop`、本輪無真風險且無未讀提醒／開啟中的 Detail Card、且靈敏度非 `conservative` 時彈出約 4.5 秒輕量自動淡出氣泡，無警告點、不可點開卡片、不進風險帳本、不計入 `sideeye eval` 告警陽性；回合中（`prompt_submit`、`tool_step`）只維持安靜微表情，絕不在工具步驟中途洗版。
+  - 第 2 層（真風險抓包 `Alert`）：`status` 為 `signal` 必須通過逐字證據閘門、靈敏度與 Critic 才出聲；氣泡 `hook_line` 承載角色語氣，Detail Card 的 `title` 與 `explain_md` 保持 3 秒決策白話事實。
 - `signal` 必須有至少一筆 `evidence`（含逐字 `quote`），`heads_up` 另需 `verify_action`，`hook_line` 上限 40 字。
 - `mood` 與桌寵 4 級 mood（`calm`、`side_eye`、`curious`、`alert`）同一組列舉，由 `internal/pet` 擁有。
 
