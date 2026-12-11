@@ -103,7 +103,7 @@ func TestLoadEnvFileRejectsLoosePermissions(t *testing.T) {
 			t.Errorf("%04o 應拒絕讀取，得到 %v", perm, got)
 		}
 		msg := warn.String()
-		if !strings.Contains(msg, "chmod 600 "+filepath.Join(dir, EnvFileName)) {
+		if !strings.Contains(msg, "chmod 600 ~/.sideeye/env") {
 			t.Errorf("%04o 的警告缺少 chmod 600 指引：%q", perm, msg)
 		}
 		if strings.Contains(msg, secretValue) {
@@ -186,5 +186,28 @@ func TestWebShellDoesNotDependOnConfig(t *testing.T) {
 		if dep == "github.com/TinyYana/SideEye/internal/config" {
 			t.Fatal("cmd/sideeye-web 不可引用 internal/config（會讓 Web 殼有機會讀到 ~/.sideeye/env）")
 		}
+	}
+}
+
+// SIDEEYE_HOME 指到一般檔案時，stat 會回 ENOTDIR 的 PathError；警告只能是固定文字，不帶原始 err 與實際路徑。
+func TestLoadEnvFileStatFailureNeverEchoesPathOrError(t *testing.T) {
+	const sentinel = "SENTINEL-HOME-FILE"
+	file := filepath.Join(t.TempDir(), sentinel)
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(file, EnvFileName)); err == nil || os.IsNotExist(err) || !strings.Contains(err.Error(), sentinel) {
+		t.Skipf("這個平台不會回傳含路徑的非 NotExist 錯誤：%v", err)
+	}
+	var warn bytes.Buffer
+	if got := LoadEnvFile(file, noEnv, &warn); got != nil {
+		t.Fatalf("got %v", got)
+	}
+	msg := warn.String()
+	if !strings.Contains(msg, "已忽略 ~/.sideeye/env：無法檢查檔案狀態") {
+		t.Errorf("應有固定診斷：%q", msg)
+	}
+	if strings.Contains(msg, sentinel) || strings.Contains(msg, "not a directory") || strings.Contains(msg, "lstat") {
+		t.Errorf("警告回顯了原始錯誤或路徑：%q", msg)
 	}
 }

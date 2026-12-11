@@ -591,3 +591,19 @@ func TestDoctorLLMProbeTempDirFailureNeverEchoesPath(t *testing.T) {
 		t.Fatalf("code=%d\n%s", code, out)
 	}
 }
+
+// SIDEEYE_HOME 是一般檔案時，doctor 的 stdout 與 stderr 都不得出現實際路徑或原始 PathError。
+func TestDoctorHomeIsFileNeverEchoesPath(t *testing.T) {
+	const sentinel = "SENTINEL-DOCTOR-HOME-FILE"
+	e := newDoctorEnv(t)
+	file := filepath.Join(t.TempDir(), sentinel)
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SIDEEYE_HOME", file)
+	var out, errb bytes.Buffer
+	run(append([]string{"doctor"}, append(e.flags, "--ping=false")...), strings.NewReader(""), &out, &errb)
+	if all := out.String() + errb.String(); strings.Contains(all, sentinel) {
+		t.Fatalf("doctor 輸出帶出實際路徑：\n%s", all)
+	}
+}
