@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -266,8 +267,8 @@ func TestCLIFailureIsRedacted(t *testing.T) {
 		t.Fatal("非 0 結束碼應失敗")
 	}
 	msg := err.Error()
-	if !strings.Contains(msg, "結束碼 3") || !strings.Contains(msg, "claude") {
-		t.Errorf("錯誤應含 CLI 名稱與結束碼：%q", msg)
+	if !errors.Is(err, ErrCLIExec) || msg != "cli_exec_error" {
+		t.Errorf("錯誤應只是固定類別 cli_exec_error：%q", msg)
 	}
 	for _, leak := range []string{"TOP-SECRET-STDERR", "TOP-SECRET-STDOUT", "token="} {
 		if strings.Contains(msg, leak) {
@@ -278,7 +279,7 @@ func TestCLIFailureIsRedacted(t *testing.T) {
 
 func TestCLIRejectsOversizeOutput(t *testing.T) {
 	_, err := helperCLI(t, CLIOmp, "big", "").Complete(context.Background(), Request{User: "U"})
-	if err == nil || !strings.Contains(err.Error(), "超過上限") {
+	if !errors.Is(err, ErrCLIOutput) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -342,5 +343,57 @@ func TestCLIEffortLoweredOnlyWhenFast(t *testing.T) {
 		if !hasSeq(cl.Args, "--effort="+c.want) {
 			t.Errorf("claude %s fast=%v 應為 --effort=%s：%v", c.effort, c.fast, c.want, cl.Args)
 		}
+	}
+}
+
+// 診斷輸出不得帶出使用者填的名稱：Name 可能是貼錯位置的金鑰。
+func TestNewCLIRejectsNameWithoutEchoing(t *testing.T) {
+	const sentinel = "sk-SENTINEL-CLI-NAME"
+	_, err := NewCLI(CLIConfig{Name: sentinel, Path: "/opt/dev/bin/x"})
+	if !errors.Is(err, ErrCLIInvalidName) {
+		t.Fatalf("err = %v", err)
+	}
+	if strings.Contains(err.Error(), sentinel) || strings.Contains(SafeCause(err), sentinel) {
+		t.Fatalf("錯誤回顯了名稱：%v", err)
+	}
+}
+
+// 暫存目錄建立失敗時，os.MkdirTemp 的 PathError 會帶 TMPDIR；錯誤只能是固定類別。
+func TestCLITempDirFailureNeverEchoesPath(t *testing.T) {
+	const sentinel = "SENTINEL-TMPDIR-LEAK"
+	bad := filepath.Join(t.TempDir(), sentinel, "missing")
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, bad)
+	}
+	if _, probe := os.MkdirTemp("", "se-cli-*"); probe == nil || !strings.Contains(probe.Error(), sentinel) {
+		t.Skipf("這個平台的 MkdirTemp 不使用 TMPDIR，無法重現 PathError：%v", probe)
+	}
+	p, err := NewCLI(CLIConfig{Name: CLIOmp, Path: "/opt/dev/bin/omp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = p.Complete(context.Background(), Request{User: "U"})
+	if !errors.Is(err, ErrCLITempDir) {
+		t.Fatalf("err = %v", err)
+	}
+	if strings.Contains(err.Error(), sentinel) || strings.Contains(SafeCause(err), sentinel) {
+		t.Fatalf("錯誤回顯了暫存路徑：%v", err)
+	}
+}
+
+// 白名單以外的錯誤（含路徑、使用者輸入、輸出）一律落到 provider_error；已知類別即使被包裝也只回固定字串。
+func TestSafeCauseOnlyAllowlist(t *testing.T) {
+	const sentinel = "SENTINEL-UNKNOWN"
+	for _, err := range []error{
+		errors.New(sentinel),
+		fmt.Errorf("wrap %s: %w", sentinel, &os.PathError{Op: "open", Path: "/opt/dev/" + sentinel, Err: os.ErrNotExist}),
+		nil,
+	} {
+		if got := SafeCause(err); got != "provider_error" {
+			t.Errorf("SafeCause(%v) = %q", err, got)
+		}
+	}
+	if got := SafeCause(fmt.Errorf("%s：%w", sentinel, ErrCLIExec)); got != "cli_exec_error" || strings.Contains(got, sentinel) {
+		t.Errorf("包裝過的已知類別 = %q", got)
 	}
 }

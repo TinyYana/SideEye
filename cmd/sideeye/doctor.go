@@ -235,7 +235,7 @@ func (d *doctorRun) backend(probe bool) {
 		d.bad("沒有可用的後端。先登入本機 omp、claude 或 codex 其中一個，或在 ~/.sideeye/env 寫入 LLM_API_KEY。")
 		return
 	case err != nil:
-		d.bad("後端設定不可用：%v", err)
+		d.bad("後端設定不可用：%s", causeText("provider", err))
 		return
 	}
 	d.say("   %s。", b.summary())

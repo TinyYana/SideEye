@@ -6,7 +6,6 @@ package provider
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -103,6 +102,12 @@ const MaxKeyBytes = 4 << 10
 // ErrNoKey 表示環境與資料目錄都沒有可用金鑰。
 var ErrNoKey = errors.New("未設定模型金鑰（" + APIKeyEnv + " 或 sideeye 資料目錄的 api_key）")
 
+// 金鑰檔的固定診斷類別，不帶路徑或內容。
+var (
+	ErrKeyRead     = errors.New("api_key_read_error")
+	ErrKeyTooLarge = errors.New("api_key_too_large")
+)
+
 // LoadAPIKey 先讀環境變數，再讀 dir/api_key。錯誤訊息只提來源，不含金鑰內容。
 func LoadAPIKey(getenv func(string) string, dir string) (string, error) {
 	if getenv != nil {
@@ -119,15 +124,15 @@ func LoadAPIKey(getenv func(string) string, dir string) (string, error) {
 		if os.IsNotExist(err) {
 			return "", ErrNoKey
 		}
-		return "", fmt.Errorf("讀取 api_key 失敗：%w", err)
+		return "", ErrKeyRead // PathError 帶資料目錄路徑，不外傳
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, MaxKeyBytes+1))
 	if err != nil {
-		return "", fmt.Errorf("讀取 api_key 失敗：%w", err)
+		return "", ErrKeyRead
 	}
 	if len(data) > MaxKeyBytes {
-		return "", fmt.Errorf("api_key 超過上限 %d bytes", MaxKeyBytes)
+		return "", ErrKeyTooLarge
 	}
 	key := strings.TrimSpace(string(data))
 	if key == "" {

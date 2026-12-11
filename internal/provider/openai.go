@@ -48,6 +48,9 @@ var (
 	// 兩者都不回顯呼叫端或設定給的任何值。
 	ErrInvalidEffort = errors.New("http_invalid_effort")
 	ErrEncode        = errors.New("http_encode_error")
+	// ErrInvalidConfig 與 ErrInvalidRequest 是兩種後端共用的輸入錯誤，同樣只回固定類別。
+	ErrInvalidConfig  = errors.New("provider_invalid_config")
+	ErrInvalidRequest = errors.New("provider_invalid_request")
 )
 
 // classifyTransport 把 http.Client.Do 的錯誤歸到固定類別。
@@ -78,7 +81,7 @@ const DefaultMaxResponseBytes = 1 << 20
 // NewOpenAI 建立 client。金鑰為空直接拒絕，避免對外送出不帶認證的請求。
 func NewOpenAI(cfg OpenAIConfig) (*Client, error) {
 	if strings.TrimSpace(cfg.BaseURL) == "" || strings.TrimSpace(cfg.Model) == "" || cfg.APIKey == "" {
-		return nil, errors.New("BaseURL、Model 與 APIKey 皆不可為空")
+		return nil, ErrInvalidConfig
 	}
 	endpoint := strings.TrimRight(cfg.BaseURL, "/")
 	if !strings.HasSuffix(endpoint, "/chat/completions") {
@@ -114,7 +117,7 @@ func NewOpenAI(cfg OpenAIConfig) (*Client, error) {
 // Complete 呼叫 chat/completions。錯誤只帶狀態碼與類別，不帶金鑰或回應本文。
 func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 	if strings.TrimSpace(req.User) == "" {
-		return Response{}, errors.New("User 不可為空")
+		return Response{}, ErrInvalidRequest
 	}
 	payload := map[string]any{
 		"model":    c.model,

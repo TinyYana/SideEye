@@ -47,7 +47,7 @@ func evalCmd(args []string, stdout, stderr io.Writer) int {
 	if *live {
 		b, err := selectBackend(stderr)
 		if err != nil {
-			fmt.Fprintf(stderr, "sideeye eval: --live 需要可用的推理後端：%v\n", err)
+			fmt.Fprintf(stderr, "sideeye eval: --live 需要可用的推理後端：%s\n", causeText("provider", err))
 			return 2
 		}
 		liveProvider = b.Provider

@@ -46,7 +46,7 @@ SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognit
 | `sideeye eval` | 離線黃金集回測，`--live` 才切真實模型（待實測） |
 | `sideeye tui-preview` | 以終端 24-bit 半塊字符預覽內嵌預設或 `--character` 指定的角色（`--pose`、`--mood`、`--all`），不開視窗 |
 | `sideeye ledger` | 查詢與匯出專案決策帳本：列出、Shadow ADR、AGENTS.md 草稿，見第 6 節；不啟動 GUI 與常駐實例 |
-| `sideeye doctor` | 一秒自檢，只讀：常駐桌寵（`runtime.json` 加 `GET /v1/health`）、Codex 與 Claude Code 的 hooks 必要事件逐一核對（Codex 的 SessionStart、UserPromptSubmit、PostToolUse、Stop，Claude Code 另加 SessionEnd），並嚴格驗證每筆命令：整條命令完整切成 argv，任何位置的引號沒有閉合都算語法錯誤，未引用的換行、`;`、`|`、`&`、`<`、`>`、反引號與 `$`（PowerShell 只放行最開頭的 `& ` 呼叫運算子）也算，結構必須恰為「執行檔 emit --source <來源> --event <事件>」加安裝時附的固定尾段，`--` 之後的旗標、多餘參數與放錯位置的旗標都算異常，且 `--source` 與 `--event` 必須是該事件對應的值（例如 Stop 必須送 `stop`），缺哪個或寫錯哪個就點名、OMP 擴充是否安裝，且 hook 指向的 `sideeye` 存在可執行、模型後端解析結果（診斷輸出只含欄位名稱與類別，不印金鑰，也不回顯任何設定值）；常駐存活時預設再 `POST /v1/notify-test` 請桌寵側目並冒出確認便箋（`--ping=false` 跳過）。`--llm` 實際呼叫一次模型量秒數。全部正常 exit 0，有項目要處理 exit 1 |
+| `sideeye doctor` | 一秒自檢，只讀：常駐桌寵（`runtime.json` 加 `GET /v1/health`）、Codex 與 Claude Code 的 hooks 必要事件逐一核對（Codex 的 SessionStart、UserPromptSubmit、PostToolUse、Stop，Claude Code 另加 SessionEnd），並嚴格驗證每筆命令：整條命令完整切成 argv，任何位置的引號沒有閉合都算語法錯誤，未引用的換行、`;`、`|`、`&`、`<`、`>`、反引號與 `$`（PowerShell 只放行最開頭的 `& ` 呼叫運算子）也算，結構必須恰為「執行檔 emit --source <來源> --event <事件>」加安裝時附的固定尾段，`--` 之後的旗標、多餘參數與放錯位置的旗標都算異常，且 `--source` 與 `--event` 必須是該事件對應的值（例如 Stop 必須送 `stop`），缺哪個或寫錯哪個就點名、OMP 擴充是否安裝，且 hook 指向的 `sideeye` 存在可執行、模型後端解析結果（診斷輸出只含欄位名稱與固定診斷碼，不印金鑰，也不回顯任何設定值、路徑或 CLI 輸出；錯誤只認固定白名單，其餘一律印 `provider_error`）；常駐存活時預設再 `POST /v1/notify-test` 請桌寵側目並冒出確認便箋（`--ping=false` 跳過）。`--llm` 實際呼叫一次模型量秒數。全部正常 exit 0，有項目要處理 exit 1 |
 | `sideeye setup` | 安裝掛載。使用者主動執行才寫 adapter 設定（1.2 的唯一寫入例外），冪等且非破壞式 |
 | `sideeye version` | 版本 |
 

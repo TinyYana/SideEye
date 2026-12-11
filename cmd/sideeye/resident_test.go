@@ -445,7 +445,7 @@ func (s signalLLM) Complete(context.Context, provider.Request) (provider.Respons
 	case s.called <- struct{}{}:
 	default:
 	}
-	return provider.Response{}, errors.New("本機 omp CLI 超過 30s 未完成，已終止")
+	return provider.Response{}, provider.ErrCLITimeout
 }
 
 // stderr 是普通（非執行緒安全）的 bytes.Buffer：事件迴圈的失敗訊息與 ping 迴圈的通知同時寫入，

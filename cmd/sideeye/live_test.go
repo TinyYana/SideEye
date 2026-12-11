@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -168,7 +167,7 @@ func TestEventLoopLogsProviderFailure(t *testing.T) {
 	}
 	t.Cleanup(func() { store.Close() })
 	c, _, _ := testCore(t)
-	p, err := pipeline.New(pipeline.Config{Store: store, LLM: failingLLM{errors.New("本機 omp CLI 超過 30s 未完成，已終止")}})
+	p, err := pipeline.New(pipeline.Config{Store: store, LLM: failingLLM{provider.ErrCLITimeout}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +177,7 @@ func TestEventLoopLogsProviderFailure(t *testing.T) {
 	_ = rec
 	events <- protocol.Event{Source: "codex", SessionID: "s9", Type: protocol.EventPromptSubmit, Prompt: "做事", CWD: "/w", TS: time.Now().UTC()}
 	waitFor(t, "stderr 出現失敗原因", func() bool { return bytes.Contains(errb.Bytes(), []byte("審查沒有結果")) })
-	if got := errb.String(); !bytes.Contains([]byte(got), []byte("s9")) || !bytes.Contains([]byte(got), []byte("超過 30s")) {
+	if got := errb.String(); !bytes.Contains([]byte(got), []byte("s9")) || !bytes.Contains([]byte(got), []byte("cli_timeout")) {
 		t.Errorf("日誌應帶 session 與原因：%q", got)
 	}
 }

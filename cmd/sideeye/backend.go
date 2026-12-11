@@ -81,11 +81,12 @@ func setupBackendLine(stderr io.Writer) string {
 	case errors.Is(err, provider.ErrNoBackend):
 		return "推理後端：尚未偵測到本機 Agent CLI，可先登入 omp、claude 或 codex，或在 ~/.sideeye/env 設定 LLM_API_KEY。"
 	}
-	return fmt.Sprintf("推理後端：設定不可用：%v", err)
+	return fmt.Sprintf("推理後端：設定不可用：%s", causeText("provider", err))
 }
 
-// causeText 把審查失敗原因轉成可印出的一句話。provider 錯誤由 provider 套件保證只含端點與類別；
-// 解析與 Critic 的錯誤可能回顯模型輸出，一律只報類別。
+// causeText 把審查失敗原因轉成可印出的一句話，只認固定診斷碼白名單：Stage 1 解析、Stage 2 解析與 Critic 的類別，
+// 以及 provider 套件的固定類別。其餘任何錯誤（包括含路徑、使用者輸入或模型輸出的）一律落到 provider_error，
+// 不直接印出 err.Error()。
 func causeText(dropped string, err error) string {
 	switch {
 	case errors.Is(err, pipeline.ErrStage1Parse):
@@ -95,11 +96,5 @@ func causeText(dropped string, err error) string {
 	case dropped == "critic":
 		return "critic_failed"
 	}
-	// provider 的錯誤只可能是固定類別或本機 CLI 的結束碼與名稱，不信任其他任何文字。
-	for _, known := range []error{provider.ErrInvalidResponse, provider.ErrInvalidURL, provider.ErrTimeout, provider.ErrTransport, provider.ErrInvalidEffort, provider.ErrEncode} {
-		if errors.Is(err, known) {
-			return known.Error()
-		}
-	}
-	return err.Error()
+	return provider.SafeCause(err)
 }

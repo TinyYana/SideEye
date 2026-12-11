@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -303,10 +304,10 @@ func TestDoctorLLMProbe(t *testing.T) {
 	prev := selectProbe
 	t.Cleanup(func() { selectProbe = prev })
 	selectProbe = func(provider.Provider) provider.Provider {
-		return failingLLM{errors.New("本機 omp CLI 超過 45s 未完成，已終止")}
+		return failingLLM{provider.ErrCLITimeout}
 	}
 	code, out := e.run("--ping=false", "--llm")
-	if code != 1 || !strings.Contains(out, "實際呼叫失敗") || !strings.Contains(out, "超過 45s") {
+	if code != 1 || !strings.Contains(out, "實際呼叫失敗") || !strings.Contains(out, "cli_timeout") {
 		t.Fatalf("探測失敗要指出原因：code=%d\n%s", code, out)
 	}
 	selectProbe = func(provider.Provider) provider.Provider { return okLLM{} }
@@ -364,8 +365,8 @@ func TestCauseTextHidesModelOutput(t *testing.T) {
 			t.Fatalf("%s 的原因不應回顯模型輸出：%s", dropped, got)
 		}
 	}
-	if got := causeText("provider", errors.New("本機 omp CLI 等了 30s 沒有完成")); !strings.Contains(got, "omp") {
-		t.Fatalf("provider 原因應保留：%s", got)
+	if got := causeText("provider", fmt.Errorf("包了一層：%w", provider.ErrCLITimeout)); got != "cli_timeout" {
+		t.Fatalf("已知的 provider 類別應保留：%s", got)
 	}
 }
 
@@ -547,5 +548,46 @@ func TestDoctorFlagsUnquotedShellSeparatorsAfterEmit(t *testing.T) {
 		if code != 1 || !strings.Contains(out, "Codex 的 Stop hook 命令") || !strings.Contains(out, "少了 Stop 的 hook") {
 			t.Errorf("%s 應被標異常：code=%d\n%s", name, code, out)
 		}
+	}
+}
+
+// causeText 只認白名單：任意未知錯誤（可能含路徑、設定值或輸出）一律落到固定類別。
+func TestCauseTextUnknownErrorFallsToFixedCategory(t *testing.T) {
+	const sentinel = "SENTINEL-UNKNOWN-ERR"
+	unknown := fmt.Errorf("開檔失敗 %s：%w", sentinel, &os.PathError{Op: "open", Path: "/opt/dev/" + sentinel, Err: os.ErrPermission})
+	for _, dropped := range []string{"provider", "", "other"} {
+		if got := causeText(dropped, unknown); got != "provider_error" || strings.Contains(got, sentinel) {
+			t.Fatalf("dropped=%q：%q", dropped, got)
+		}
+	}
+	if got := causeText("provider", provider.ErrCLITempDir); got != "cli_tempdir_error" {
+		t.Fatalf("已知類別應保留：%q", got)
+	}
+}
+
+// doctor --llm 走真實的 CLI provider，TMPDIR 指到含 sentinel 的不存在目錄：輸出不得出現 sentinel。
+func TestDoctorLLMProbeTempDirFailureNeverEchoesPath(t *testing.T) {
+	const sentinel = "SENTINEL-DOCTOR-TMPDIR"
+	e := newDoctorEnv(t)
+	e.install(t, e.exe)
+	e.startServer(t)
+	t.Setenv(provider.APIKeyEnv, "k")
+	cli, err := provider.NewCLI(provider.CLIConfig{Name: provider.CLIOmp, Path: "/opt/dev/bin/omp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := selectProbe
+	t.Cleanup(func() { selectProbe = prev })
+	selectProbe = func(provider.Provider) provider.Provider { return cli }
+	bad := filepath.Join(t.TempDir(), sentinel, "missing")
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, bad)
+	}
+	if _, probe := os.MkdirTemp("", "x-*"); probe == nil || !strings.Contains(probe.Error(), sentinel) {
+		t.Skipf("這個平台的 MkdirTemp 不使用 TMPDIR：%v", probe)
+	}
+	code, out := e.run("--ping=false", "--llm")
+	if strings.Contains(out, sentinel) || !strings.Contains(out, "cli_tempdir_error") || code != 1 {
+		t.Fatalf("code=%d\n%s", code, out)
 	}
 }

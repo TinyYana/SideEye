@@ -264,7 +264,7 @@ func residentRun(ctx context.Context, o residentOpts, stderr io.Writer) int {
 	if llm == nil {
 		b, err := selectBackend(stderr)
 		if err != nil {
-			fmt.Fprintf(stderr, "sideeye %s: 只記錄稽核日誌，沒有可用的推理後端：%v\n", name, err)
+			fmt.Fprintf(stderr, "sideeye %s: 只記錄稽核日誌，沒有可用的推理後端：%s\n", name, causeText("provider", err))
 		} else {
 			llm = b.Provider
 			fmt.Fprintf(stderr, "sideeye %s: 推理後端：%s\n", name, b.summary())
