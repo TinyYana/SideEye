@@ -24,7 +24,13 @@ irm https://sideeye.tinyyana.com/install.ps1 | iex
 chmod 600 ~/.sideeye/env
 ```
 
-然後執行 `sideeye` 啟動桌寵。
+裝完後三步：
+
+1. 執行 `sideeye`，桌寵會停在螢幕右下角
+2. 進 Codex 輸入 `/hooks`，信任 SideEye 的 hook
+3. 執行 `sideeye doctor`，一秒確認連線
+
+`sideeye doctor` 會檢查桌寵有沒有在跑、三家 agent 的 hooks 指向的執行檔還在不在、實際用哪個模型後端，並請桌寵在右下角冒出一句確認。哪一項不對，它會直接說下一步。
 
 狀態：早期開發。審查管線、決策帳本、桌寵與公開 Web 體驗殼都已實作並有無頭測試；有頭實機驗證還沒完成（見下方「驗證範圍」）。規格以 [`docs/SPEC.md`](docs/SPEC.md) 為準。
 
@@ -38,6 +44,7 @@ chmod 600 ~/.sideeye/env
 | `sideeye serve` | 預設無 GUI 的常駐實例；加 `--pet` 等同裸 `sideeye` |
 | `sideeye emit` | 給 adapter 的 hook 入口：任何情況都 exit 0、不等 stdin EOF，只有 Codex `Stop` 輸出 `{"continue":true}`，`--source claude` 的 stdout 一律空白 |
 | `sideeye setup` | 非破壞式冪等地掛載 Codex hooks、Claude Code `settings.json` hooks 與 OMP 擴充（`--codex-home`、`--claude-home`、`--omp-home` 可指定目錄，`--remove` 只移除 SideEye 自己的項目），只在你主動執行時寫入 |
+| `sideeye doctor` | 一秒自檢：桌寵有沒有在跑、Codex、Claude Code 與 OMP 的 hooks 是否掛好且指向的 `sideeye` 還在、模型後端用哪個，再請桌寵冒出確認氣泡（`--ping=false` 跳過；`--llm` 實際呼叫一次模型量秒數）。不印任何金鑰 |
 | `sideeye eval` | 離線黃金集回測：30 份內建案例（Codex、OMP、Claude Code 格式）跑完整真實管線，輸出 Precision、幻覺漏出率與靜默率；`--live` 改用真實模型 |
 | `sideeye ledger` | 查詢與匯出某個專案的決策帳本：`--export-adr` 產生 Shadow ADR，`--export-drafts` 把同一主題重複觸發 2 次以上的紀錄寫成 `AGENTS.md` 草稿。只建立新檔，不改寫你的 `AGENTS.md` |
 | `sideeye tui-preview` | 在終端用半塊字符預覽角色 |

@@ -76,8 +76,14 @@ func normalizeResponseItem(raw json.RawMessage, ts time.Time) (adapter.Step, boo
 	}
 	switch p.Type {
 	case "message":
+		// developer 與 system 訊息是 Codex 自己注入的權限、記憶、多代理與指令狀態，
+		// 使用者貼進對話的 AGENTS.md 也是一整頁規則：它們不是這個 session 做了什麼的證據，
+		// 卻會把審查提示撐到數萬字，讓本機 CLI 變慢到逾時。實測 33 步的 session 有 4 成是這類文字。
+		if p.Role == "developer" || p.Role == "system" {
+			return adapter.Step{}, false, nil
+		}
 		text := adapter.TextOf(p.Content)
-		if text == "" {
+		if text == "" || (p.Role == "user" && injectedContext(text)) {
 			return adapter.Step{}, false, nil
 		}
 		return adapter.Step{Kind: adapter.KindMessage, Role: p.Role, Text: text, TS: ts}, true, nil
@@ -93,6 +99,17 @@ func normalizeResponseItem(raw json.RawMessage, ts time.Time) (adapter.Step, boo
 		// reasoning、additional_tools、configuration_update 等不進稽核日誌。
 		return adapter.Step{}, false, nil
 	}
+}
+
+// injectedContext 辨認 Codex 在使用者訊息位置自動塞入的專案指引與環境描述，不是使用者本人的請求。
+func injectedContext(text string) bool {
+	t := strings.TrimSpace(text)
+	for _, prefix := range []string{"# AGENTS.md instructions for", "<environment_context>", "<user_instructions>"} {
+		if strings.HasPrefix(t, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeEventMsg(raw json.RawMessage, ts time.Time) (adapter.Step, bool, error) {

@@ -87,3 +87,42 @@ func TestSetupInvalidClaudeSettingsFailsWithoutOverwriting(t *testing.T) {
 		t.Fatalf("壞檔被覆蓋：%q", data)
 	}
 }
+
+// setup 寫絕對路徑、升級舊的裸命令 hook 時提醒重新信任，結尾提醒信任與 doctor（三步清單由安裝腳本與 README 負責，不重複印）。
+func TestSetupWritesAbsolutePathUpgradesBareAndGuidesNextSteps(t *testing.T) {
+	dir := t.TempDir()
+	hooks := filepath.Join(dir, "codex", "hooks.json")
+	if err := os.MkdirAll(filepath.Dir(hooks), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":": sideeye-hook-form=1; sideeye emit --source codex --event stop","timeout":10}]}]}}`
+	if err := os.WriteFile(hooks, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if code := run(setupArgs(dir), strings.NewReader(""), &out, io.Discard); code != 0 {
+		t.Fatalf("setup exit = %d", code)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(hooks)
+	if strings.Count(string(data), "--event stop") != 1 || strings.Contains(string(data), "; sideeye emit") {
+		t.Errorf("舊的裸命令要原地升級，不留兩筆：%s", data)
+	}
+	got := out.String()
+	for _, want := range []string{"hook 命令指向：", "進 Codex 輸入 /hooks 重新信任", "sideeye doctor"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("輸出缺少 %q：\n%s", want, got)
+		}
+	}
+	if !strings.Contains(got, filepath.Base(exe)) || strings.Contains(got, "·") {
+		t.Errorf("輸出應含執行檔位置且不含中點：\n%s", got)
+	}
+	out.Reset()
+	run(setupArgs(dir), strings.NewReader(""), &out, io.Discard)
+	if strings.Contains(out.String(), "重新信任") || !strings.Contains(out.String(), "確認 SideEye 的 hook 已信任") {
+		t.Errorf("第二次沒有變更，不該要求重新信任：\n%s", out.String())
+	}
+}

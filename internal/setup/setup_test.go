@@ -62,7 +62,7 @@ func TestCodexInstallIsIdempotentAndNonDestructive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := SideEyeCodexHooks(filepath.Dir(path), false)
+	first, err := SideEyeCodexHooks(filepath.Dir(path), false, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestCodexInstallIsIdempotentAndNonDestructive(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	second, err := SideEyeCodexHooks(filepath.Dir(path), false)
+	second, err := SideEyeCodexHooks(filepath.Dir(path), false, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,10 +139,10 @@ func TestCodexInstallIsIdempotentAndNonDestructive(t *testing.T) {
 func TestCodexRemoveRestoresSemantics(t *testing.T) {
 	path := writeHooks(t, fixture)
 	original := decode(t, []byte(fixture))
-	if _, err := SideEyeCodexHooks(filepath.Dir(path), false); err != nil {
+	if _, err := SideEyeCodexHooks(filepath.Dir(path), false, Options{}); err != nil {
 		t.Fatal(err)
 	}
-	res, err := SideEyeCodexHooks(filepath.Dir(path), true)
+	res, err := SideEyeCodexHooks(filepath.Dir(path), true, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +167,7 @@ func TestCodexClaimsOnlyExactPrefix(t *testing.T) {
       ]}]
     }}`
 	path := writeHooks(t, fixture)
-	if _, err := SideEyeCodexHooks(filepath.Dir(path), false); err != nil {
+	if _, err := SideEyeCodexHooks(filepath.Dir(path), false, Options{}); err != nil {
 		t.Fatal(err)
 	}
 	installed, err := os.ReadFile(path)
@@ -201,7 +201,7 @@ func TestCodexRemoveKeepsMixedGroup(t *testing.T) {
       {"type":"command","command":"keep-me"}
     ],"matcher":"x"}]}}`
 	path := writeHooks(t, fixture)
-	if _, err := SideEyeCodexHooks(filepath.Dir(path), true); err != nil {
+	if _, err := SideEyeCodexHooks(filepath.Dir(path), true, Options{}); err != nil {
 		t.Fatal(err)
 	}
 	var top map[string]json.RawMessage
@@ -234,7 +234,7 @@ func TestCodexInvalidFileAbortsWithoutWrites(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := SideEyeCodexHooks(filepath.Dir(path), false); err == nil {
+		if _, err := SideEyeCodexHooks(filepath.Dir(path), false, Options{}); err == nil {
 			t.Errorf("%s accepted", name)
 		}
 		after, err := os.ReadFile(path)
@@ -252,7 +252,7 @@ func TestCodexInvalidFileAbortsWithoutWrites(t *testing.T) {
 
 func TestCodexCreatesMissingFile(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "new-codex-home")
-	res, err := SideEyeCodexHooks(dir, false)
+	res, err := SideEyeCodexHooks(dir, false, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,7 +375,7 @@ func TestCodexPreservesSymlinkTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := SideEyeCodexHooks(dir, false)
+	res, err := SideEyeCodexHooks(dir, false, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,7 +396,7 @@ func TestCodexPreservesSymlinkTarget(t *testing.T) {
 	if !bytes.Contains(got, []byte(HookFormPrefix)) {
 		t.Fatal("symlink target was not updated")
 	}
-	if _, err := SideEyeCodexHooks(dir, true); err != nil {
+	if _, err := SideEyeCodexHooks(dir, true, Options{}); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.ReadFile(target)
@@ -417,7 +417,7 @@ func TestCodexRefusesBrokenSymlink(t *testing.T) {
 	if err := os.Symlink(filepath.Join(dir, "missing.json"), link); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SideEyeCodexHooks(dir, false); err == nil {
+	if _, err := SideEyeCodexHooks(dir, false, Options{}); err == nil {
 		t.Fatal("broken symlink accepted")
 	}
 	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
@@ -436,7 +436,7 @@ func TestCodexHonorsOwnershipLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	if _, err := SideEyeCodexHooks(dir, false); err == nil {
+	if _, err := SideEyeCodexHooks(dir, false, Options{}); err == nil {
 		t.Fatal("setup ignored the ownership lock")
 	}
 	after, err := os.ReadFile(path)
@@ -605,7 +605,7 @@ func TestCodexBackupFailurePreservesHooks(t *testing.T) {
 	if err := os.Mkdir(backupDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	res, err := SideEyeCodexHooks(filepath.Dir(path), false)
+	res, err := SideEyeCodexHooks(filepath.Dir(path), false, Options{})
 	if err == nil {
 		t.Fatal("setup succeeded despite directory backup path")
 	}

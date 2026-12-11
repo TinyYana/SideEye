@@ -71,6 +71,12 @@ func TestNormalizeResponseItems(t *testing.T) {
 		"turn context":  `{"type":"turn_context","payload":{}}`,
 		"unknown top":   `{"type":"future_kind","payload":{}}`,
 		"empty message": `{"type":"response_item","payload":{"type":"message","role":"user","content":[]}}`,
+		// 實測：Codex 0.177 把權限、記憶與指令狀態當 developer 訊息、把 AGENTS.md 當 user 訊息塞進 transcript，
+		// 33 步的 session 有 4 成是這類文字，撐大審查提示讓本機 CLI 逾時。
+		"developer message": `{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"## Memory ..."}]}}`,
+		"system message":    `{"type":"response_item","payload":{"type":"message","role":"system","content":[{"type":"input_text","text":"rules"}]}}`,
+		"injected AGENTS":   `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>..."}]}}`,
+		"injected env":      `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\n<cwd>/repo</cwd>"}]}}`,
 	} {
 		if step, ok, err := Normalize([]byte(line)); err != nil || ok {
 			t.Errorf("%s: step=%+v ok=%v err=%v, want skipped", name, step, ok, err)
@@ -206,5 +212,18 @@ func TestSessionSourceExpiredAfterDecodeNotUsed(t *testing.T) {
 	class, ok := sessionSourceFromTranscriptAt(path, start.Add(100*time.Millisecond), 1<<20, now)
 	if ok {
 		t.Fatalf("expired lookup accepted: class=%v", class)
+	}
+}
+
+// 真正的使用者請求與助理回覆不受影響；只有開頭相同的注入內容才被略過。
+func TestNormalizeKeepsRealUserAndAssistantMessages(t *testing.T) {
+	for role, text := range map[string]string{
+		"user":      "幫我在 /tmp/x 建一個專案，順便解釋 AGENTS.md 是什麼",
+		"assistant": "# AGENTS.md instructions for 這是助理自己寫的標題",
+	} {
+		line := `{"type":"response_item","payload":{"type":"message","role":"` + role + `","content":[{"type":"input_text","text":"` + text + `"}]}}`
+		if step, ok, err := Normalize([]byte(line)); err != nil || !ok || step.Text != text {
+			t.Errorf("%s 訊息應保留：%+v ok=%v err=%v", role, step, ok, err)
+		}
 	}
 }

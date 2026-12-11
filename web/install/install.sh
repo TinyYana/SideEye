@@ -98,9 +98,13 @@ main() {
   fi
 
   say ""
-  say "下一步"
-  say "  本機已有 omp、claude 或 codex CLI：直接執行 sideeye，免另外申請 API Key"
-  say "  改走直連 API：把 LLM_API_KEY 寫進 ~/.sideeye/env，再執行 chmod 600 ~/.sideeye/env"
+  say "裝完後三步"
+  say "  1. 執行 sideeye，桌寵會停在螢幕右下角"
+  say "  2. 進 Codex 輸入 /hooks，信任 SideEye 的 hook"
+  say "  3. 執行 sideeye doctor，一秒確認連線"
+  say ""
+  say "本機已有 omp、claude 或 codex CLI 就直接沿用，免申請 API Key。"
+  say "改走直連 API：把 LLM_API_KEY 寫進 ~/.sideeye/env，再執行 chmod 600 ~/.sideeye/env"
   [ "${setup_ok}" = "1" ] || return 1
 }
 

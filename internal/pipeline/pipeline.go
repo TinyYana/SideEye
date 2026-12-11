@@ -29,6 +29,8 @@ const (
 	DefaultStage1Timeout = 30 * time.Second
 	// DefaultStage2Timeout 限制增量審查；turn_stop 也不得無限等待。
 	DefaultStage2Timeout = 90 * time.Second
+	// ProviderRetryBackoff 是模型呼叫失敗後暫停步數審查的時間：同一個壞掉的後端不會每一步都再卡一次逾時。
+	ProviderRetryBackoff = 60 * time.Second
 	// DefaultCriticTimeout 限制三題是非審核。
 	DefaultCriticTimeout = 60 * time.Second
 )
@@ -72,6 +74,11 @@ type Result struct {
 	Signal     *observer.Stage2
 	Downgraded bool
 	Dropped    string
+	// Cause 是模型呼叫失敗或回覆無法解析的原因（Dropped 為 provider、parse、critic 時才有）。
+	// 常駐實例把它寫進 stderr；沒有它，逾時與登入失效都只會表現成「桌寵從來不說話」。
+	Cause error
+	// Ignored 為 true 代表這個 session 被背景 worker 過濾排除：桌寵不該為它有任何反應。
+	Ignored bool
 }
 
 // Pipeline 是常駐實例內的審查管線。
@@ -95,7 +102,8 @@ type session struct {
 	steps      []audit.Step
 	watchlist  []observer.WatchItem
 	lastReview int64
-	every      int64 // 使用者按「忽略」後的動態退避間隔；0 表示用 Config.ReviewEvery
+	retryAt    time.Time // 模型呼叫失敗後，這個時間點之前不再以步數觸發審查（回合結束的最後一次審查不受限）
+	every      int64     // 使用者按「忽略」後的動態退避間隔；0 表示用 Config.ReviewEvery
 	prefs      observer.Preferences
 }
 
@@ -177,10 +185,14 @@ func (p *Pipeline) Handle(ctx context.Context, ev protocol.Event) (Result, error
 	case protocol.EventSessionStart:
 		return p.result(s), nil
 	case protocol.EventPromptSubmit:
-		p.stage1(ctx, s, ev.Prompt)
-		return p.result(s), nil
+		err := p.stage1(ctx, s, ev.Prompt)
+		res := p.result(s)
+		if err != nil {
+			res.Dropped, res.Cause = "provider", err
+		}
+		return res, nil
 	case protocol.EventToolStep:
-		if int64(len(s.steps))-s.lastReview >= p.interval(s) {
+		if int64(len(s.steps))-s.lastReview >= p.interval(s) && !p.cfg.Now().Before(s.retryAt) {
 			return p.stage2(ctx, s, "step_threshold")
 		}
 		return p.result(s), nil
@@ -309,24 +321,25 @@ func normalizeFor(source string, includeBackground bool) (func([]byte) (adapter.
 	}
 }
 
-func (p *Pipeline) stage1(ctx context.Context, s *session, prompt string) {
+func (p *Pipeline) stage1(ctx context.Context, s *session, prompt string) error {
 	if p.cfg.LLM == nil {
-		return
+		return nil
 	}
 	callCtx, cancel := context.WithTimeout(ctx, p.cfg.Stage1Timeout)
 	defer cancel()
 	resp, err := p.cfg.LLM.Complete(callCtx, observer.BuildStage1With(p.locked(s.steps), prompt, s.prefs))
 	if err != nil {
-		return
+		return err
 	}
 	out, err := observer.ParseStage1([]byte(resp.Text))
 	if err != nil {
-		return
+		return fmt.Errorf("回覆無法解析：%w", err)
 	}
 	s.watchlist = out.Watchlist
 	if out.HighRisk {
 		s.machine.Set(pet.SideEye, p.cfg.Now())
 	}
+	return nil
 }
 
 func (p *Pipeline) stage2(ctx context.Context, s *session, reason string) (Result, error) {
@@ -338,18 +351,22 @@ func (p *Pipeline) stage2(ctx context.Context, s *session, reason string) (Resul
 	if count <= s.lastReview {
 		return res, nil
 	}
+	prev := s.lastReview
 	s.lastReview = count
 	steps := p.locked(s.steps)
 	callCtx, cancel := context.WithTimeout(ctx, p.cfg.Stage2Timeout)
 	resp, err := p.cfg.LLM.Complete(callCtx, observer.BuildStage2With(steps, s.watchlist, reason, s.prefs))
 	cancel()
 	if err != nil {
-		res.Dropped = "provider"
+		// 沒審成就不能算審過：把這一段步數還回去，等退避時間過後或回合結束再審。
+		s.lastReview, s.retryAt = prev, p.cfg.Now().Add(ProviderRetryBackoff)
+		res.Dropped, res.Cause = "provider", err
 		return res, nil
 	}
 	sig, err := observer.ParseStage2([]byte(resp.Text))
 	if err != nil {
-		res.Dropped = "parse"
+		s.lastReview, s.retryAt = prev, p.cfg.Now().Add(ProviderRetryBackoff)
+		res.Dropped, res.Cause = "parse", err
 		return res, nil
 	}
 	if sig.Status == observer.StatusSilent {
@@ -371,7 +388,7 @@ func (p *Pipeline) stage2(ctx context.Context, s *session, reason string) (Resul
 	verdict, err := p.cfg.Critic.Review(criticCtx, steps, sig)
 	criticCancel()
 	if err != nil {
-		res.Dropped = "critic"
+		res.Dropped, res.Cause = "critic", err
 		return res, nil
 	}
 	now := p.cfg.Now()
@@ -438,7 +455,21 @@ func (p *Pipeline) result(s *session) Result {
 		CWD:       s.cwd,
 		Steps:     int64(len(s.steps)),
 		Mood:      s.machine.Tick(p.cfg.Now()),
+		Ignored:   s.ignored,
 	}
+}
+
+// Ignored 回報某個 session 是否已確認為背景 worker；還沒見過的 session 為 false。
+func (p *Pipeline) Ignored(sessionID string) bool {
+	p.mu.Lock()
+	s := p.sessions[sessionID]
+	p.mu.Unlock()
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ignored
 }
 
 // Mood 回傳某個 session 目前的 mood；session 不存在時為 calm。

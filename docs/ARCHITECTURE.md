@@ -74,6 +74,7 @@ flowchart TD
   - 備註：上層只表達概念檔位（`low`、`high`），實際欄位與可用值依各供應商 API 映射；預設 OpenAI-compatible 走 `reasoning_effort` 字串值，數值刻度屬第三方 provider 各自的映射，模型名稱與可用參數以供應商文件為準。
 - **推理後端選擇（原生 `sideeye`）**：`provider.Resolve` 是唯一入口。`LLM_PROVIDER` 可設 `http`／`openai`（需 `LLM_API_KEY`）、`cli`（依 `omp`、`claude`、`codex` 順序找第一個可用）或 `cli:omp`、`cli:claude`、`cli:codex`（嚴格指定，找不到就報錯，不改用別家），其他值一律拒絕。未設定時有 `LLM_API_KEY` 走 HTTP，沒有就自動偵測本機 CLI，三者皆無則回報 `ErrNoBackend` 並只記錄稽核日誌。
   - **本機 CLI provider**：以子程序做單次、無工具、不存 session、不載入擴充與專案規則的純文字呼叫，提示走 stdin，子程序固定在一次性空暫存目錄執行、強制 `SIDEEYE_IGNORE=1` 並移除 `LLM_API_KEY`，逾時或取消時終止整個行程群組（Windows 只能終止直接子程序）。SideEye 不讀 `~/.codex`、`~/.claude`、`~/.omp`，認證完全交給官方 CLI。只有明確設定 `LLM_MODEL` 才會傳給 CLI，否則沿用該 CLI 自己的預設模型。旗標與實測版本寫在 `internal/provider/cli.go` 檔頭註解；`codex` 的成功回應路徑待有額度的帳號實測。
+  - **模型失敗的可見性與檔位**：Stage 1、Stage 2 與 Critic 的呼叫失敗、逾時或回覆無法解析時，`pipeline.Result` 帶 `Dropped` 與 `Cause`，常駐實例寫一行 stderr，不再靜默。失敗的 Stage 2 不算審過：步數還回去，步數審查暫停 60 秒，回合結束的審查不受限制。Stage 2 的 `Request.Fast` 讓 omp 與 claude 的推理檔位降一級（high 變 medium），Critic 維持原檔位；延遲改善只有單次樣本（同一份 3 萬字提示 13 秒對 high 時 27 秒與逾時），Critic 精準度與 Stage 2 降檔後的召回都沒有量測。Codex adapter 略過 developer 與 system 訊息及自動注入的 AGENTS.md，審查提示縮小約四成。
   - **`~/.sideeye/env`**：只有原生 `sideeye` 讀取，格式為 `KEY=VALUE`，只認 `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL`、`LLM_PROVIDER` 四個鍵。符號連結（含 `~/.sideeye` 本身）、非一般檔案與 group／other 可存取的權限（非 Windows）一律拒絕並提示 `chmod 600`；行程環境變數永遠優先，檔案的值只供查詢，不寫回行程環境。`sideeye-web` 只讀行程環境變數，絕不讀家目錄檔案。
 
 ### 2.2 Layer 2：Go 確定性驗證閘門（不經模型）

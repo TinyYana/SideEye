@@ -29,10 +29,13 @@ func (e Effort) Valid() bool {
 
 // Request 是一次模型呼叫。System 與 User 分開傳，讓不可變前綴維持在 system 與 user 開頭。
 type Request struct {
-	System    string
-	User      string
-	Effort    Effort
-	JSON      bool // 要求 JSON 物件輸出
+	System string
+	User   string
+	Effort Effort
+	JSON   bool // 要求 JSON 物件輸出
+	// Fast 表示這次呼叫寧可快一點：沿用使用者預設大模型的本機 CLI 會把推理檔位降一級，
+	// HTTP 後端忽略它。只給會阻塞事件迴圈、而且不是最後一道防線的呼叫用（Stage 2）。
+	Fast      bool
 	MaxTokens int
 }
 

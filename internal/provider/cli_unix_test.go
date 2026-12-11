@@ -23,7 +23,7 @@ func TestCLITimeoutKillsWholeProcessGroup(t *testing.T) {
 
 	start := time.Now()
 	_, err := p.Complete(context.Background(), Request{User: "U"})
-	if err == nil || !strings.Contains(err.Error(), "超過") {
+	if err == nil || !strings.Contains(err.Error(), "沒有完成") {
 		t.Fatalf("err = %v", err)
 	}
 	if elapsed := time.Since(start); elapsed > 3*time.Second {

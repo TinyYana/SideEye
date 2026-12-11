@@ -186,3 +186,20 @@ func TestDrainConcurrentWithDo(t *testing.T) {
 		t.Errorf("事件執行 %d 次，要 200", n.Load())
 	}
 }
+
+// macOS 貼完整螢幕邊界（不扣 Dock），其餘平台貼工作區，避免蓋住工作列。
+func TestDockArea(t *testing.T) {
+	bounds, work := pet.IRect{X: 0, Y: 0, W: 1440, H: 900}, pet.IRect{X: 0, Y: 25, W: 1440, H: 815}
+	if got := dockArea("darwin", bounds, work); got != bounds {
+		t.Errorf("darwin 應貼 Bounds：%+v", got)
+	}
+	for _, goos := range []string{"windows", "linux"} {
+		if got := dockArea(goos, bounds, work); got != work {
+			t.Errorf("%s 應貼工作區：%+v", goos, got)
+		}
+	}
+	_, y := pet.DefaultPosition(dockArea("darwin", bounds, work), work)
+	if y+pet.WindowH != bounds.Y+bounds.H {
+		t.Errorf("darwin 視窗底緣 %d 應等於螢幕底緣 %d", y+pet.WindowH, bounds.Y+bounds.H)
+	}
+}

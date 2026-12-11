@@ -417,3 +417,76 @@ func TestServerRefusesStaleSocketWithLiveOwner(t *testing.T) {
 		t.Fatalf("stale socket was removed: %v", err)
 	}
 }
+
+func call(t *testing.T, method, url, token string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(method, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp
+}
+
+// health 與 notify-test 都要 Bearer Token；notify-test 只合併成一個待處理訊號，不進事件佇列。
+func TestHealthAndNotifyTestNeedToken(t *testing.T) {
+	s := startTestServer(t, Options{})
+	rt := s.Runtime()
+	base := "http://" + rt.Addr
+	if got := call(t, http.MethodGet, base+protocol.HealthPath, "").StatusCode; got != http.StatusUnauthorized {
+		t.Errorf("health 沒帶 token = %d", got)
+	}
+	if got := call(t, http.MethodPost, base+protocol.NotifyTestPath, "wrong").StatusCode; got != http.StatusUnauthorized {
+		t.Errorf("notify-test 錯 token = %d", got)
+	}
+	if got := call(t, http.MethodPost, base+protocol.HealthPath, rt.Token).StatusCode; got != http.StatusMethodNotAllowed {
+		t.Errorf("health 只收 GET：%d", got)
+	}
+	if got := call(t, http.MethodGet, base+protocol.NotifyTestPath, rt.Token).StatusCode; got != http.StatusMethodNotAllowed {
+		t.Errorf("notify-test 只收 POST：%d", got)
+	}
+	select {
+	case <-s.Pings():
+		t.Fatal("沒有成功的 notify-test 不該有訊號")
+	default:
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, base+protocol.HealthPath, nil)
+	req.Header.Set("Authorization", "Bearer "+rt.Token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body struct {
+		OK  bool `json:"ok"`
+		PID int  `json:"pid"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || !body.OK || body.PID != rt.PID {
+		t.Fatalf("health 回應：%+v %v", body, err)
+	}
+
+	for range 3 {
+		if got := call(t, http.MethodPost, base+protocol.NotifyTestPath, rt.Token).StatusCode; got != http.StatusNoContent {
+			t.Fatalf("notify-test = %d", got)
+		}
+	}
+	<-s.Pings()
+	select {
+	case <-s.Pings():
+		t.Fatal("連續多次要合併成一個訊號")
+	default:
+	}
+	select {
+	case ev := <-s.Events():
+		t.Fatalf("notify-test 不該產生事件：%+v", ev)
+	default:
+	}
+}

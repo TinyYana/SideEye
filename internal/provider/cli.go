@@ -115,10 +115,12 @@ func (p *CLIProvider) Complete(ctx context.Context, req Request) (Response, erro
 	cmd.Cancel = func() error { return killProcessGroup(cmd) }
 	cmd.WaitDelay = cliWaitDelay
 
+	start := time.Now()
 	runErr := cmd.Run()
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		if errors.Is(ctxErr, context.DeadlineExceeded) {
-			return Response{}, fmt.Errorf("本機 %s CLI 超過 %s 未完成，已終止", p.name, p.timeout)
+			// 上層（審查階段）的時限可能比 CLI 自己的上限先到，回報實際等了多久，不是設定值。
+			return Response{}, fmt.Errorf("本機 %s CLI 等了 %s 沒有完成，已終止", p.name, time.Since(start).Round(time.Second))
 		}
 		return Response{}, fmt.Errorf("本機 %s CLI 呼叫已取消：%w", p.name, ctxErr)
 	}
@@ -157,6 +159,21 @@ func (p *CLIProvider) Complete(ctx context.Context, req Request) (Response, erro
 	return Response{Text: text, Model: model, FinishReason: "stop"}, nil
 }
 
+// cliEffort 在 fast 時把概念檔位降一級給 omp 與 claude：本機 CLI 沿用使用者預設的大模型，
+// 同一份 3 萬字審查提示在 high 實測有的 27 秒完成、有的超過 90 秒被逾時終止（樣本很小），
+// 而審查是循序進行的，一次逾時就讓整輪提醒落空。low 維持 low；不是 fast 的呼叫（Critic）維持原檔位。
+func cliEffort(e Effort, fast bool) string {
+	if fast {
+		switch e {
+		case EffortHigh:
+			return "medium"
+		case EffortMax:
+			return "high"
+		}
+	}
+	return string(e)
+}
+
 // command 組出該 CLI 的參數與 stdin。提示一律走 stdin，避免命令列過長或被誤判成旗標。
 func (p *CLIProvider) command(req Request, dir, outFile string) (args []string, stdin string) {
 	user := req.User
@@ -171,7 +188,7 @@ func (p *CLIProvider) command(req Request, dir, outFile string) (args []string, 
 			args = append(args, "--system-prompt="+req.System)
 		}
 		if req.Effort != "" {
-			args = append(args, "--thinking="+string(req.Effort))
+			args = append(args, "--thinking="+cliEffort(req.Effort, req.Fast))
 		}
 		if p.model != "" {
 			args = append(args, "--model="+p.model)
@@ -184,7 +201,7 @@ func (p *CLIProvider) command(req Request, dir, outFile string) (args []string, 
 			args = append(args, "--system-prompt="+req.System)
 		}
 		if req.Effort != "" {
-			args = append(args, "--effort="+string(req.Effort))
+			args = append(args, "--effort="+cliEffort(req.Effort, req.Fast))
 		}
 		if p.model != "" {
 			args = append(args, "--model="+p.model)

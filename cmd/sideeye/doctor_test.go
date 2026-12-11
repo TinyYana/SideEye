@@ -1,0 +1,296 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/TinyYana/SideEye/internal/protocol"
+	"github.com/TinyYana/SideEye/internal/provider"
+	"github.com/TinyYana/SideEye/internal/server"
+	"github.com/TinyYana/SideEye/internal/setup"
+)
+
+// doctorEnv 準備隔離的家目錄、runtime 與假的可執行檔；所有 hooks 都寫在暫存目錄。
+type doctorEnv struct {
+	dir, exe           string
+	codex, claude, omp string
+	flags              []string
+}
+
+func newDoctorEnv(t *testing.T) *doctorEnv {
+	t.Helper()
+	isolatedHome(t)
+	dir := t.TempDir()
+	e := &doctorEnv{dir: dir, exe: filepath.Join(dir, "My Tools", "sideeye"),
+		codex: filepath.Join(dir, "codex"), claude: filepath.Join(dir, "claude"), omp: filepath.Join(dir, "omp")}
+	if err := os.MkdirAll(filepath.Dir(e.exe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(e.exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SIDEEYE_RUNTIME", filepath.Join(dir, "runtime.json"))
+	fakeCLIs(t, "omp")
+	e.flags = []string{"--codex-home", e.codex, "--claude-home", e.claude, "--omp-home", e.omp}
+	return e
+}
+
+func (e *doctorEnv) install(t *testing.T, exe string) {
+	t.Helper()
+	opts := setup.Options{Executable: exe, GOOS: "darwin"}
+	if _, err := setup.SideEyeCodexHooks(e.codex, false, opts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setup.SideEyeClaudeHooks(e.claude, false, opts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setup.SideEyeOMPExtension(e.omp, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (e *doctorEnv) startServer(t *testing.T) *server.Server {
+	t.Helper()
+	s, err := server.Start(server.Options{RuntimePath: os.Getenv("SIDEEYE_RUNTIME")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func (e *doctorEnv) run(extra ...string) (int, string) {
+	var out, errb bytes.Buffer
+	code := run(append([]string{"doctor"}, append(e.flags, extra...)...), strings.NewReader(""), &out, &errb)
+	return code, out.String()
+}
+
+func gotPing(s *server.Server) bool {
+	select {
+	case <-s.Pings():
+		return true
+	case <-time.After(300 * time.Millisecond):
+		return false
+	}
+}
+
+func TestDoctorHealthyEndToEnd(t *testing.T) {
+	e := newDoctorEnv(t)
+	e.install(t, e.exe)
+	s := e.startServer(t)
+	t.Setenv(provider.APIKeyEnv, "sk-TOPSECRET-should-never-print")
+	code, out := e.run()
+	if code != 0 {
+		t.Fatalf("全部正常應回 0：%d\n%s", code, out)
+	}
+	for _, want := range []string{"正在執行，PID", "Codex：已掛 4 個", "Claude Code：已掛 5 個", "OMP：擴充已安裝", "OpenAI-compatible API", "已請桌寵側目", "全部正常"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("輸出缺少 %q\n%s", want, out)
+		}
+	}
+	if !gotPing(s) {
+		t.Error("預設在常駐存活時要送出確認通知")
+	}
+	for _, leak := range []string{"sk-TOPSECRET", s.Runtime().Token, "·"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("輸出不該含 %q", leak)
+		}
+	}
+}
+
+func TestDoctorPingCanBeSkipped(t *testing.T) {
+	e := newDoctorEnv(t)
+	e.install(t, e.exe)
+	s := e.startServer(t)
+	t.Setenv(provider.APIKeyEnv, "k")
+	code, out := e.run("--ping=false")
+	if code != 0 || strings.Contains(out, "已請桌寵") || gotPing(s) {
+		t.Fatalf("--ping=false 不該送通知：code=%d\n%s", code, out)
+	}
+	code, _ = e.run("--ping")
+	if code != 0 || !gotPing(s) {
+		t.Fatal("顯式 --ping 要送通知")
+	}
+}
+
+func TestDoctorResidentNotRunning(t *testing.T) {
+	e := newDoctorEnv(t)
+	e.install(t, e.exe)
+	t.Setenv(provider.APIKeyEnv, "k")
+	code, out := e.run()
+	if code != 1 || !strings.Contains(out, "在終端機執行 sideeye 就會啟動") || !strings.Contains(out, "略過") {
+		t.Fatalf("常駐沒開要清楚指引且不崩潰：code=%d\n%s", code, out)
+	}
+	_, out = e.run("--ping")
+	if !strings.Contains(out, "沒辦法請它說話") || !strings.Contains(out, "sideeye doctor --ping") {
+		t.Errorf("顯式 --ping 要說明並給啟動指令：\n%s", out)
+	}
+}
+
+func TestDoctorStaleRuntimeFile(t *testing.T) {
+	e := newDoctorEnv(t)
+	e.install(t, e.exe)
+	t.Setenv(provider.APIKeyEnv, "k")
+	s := e.startServer(t)
+	rtPath := os.Getenv("SIDEEYE_RUNTIME")
+	data, err := os.ReadFile(rtPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close() // 伺服器關了，runtime.json 被清掉；寫回去模擬異常結束的殘留
+	if err := os.WriteFile(rtPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := e.run()
+	if code != 1 || !strings.Contains(out, "連不上 PID") || !strings.Contains(out, "重新執行 sideeye") {
+		t.Fatalf("殘留的 runtime.json 要說連不上：code=%d\n%s", code, out)
+	}
+}
+
+func TestDoctorFlagsBareAndMissingHookExecutable(t *testing.T) {
+	e := newDoctorEnv(t)
+	t.Setenv(provider.APIKeyEnv, "k")
+	e.startServer(t)
+
+	// 舊版裸命令，PATH 上找不到。
+	e.install(t, "")
+	code, out := e.run("--ping=false")
+	if code != 1 || !strings.Contains(out, "裸命令 sideeye，而且 PATH 上找不到") || !strings.Contains(out, "sideeye setup") {
+		t.Fatalf("裸命令找不到要提示重跑 setup：code=%d\n%s", code, out)
+	}
+
+	// 裸命令但 PATH 找得到：仍要提醒改成絕對路徑。
+	old := lookPath
+	t.Cleanup(func() { lookPath = old })
+	lookPath = func(name string) (string, error) {
+		if name == "sideeye" {
+			return "/usr/local/bin/sideeye", nil
+		}
+		return "/fake/bin/" + name, nil
+	}
+	if _, out := e.run("--ping=false"); !strings.Contains(out, "桌面 App 啟動的 agent 常常 PATH 不同") {
+		t.Errorf("裸命令即使 PATH 找得到也要提醒：\n%s", out)
+	}
+
+	// 絕對路徑但檔案被刪了。
+	lookPath = old
+	fakeCLIs(t, "omp")
+	e.install(t, e.exe) // 原地升級，不會留兩筆
+	if err := os.Remove(e.exe); err != nil {
+		t.Fatal(err)
+	}
+	code, out = e.run("--ping=false")
+	if code != 1 || !strings.Contains(out, "指向的檔案不存在") {
+		t.Fatalf("檔案被刪要指出：code=%d\n%s", code, out)
+	}
+	if strings.Count(out, "Codex：已掛") != 1 || !strings.Contains(out, "已掛 4 個") {
+		t.Errorf("升級後 Codex 只能有 4 個 hook：\n%s", out)
+	}
+}
+
+func TestDoctorNotExecutableAndPartialHooks(t *testing.T) {
+	e := newDoctorEnv(t)
+	t.Setenv(provider.APIKeyEnv, "k")
+	if err := os.Chmod(e.exe, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.install(t, e.exe)
+	if _, out := e.run("--ping=false"); !strings.Contains(out, "沒有執行權限") {
+		t.Errorf("沒有執行權限要指出：\n%s", out)
+	}
+
+	// 只留一個 hook：數量不足。
+	path := filepath.Join(e.codex, "hooks.json")
+	one := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":": sideeye-hook-form=1; ` + e.exe + ` emit --source codex --event stop","timeout":10}]}]}}`
+	if err := os.WriteFile(path, []byte(one), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, out := e.run("--ping=false"); !strings.Contains(out, "只掛了 1 個，應該有 4 個") {
+		t.Errorf("hook 數量不足要指出：\n%s", out)
+	}
+}
+
+func TestDoctorNothingMounted(t *testing.T) {
+	e := newDoctorEnv(t)
+	t.Setenv(provider.APIKeyEnv, "k")
+	code, out := e.run("--ping=false")
+	if code != 1 || !strings.Contains(out, "三家都沒掛") {
+		t.Fatalf("全沒掛要指引 setup：code=%d\n%s", code, out)
+	}
+}
+
+func TestDoctorBackendResolution(t *testing.T) {
+	e := newDoctorEnv(t)
+	e.install(t, e.exe)
+	e.startServer(t)
+	// 沒有金鑰、沒有 CLI：指引修法。
+	lookPath = func(string) (string, error) { return "", errors.New("not found") }
+	code, out := e.run("--ping=false")
+	if code != 1 || !strings.Contains(out, "LLM_API_KEY") || !strings.Contains(out, "登入本機 omp、claude 或 codex") {
+		t.Fatalf("沒有後端要給修復指引：code=%d\n%s", code, out)
+	}
+	// 免金鑰沿用本機 CLI。
+	fakeCLIs(t, "claude")
+	if _, out := e.run("--ping=false"); !strings.Contains(out, "本機 claude CLI") {
+		t.Errorf("應回報沿用本機 claude：\n%s", out)
+	}
+	// ~/.sideeye/env 的金鑰來源，但不印值。
+	home := os.Getenv("SIDEEYE_HOME")
+	writeEnvFile(t, home, provider.APIKeyEnv+"=sk-FILESECRET\n", 0o600)
+	_, out = e.run("--ping=false")
+	if !strings.Contains(out, "~/.sideeye/env") || strings.Contains(out, "sk-FILESECRET") {
+		t.Errorf("應回報金鑰來自 ~/.sideeye/env 且不印值：\n%s", out)
+	}
+}
+
+func TestDoctorLLMProbe(t *testing.T) {
+	e := newDoctorEnv(t)
+	e.install(t, e.exe)
+	e.startServer(t)
+	t.Setenv(provider.APIKeyEnv, "k")
+	prev := selectProbe
+	t.Cleanup(func() { selectProbe = prev })
+	selectProbe = func(provider.Provider) provider.Provider {
+		return failingLLM{errors.New("本機 omp CLI 超過 45s 未完成，已終止")}
+	}
+	code, out := e.run("--ping=false", "--llm")
+	if code != 1 || !strings.Contains(out, "實際呼叫失敗") || !strings.Contains(out, "超過 45s") {
+		t.Fatalf("探測失敗要指出原因：code=%d\n%s", code, out)
+	}
+	selectProbe = func(provider.Provider) provider.Provider { return okLLM{} }
+	code, out = e.run("--ping=false", "--llm")
+	if code != 0 || !strings.Contains(out, "實際呼叫成功") {
+		t.Fatalf("探測成功：code=%d\n%s", code, out)
+	}
+}
+
+type okLLM struct{}
+
+func (okLLM) Complete(context.Context, provider.Request) (provider.Response, error) {
+	return provider.Response{Text: `{"ok":true}`}, nil
+}
+
+// 舊版常駐不認得 /v1/health（404）：說明是舊版，不要誤報成沒在跑。
+func TestDoctorOldResidentWithoutHealthEndpoint(t *testing.T) {
+	e := newDoctorEnv(t)
+	e.install(t, e.exe)
+	t.Setenv(provider.APIKeyEnv, "k")
+	old := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(old.Close)
+	rt := protocol.Runtime{Version: 1, Addr: strings.TrimPrefix(old.URL, "http://"), Token: strings.Repeat("t", 40), PID: os.Getpid(), Started: time.Now().UTC()}
+	if err := protocol.SaveRuntime(os.Getenv("SIDEEYE_RUNTIME"), rt); err != nil {
+		t.Fatal(err)
+	}
+	code, out := e.run()
+	if code != 1 || !strings.Contains(out, "還在跑，但是舊版") || !strings.Contains(out, "舊版桌寵不會回應確認") {
+		t.Fatalf("舊版常駐要說明：code=%d\n%s", code, out)
+	}
+}

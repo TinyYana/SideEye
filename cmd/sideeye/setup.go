@@ -17,12 +17,13 @@ func runSetup(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	hooks, err := setup.SideEyeCodexHooks(*codexHome, *remove)
+	opts := setup.Options{Executable: setup.ResolveExecutable()}
+	hooks, err := setup.SideEyeCodexHooks(*codexHome, *remove, opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "sideeye setup: %v\n", err)
 		return 1
 	}
-	claudeSettings, err := setup.SideEyeClaudeHooks(*claudeHome, *remove)
+	claudeSettings, err := setup.SideEyeClaudeHooks(*claudeHome, *remove, opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "sideeye setup: %v\n", err)
 		return 1
@@ -45,9 +46,23 @@ func runSetup(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	fmt.Fprintf(stdout, "Codex hooks：%s（%s）\n", state(hooks), hooks.Path)
-	fmt.Fprintln(stdout, "請在 Codex 內執行 /hooks 檢視並授權信任新增的 hook；未授權前 hook 不會生效。")
-	fmt.Fprintf(stdout, "Claude Code hooks：%s（%s），新工作階段生效；可在 Claude Code 內用 /hooks 檢視。\n", state(claudeSettings), claudeSettings.Path)
+	fmt.Fprintf(stdout, "Claude Code hooks：%s（%s），新工作階段生效。\n", state(claudeSettings), claudeSettings.Path)
 	fmt.Fprintf(stdout, "OMP 擴充：%s（%s），重新啟動 omp 後生效。\n", state(omp), omp.Path)
+	fmt.Fprintf(stdout, "hook 命令指向：%s\n", hookTarget(opts))
 	fmt.Fprintln(stdout, setupBackendLine(stderr))
+	if hooks.Changed {
+		fmt.Fprintln(stdout, "Codex hook 命令有更新：進 Codex 輸入 /hooks 重新信任，之前信任過的也要，沒信任之前 Codex 不會執行。")
+	} else {
+		fmt.Fprintln(stdout, "進 Codex 輸入 /hooks，確認 SideEye 的 hook 已信任，沒信任之前 Codex 不會執行。")
+	}
+	fmt.Fprintln(stdout, "掛好後執行 sideeye 啟動桌寵，再跑 sideeye doctor 一秒確認連線。")
 	return 0
+}
+
+// hookTarget 是 setup 寫進 hook 的執行檔位置；解析不到絕對路徑時退回裸命令，並說明後果。
+func hookTarget(opts setup.Options) string {
+	if opts.Executable == "" {
+		return "裸命令 sideeye（解析不到自己的絕對路徑，agent 的 PATH 找不到 sideeye 時 hook 會靜默失效）"
+	}
+	return opts.Executable
 }

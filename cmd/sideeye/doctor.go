@@ -1,0 +1,278 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/TinyYana/SideEye/internal/config"
+	"github.com/TinyYana/SideEye/internal/pipeline"
+	"github.com/TinyYana/SideEye/internal/protocol"
+	"github.com/TinyYana/SideEye/internal/provider"
+	"github.com/TinyYana/SideEye/internal/setup"
+)
+
+const (
+	doctorHealthTimeout = 400 * time.Millisecond
+	doctorPingTimeout   = 500 * time.Millisecond
+	doctorProbeTimeout  = 45 * time.Second
+)
+
+// Codex 與 Claude Code 各自應該掛的 hook 數量，與 setup 寫入的事件一致。
+const (
+	codexHookCount  = 4
+	claudeHookCount = 5
+)
+
+// selectProbe 是 --llm 探測的測試縫：測試換成假模型，不呼叫真實後端。
+var selectProbe = func(p provider.Provider) provider.Provider { return p }
+
+// doctor 在一秒內回答四件事：桌寵活著嗎、三家 agent 的 hooks 掛好了嗎、用哪個模型後端、
+// 桌寵看不看得到連線。只讀、不呼叫模型（--llm 除外）、不印任何金鑰或 token。
+// 全部正常回傳 0，有任何一項需要處理回傳 1。
+func doctor(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("doctor")
+	ping := fs.Bool("ping", true, "常駐桌寵活著時，請它在右下角冒出一則確認氣泡；--ping=false 跳過")
+	probe := fs.Bool("llm", false, "實際呼叫一次模型後端並量測回應秒數（會耗少量額度）")
+	codexHome := fs.String("codex-home", setup.CodexHome(), "Codex 設定目錄")
+	claudeHome := fs.String("claude-home", setup.ClaudeHome(), "Claude Code 設定目錄")
+	ompHome := fs.String("omp-home", setup.OMPHome(), "OMP 設定目錄")
+	if err := fs.Parse(args); err != nil {
+		fmt.Fprintf(stderr, "sideeye doctor: %v\n", err)
+		return 2
+	}
+	explicitPing := false
+	fs.Visit(func(f *flag.Flag) { explicitPing = explicitPing || f.Name == "ping" })
+
+	d := &doctorRun{w: stdout, stderr: stderr}
+	fmt.Fprintf(stdout, "SideEye %s 自檢\n\n", version)
+	rt, state := d.resident()
+	d.hooks(*codexHome, *claudeHome, *ompHome)
+	d.backend(*probe)
+	if *ping {
+		d.ping(rt, state, explicitPing)
+	}
+	if d.problems > 0 {
+		fmt.Fprintf(stdout, "\n有 %d 項需要處理，照上面的指示做完再跑一次 sideeye doctor。\n", d.problems)
+		return 1
+	}
+	fmt.Fprintln(stdout, "\n全部正常。")
+	return 0
+}
+
+type doctorRun struct {
+	w, stderr io.Writer
+	problems  int
+}
+
+// bad 記一項需要處理的問題。
+func (d *doctorRun) bad(format string, a ...any) {
+	d.problems++
+	fmt.Fprintf(d.w, "   需要處理：%s\n", fmt.Sprintf(format, a...))
+}
+
+func (d *doctorRun) say(format string, a ...any) { fmt.Fprintf(d.w, format+"\n", a...) }
+
+// 常駐桌寵的狀態。
+type residentState int
+
+const (
+	residentDown residentState = iota // 沒在跑，或 runtime.json 已是殘留
+	residentOld                       // 在跑，但是舊版，不認得自檢端點
+	residentUp
+)
+
+// resident 檢查常駐桌寵：runtime.json 在不在、本機健康端點回不回。
+func (d *doctorRun) resident() (protocol.Runtime, residentState) {
+	d.say("1. 常駐桌寵")
+	path := config.RuntimePath()
+	rt, err := protocol.LoadRuntime(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		d.bad("沒有在執行。在終端機執行 sideeye 就會啟動，桌寵出現在螢幕右下角。")
+		return rt, residentDown
+	case err != nil:
+		d.bad("runtime.json 讀不了（%v）。關掉殘留的 sideeye 後重新執行 sideeye。", err)
+		return rt, residentDown
+	}
+	code, err := localCall(rt, http.MethodGet, protocol.HealthPath, nil, doctorHealthTimeout)
+	switch {
+	case err != nil:
+		d.bad("runtime.json 在，但連不上 PID %d（%v）。多半是上次沒正常結束，重新執行 sideeye 會自動接手。", rt.PID, shortErr(err))
+		return rt, residentDown
+	case code == http.StatusNotFound:
+		d.bad("PID %d 還在跑，但是舊版，不認得這個自檢。關掉它，用新版重新執行 sideeye。", rt.PID)
+		return rt, residentOld
+	case code != http.StatusOK:
+		d.bad("PID %d 回應異常（HTTP %d）。關掉它之後重新執行 sideeye。", rt.PID, code)
+		return rt, residentDown
+	}
+	d.say("   正在執行，PID %d，監聽 %s。", rt.PID, rt.Addr)
+	return rt, residentUp
+}
+
+// hooks 檢查 Codex、Claude Code 與 OMP：掛了沒有，hook 指向的 sideeye 執行檔還在不在。
+func (d *doctorRun) hooks(codexHome, claudeHome, ompHome string) {
+	d.say("2. Agent hooks")
+	mounted := 0
+	for _, a := range []struct {
+		name, file string
+		want       int
+	}{
+		{"Codex", filepath.Join(codexHome, "hooks.json"), codexHookCount},
+		{"Claude Code", filepath.Join(claudeHome, "settings.json"), claudeHookCount},
+	} {
+		if d.hookFile(a.name, a.file, a.want) {
+			mounted++
+		}
+	}
+	ext := setup.OMPExtensionPath(ompHome)
+	if data, err := os.ReadFile(ext); err == nil && bytes.HasPrefix(data, []byte(setup.OMPMarker)) {
+		mounted++
+		d.say("   OMP：擴充已安裝（%s），直接連本機桌寵，不經 sideeye 命令。", tilde(ext))
+	} else {
+		d.say("   OMP：沒有安裝。用 OMP 才需要。")
+	}
+	if mounted == 0 {
+		d.bad("三家都沒掛。執行 sideeye setup。")
+	}
+}
+
+// hookFile 回傳該 agent 是否有掛 SideEye。
+func (d *doctorRun) hookFile(name, file string, want int) bool {
+	cmds, err := setup.InstalledHookCommands(file)
+	if err != nil {
+		d.bad("%s：%v", name, err)
+		return false
+	}
+	if len(cmds) == 0 {
+		d.say("   %s：沒有掛。用 %s 才需要。", name, name)
+		return false
+	}
+	if len(cmds) < want {
+		d.bad("%s：只掛了 %d 個，應該有 %d 個。重新執行 sideeye setup 補齊。", name, len(cmds), want)
+	}
+	seen := map[string]bool{}
+	for _, c := range cmds {
+		exe, ok := setup.ExecutableOf(c)
+		if !ok || seen[exe] {
+			continue
+		}
+		seen[exe] = true
+		d.say("   %s：已掛 %d 個，指向 %s。", name, len(cmds), tilde(exe))
+		d.checkExecutable(name, exe)
+	}
+	if name == "Codex" {
+		d.say("   Codex 在新增或改過 hook 後要信任才會執行：進 Codex 輸入 /hooks，確認 SideEye 那幾筆已信任。")
+	}
+	return true
+}
+
+// checkExecutable 確認 hook 指向的 sideeye 真的存在而且可執行。
+func (d *doctorRun) checkExecutable(agent, exe string) {
+	if exe == "sideeye" {
+		if p, err := lookPath("sideeye"); err == nil {
+			again := "重新執行 sideeye setup 改成絕對路徑，新工作階段生效。"
+			if agent == "Codex" {
+				again = "重新執行 sideeye setup 改成絕對路徑，再到 Codex 輸入 /hooks 重新信任。"
+			}
+			d.bad("%s 的 hook 還是裸命令 sideeye。目前 PATH 找得到（%s），但桌面 App 啟動的 agent 常常 PATH 不同，會靜默失效。%s", agent, tilde(p), again)
+		} else {
+			d.bad("%s 的 hook 是裸命令 sideeye，而且 PATH 上找不到。重新執行 sideeye setup。", agent)
+		}
+		return
+	}
+	info, err := os.Stat(exe)
+	switch {
+	case err != nil:
+		d.bad("%s 的 hook 指向的檔案不存在（%s）。重新執行 sideeye setup 指到現在的位置。", agent, tilde(exe))
+	case !info.Mode().IsRegular():
+		d.bad("%s 的 hook 指向的不是一般檔案（%s）。重新執行 sideeye setup。", agent, tilde(exe))
+	case runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0:
+		d.bad("%s 的 hook 指向的檔案沒有執行權限（%s）。chmod +x 或重新安裝後再執行 sideeye setup。", agent, tilde(exe))
+	}
+}
+
+// backend 回報實際會用的模型後端，不印金鑰；probe 為 true 時實際呼叫一次並量測秒數。
+func (d *doctorRun) backend(probe bool) {
+	d.say("3. 模型後端")
+	b, err := selectBackend(d.stderr)
+	switch {
+	case errors.Is(err, provider.ErrNoBackend):
+		d.bad("沒有可用的後端。先登入本機 omp、claude 或 codex 其中一個，或在 ~/.sideeye/env 寫入 LLM_API_KEY。")
+		return
+	case err != nil:
+		d.bad("後端設定不可用：%v", err)
+		return
+	}
+	d.say("   %s。", b.summary())
+	if !probe {
+		d.say("   想確認它夠不夠快：sideeye doctor --llm。")
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), doctorProbeTimeout)
+	defer cancel()
+	start := time.Now()
+	_, err = selectProbe(b.Provider).Complete(ctx, provider.Request{
+		System: "你是連線測試。只輸出 {\"ok\":true}。", User: "ping", Effort: provider.EffortLow, JSON: true, MaxTokens: 16,
+	})
+	took := time.Since(start).Round(100 * time.Millisecond)
+	switch {
+	case err != nil:
+		d.bad("實際呼叫失敗（%s）：%v", took, err)
+	case took > pipeline.DefaultStage1Timeout/2:
+		d.bad("呼叫成功，但一個極短的請求就花了 %s。審查要處理的內容大得多，容易逾時（提問階段上限 %s，增量審查上限 %s）。換較快的模型或後端。", took, pipeline.DefaultStage1Timeout, pipeline.DefaultStage2Timeout)
+	default:
+		d.say("   實際呼叫成功，極短請求 %s 回應（提問階段上限 %s，增量審查上限 %s）。", took, pipeline.DefaultStage1Timeout, pipeline.DefaultStage2Timeout)
+	}
+}
+
+// ping 請常駐桌寵冒出確認便箋。便箋走本機 IPC，不經審查管線，不耗 token。
+func (d *doctorRun) ping(rt protocol.Runtime, state residentState, explicit bool) {
+	d.say("4. 桌寵反應")
+	if state != residentUp {
+		if state == residentOld {
+			d.say("   舊版桌寵不會回應確認，換成新版後再跑。")
+		} else if explicit {
+			d.say("   桌寵沒有在執行，沒辦法請它說話。先在終端機執行 sideeye，再跑 sideeye doctor --ping。")
+		} else {
+			d.say("   桌寵沒有在執行，略過。")
+		}
+		return
+	}
+	code, err := localCall(rt, http.MethodPost, protocol.NotifyTestPath, nil, doctorPingTimeout)
+	switch {
+	case err != nil:
+		d.bad("送不到桌寵（%v）。", shortErr(err))
+	case code != http.StatusNoContent:
+		d.bad("桌寵回應異常（HTTP %d）。這個版本的 sideeye 可能比執行中的舊，關掉桌寵後重新執行 sideeye。", code)
+	default:
+		d.say("   已請桌寵側目一下並說「%s」，請看螢幕右下角。沒看到的話，桌寵可能被其他視窗蓋住或跑在別的螢幕。", noticePing)
+	}
+}
+
+// tilde 把家目錄換成 ~，輸出短一點。
+func tilde(p string) string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" && strings.HasPrefix(p, home+string(filepath.Separator)) {
+		return "~" + p[len(home):]
+	}
+	return p
+}
+
+// shortErr 去掉 url.Error 的 URL，只留原因。
+func shortErr(err error) string {
+	var ue interface{ Unwrap() error }
+	if errors.As(err, &ue) && ue.Unwrap() != nil {
+		return ue.Unwrap().Error()
+	}
+	return err.Error()
+}

@@ -38,6 +38,7 @@ type Server struct {
 	socketInfo  os.FileInfo
 	locks       []*lockfile.Lock
 	events      chan protocol.Event
+	pings       chan struct{}
 	dropped     atomic.Uint64
 	closeOnce   sync.Once
 }
@@ -76,6 +77,7 @@ func Start(opts Options) (*Server, error) {
 		socketPath:  opts.SocketPath,
 		locks:       locks,
 		events:      make(chan protocol.Event, queueSize(opts.QueueSize)),
+		pings:       make(chan struct{}, 1),
 	}
 	if opts.SocketPath != "" {
 		s.socketInfo, err = os.Lstat(opts.SocketPath)
@@ -105,6 +107,8 @@ func Start(opts Options) (*Server, error) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc(protocol.EventsPath, s.handleEvent)
+	mux.HandleFunc(protocol.HealthPath, s.handleHealth)
+	mux.HandleFunc(protocol.NotifyTestPath, s.handleNotifyTest)
 	s.http = &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: time.Second,
@@ -231,6 +235,9 @@ func (s *Server) Runtime() protocol.Runtime { return s.runtime }
 // Events 是已通過驗證的事件佇列。
 func (s *Server) Events() <-chan protocol.Event { return s.events }
 
+// Pings 在每次 doctor --ping 抵達時送出一個訊號；連續多次合併成一個，不會堆積。
+func (s *Server) Pings() <-chan struct{} { return s.pings }
+
 // Dropped 回傳因佇列滿而丟棄的事件數。
 func (s *Server) Dropped() uint64 { return s.dropped.Load() }
 
@@ -260,6 +267,40 @@ func (s *Server) handleEvent(w http.ResponseWriter, r *http.Request) {
 	case s.events <- ev:
 	default:
 		s.dropped.Add(1)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleHealth 回答「你還活著嗎」。回應只含 pid 與啟動時間，不含 token。
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "只接受 GET", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.authorized(r) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="sideeye"`)
+		http.Error(w, "缺少或錯誤的 Bearer Token", http.StatusUnauthorized)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	fmt.Fprintf(w, `{"ok":true,"pid":%d,"started":%q}`+"\n", s.runtime.PID, s.runtime.Started.Format(time.RFC3339))
+}
+
+func (s *Server) handleNotifyTest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "只接受 POST", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.authorized(r) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="sideeye"`)
+		http.Error(w, "缺少或錯誤的 Bearer Token", http.StatusUnauthorized)
+		return
+	}
+	select {
+	case s.pings <- struct{}{}:
+	default: // 已有一則待處理，合併
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

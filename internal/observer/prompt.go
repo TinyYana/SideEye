@@ -110,6 +110,7 @@ func BuildStage2With(steps []LockedStep, watchlist []WatchItem, reason string, p
 		System:    Stage2SystemPrompt,
 		User:      user,
 		Effort:    provider.EffortHigh,
+		Fast:      true,
 		JSON:      true,
 		MaxTokens: 1024,
 	}

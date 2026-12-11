@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,12 +34,19 @@ type fakeApp struct {
 	quitOnce sync.Once
 	runErr   error
 	opts     gui.Options
+	notices  []string
 }
 
 func (f *fakeApp) Present(c ledger.Card) { f.mu.Lock(); f.cards = append(f.cards, c); f.mu.Unlock() }
 func (f *fakeApp) Observe(s string, _ pet.Mood) {
 	f.mu.Lock()
 	f.observed = append(f.observed, s)
+	f.mu.Unlock()
+}
+func (f *fakeApp) Activity(string, pet.Activity) {}
+func (f *fakeApp) Notice(text string, _ bool) {
+	f.mu.Lock()
+	f.notices = append(f.notices, text)
 	f.mu.Unlock()
 }
 func (f *fakeApp) Run() error {
@@ -190,8 +198,10 @@ type recorder struct {
 	cards []ledger.Card
 }
 
-func (r *recorder) Present(c ledger.Card)        { r.cards = append(r.cards, c) }
-func (r *recorder) Observe(_ string, m pet.Mood) { r.moods = append(r.moods, m) }
+func (r *recorder) Present(c ledger.Card)         { r.cards = append(r.cards, c) }
+func (r *recorder) Observe(_ string, m pet.Mood)  { r.moods = append(r.moods, m) }
+func (r *recorder) Activity(string, pet.Activity) {}
+func (r *recorder) Notice(string, bool)           {}
 
 func TestDispatchObservesThenPresents(t *testing.T) {
 	r := &recorder{}
@@ -218,7 +228,7 @@ func TestEventLoopRestoresPersistedBackoff(t *testing.T) {
 	events := make(chan protocol.Event)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { c.eventLoop(ctx, events, &recorder{}, io.Discard); close(done) }()
+	go func() { c.eventLoop(ctx, events, nil, &recorder{}, io.Discard); close(done) }()
 	events <- protocol.Event{Source: "codex", SessionID: "s5", Type: protocol.EventSessionStart}
 	for deadline := time.Now().Add(5 * time.Second); c.p.ReviewEvery("s5") != 16 && time.Now().Before(deadline); {
 		time.Sleep(5 * time.Millisecond)
@@ -267,6 +277,25 @@ func TestResidentRunGUIWiring(t *testing.T) {
 	}
 	if app.opts.Feedback == nil || app.opts.Ack == nil || app.opts.Loaded.Renderer == nil {
 		t.Errorf("GUI 依賴未接線：%+v", app.opts)
+	}
+	// 開場便箋、第一次 session_start 的連線便箋，以及 doctor --ping 走真實本機 IPC 送到桌寵。
+	rt, err := protocol.LoadRuntime(os.Getenv("SIDEEYE_RUNTIME"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, err := localCall(rt, http.MethodPost, protocol.NotifyTestPath, nil, time.Second); err != nil || code != http.StatusNoContent {
+		t.Fatalf("notify-test = %d %v", code, err)
+	}
+	waitFor(t, "ping 便箋", func() bool {
+		app.mu.Lock()
+		defer app.mu.Unlock()
+		return len(app.notices) >= 3
+	})
+	app.mu.Lock()
+	notices := append([]string(nil), app.notices...)
+	app.mu.Unlock()
+	if notices[0] != noticeStartup || notices[1] != "連上 Codex 了，我在旁邊看著" || notices[len(notices)-1] != noticePing {
+		t.Errorf("便箋順序應是開場、連上 Codex、連線正常：%q", notices)
 	}
 	if app.opts.Loaded.Renderer.Name() != "sprite" || app.opts.Loaded.FellBack || app.opts.Loaded.Err != nil {
 		t.Errorf("未帶 --character 應直接載入內嵌預設角色包：%+v", app.opts.Loaded)

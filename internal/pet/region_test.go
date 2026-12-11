@@ -75,7 +75,7 @@ func TestCardBoundsClamps(t *testing.T) {
 	if ClampCardH(10) != CardMinH || ClampCardH(9999) != CardH || ClampCardH(300) != 300 {
 		t.Error("ClampCardH 應限制在 CardMinH 與 CardH 之間")
 	}
-	px, py := DefaultPosition(work)
+	px, py := DefaultPosition(work, work)
 	if px+WindowW > work.W || py+WindowH > work.H {
 		t.Errorf("預設位置超出工作區：%d,%d", px, py)
 	}
@@ -85,7 +85,7 @@ func TestCardBoundsClamps(t *testing.T) {
 // 內容超出的部分靠卡片內捲動。
 func TestCardBoundsTinyWorkArea(t *testing.T) {
 	for _, work := range []IRect{{0, 0, 360, 420}, {40, 25, 360, 420}, {0, 0, 300, 200}, {10, 10, 200, 10}} {
-		petX, petY := DefaultPosition(work)
+		petX, petY := DefaultPosition(work, work)
 		for _, pet := range [][2]int{{petX, petY}, {work.X, work.Y}, {work.X + work.W, work.Y + work.H}} {
 			var bottom int
 			for i, h := range []int{CardMinH, 300, CardH, 9999} {
@@ -111,18 +111,49 @@ func TestCardBoundsTinyWorkArea(t *testing.T) {
 	}
 }
 
-// 半身像貼齊工作區底緣：視窗底緣就是工作區底緣，角色繪製框底緣就是視窗底緣。
-func TestCharacterAnchoredToWorkAreaBottom(t *testing.T) {
+// 半身像貼齊螢幕實體底緣：角色繪製框底緣就是視窗底緣，視窗底緣就是 screen 底緣，零縫隙。
+// macOS 傳完整 Bounds：WorkArea 扣掉 Dock 後底緣上移，用它算就是懸空的原因。
+func TestCharacterAnchoredToScreenBottom(t *testing.T) {
 	if CharY+CharSize != WindowH {
 		t.Errorf("角色底緣 %d 應等於視窗底緣 %d", CharY+CharSize, WindowH)
 	}
-	work := IRect{0, 25, 1440, 875}
-	px, py := DefaultPosition(work)
-	if py+WindowH != work.Y+work.H {
-		t.Errorf("視窗底緣 %d 應貼齊工作區底緣 %d", py+WindowH, work.Y+work.H)
+	cases := []struct {
+		name         string
+		screen, work IRect
+		wantX        int
+	}{
+		{"mac Dock 在底部", IRect{0, 0, 1440, 900}, IRect{0, 25, 1440, 815}, 1440 - WindowW - 16},
+		{"Dock 在右側改靠工作區右緣", IRect{0, 0, 1440, 900}, IRect{0, 25, 1380, 875}, 1380 - WindowW - 16},
+		{"Dock 在左側", IRect{0, 0, 1440, 900}, IRect{80, 25, 1360, 875}, 1440 - WindowW - 16},
+		{"副螢幕原點非零", IRect{-1920, 0, 1920, 1080}, IRect{-1920, 25, 1920, 1055}, -WindowW - 16},
+		{"高解析度", IRect{0, 0, 3008, 1692}, IRect{0, 38, 3008, 1654}, 3008 - WindowW - 16},
+		{"窄到放不下時左緣夾在螢幕內", IRect{100, 0, 200, 600}, IRect{100, 0, 200, 600}, 100},
 	}
-	if work.X+work.W-(px+WindowW) != 16 {
-		t.Errorf("右側應保留 16：%d", work.X+work.W-(px+WindowW))
+	for _, c := range cases {
+		x, y := DefaultPosition(c.screen, c.work)
+		if y+WindowH != c.screen.Y+c.screen.H {
+			t.Errorf("%s：視窗底緣 %d 應貼齊螢幕底緣 %d", c.name, y+WindowH, c.screen.Y+c.screen.H)
+		}
+		if x != c.wantX {
+			t.Errorf("%s：x=%d，應為 %d", c.name, x, c.wantX)
+		}
+		if x < c.screen.X {
+			t.Errorf("%s：x=%d 超出螢幕左緣", c.name, x)
+		}
+	}
+}
+
+// 桌寵貼著螢幕最底緣時，卡片仍完整落在工作區內，不被底緣或右緣裁切。
+func TestCardInsideWorkWhenPetAtScreenBottom(t *testing.T) {
+	screen := IRect{0, 0, 1440, 900}
+	for _, work := range []IRect{{0, 25, 1440, 815}, {0, 25, 1380, 875}, {0, 25, 1440, 875}} {
+		px, py := DefaultPosition(screen, work)
+		for _, h := range []int{CardMinH, 300, CardH, 9999} {
+			b := CardBounds(px, py, h, work)
+			if b.X < work.X || b.Y < work.Y || b.X+b.W > work.X+work.W || b.Y+b.H > work.Y+work.H-cardBottomGap {
+				t.Errorf("work=%+v h=%d 卡片 %+v 超出可視範圍", work, h, b)
+			}
+		}
 	}
 }
 

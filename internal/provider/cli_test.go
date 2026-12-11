@@ -324,3 +324,23 @@ func TestExtractJSONObject(t *testing.T) {
 		}
 	}
 }
+
+// Fast 的呼叫（Stage 2）在 omp 與 claude 降一級：high 變 medium，max 變 high，low 不變。
+// 不是 Fast 的呼叫（Critic，防幻覺的最後一層）維持原檔位。
+func TestCLIEffortLoweredOnlyWhenFast(t *testing.T) {
+	for _, c := range []struct {
+		effort Effort
+		fast   bool
+		want   string
+	}{{EffortLow, true, "low"}, {EffortHigh, true, "medium"}, {EffortMax, true, "high"},
+		{EffortLow, false, "low"}, {EffortHigh, false, "high"}, {EffortMax, false, "max"}} {
+		omp := complete(t, helperCLI(t, CLIOmp, "echo", ""), Request{User: "u", Effort: c.effort, Fast: c.fast})
+		if !hasSeq(omp.Args, "--thinking="+c.want) {
+			t.Errorf("omp %s fast=%v 應為 --thinking=%s：%v", c.effort, c.fast, c.want, omp.Args)
+		}
+		cl := complete(t, helperCLI(t, CLIClaude, "echo", ""), Request{User: "u", Effort: c.effort, Fast: c.fast})
+		if !hasSeq(cl.Args, "--effort="+c.want) {
+			t.Errorf("claude %s fast=%v 應為 --effort=%s：%v", c.effort, c.fast, c.want, cl.Args)
+		}
+	}
+}

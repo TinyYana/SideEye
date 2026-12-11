@@ -52,14 +52,15 @@ SideEye 快速上手
 1. 掛載 Codex、Claude Code 與 OMP（可重複執行，不會覆蓋你原有的設定）
      sideeye setup
 
-2. 模型連線
-   本機已有 omp、claude 或 codex CLI 時，SideEye 直接沿用，免另外申請 API Key。
-   需要改走直連 API 時，把 LLM_API_KEY 寫進 ~/.sideeye/env，再收緊權限：
-     chmod 600 ~/.sideeye/env
-   Windows 的檔案在 %USERPROFILE%\.sideeye\env。
+2. 裝完後三步
+   (1) 執行 sideeye，桌寵會停在螢幕右下角
+   (2) 進 Codex 輸入 /hooks，信任 SideEye 的 hook
+   (3) 執行 sideeye doctor，一秒確認連線
 
-3. 啟動桌寵
-     sideeye
+模型連線：本機已有 omp、claude 或 codex CLI 時，SideEye 直接沿用，免申請 API Key。
+想改走直連 API，把 LLM_API_KEY 寫進 ~/.sideeye/env，再收緊權限：
+  chmod 600 ~/.sideeye/env
+Windows 的檔案在 %USERPROFILE%\.sideeye\env。
 
 sideeye 要放在 PATH 裡的目錄，上面的命令才找得到它。Windows 請用 sideeye.exe。
 更多說明與原始碼：https://github.com/TinyYana/SideEye

@@ -361,3 +361,24 @@ func samePackPixel(a, b color.NRGBA) bool {
 func absPackDiff(a, b uint32) uint32 {
 	return max(a, b) - min(a, b)
 }
+
+// 預設角色每一張差分的最底一列都有不透明像素：繪製框底緣貼視窗底緣時，人物下緣沒有透明留白，
+// 貼螢幕底緣才是真的零縫隙。
+func TestDefaultPackBottomRowOpaque(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join(defaultPackDir, "*.png"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("找不到預設角色差分圖：%v", err)
+	}
+	for _, f := range files {
+		im := readPackPNG(t, f)
+		b, opaque := im.Bounds(), 0
+		for x := b.Min.X; x < b.Max.X; x++ {
+			if im.NRGBAAt(x, b.Max.Y-1).A >= 128 {
+				opaque++
+			}
+		}
+		if opaque == 0 {
+			t.Errorf("%s 最底一列全透明，人物會懸空", filepath.Base(f))
+		}
+	}
+}

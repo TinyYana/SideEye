@@ -69,6 +69,29 @@ func parseResident(name string, defaultGUI bool, args []string, stderr io.Writer
 type presenter interface {
 	Present(ledger.Card)
 	Observe(session string, mood pet.Mood)
+	// Activity 回報宿主 agent 這一輪的進度；桌寵用來低調側看，不出氣泡。
+	Activity(session string, act pet.Activity)
+	// Notice 顯示約 3 秒自動消失的便箋（開場確認、doctor --ping）；glance 為 true 時同時側目。
+	Notice(text string, glance bool)
+}
+
+// 便箋文字。開場與連線確認各一句，其餘時候桌寵保持安靜。
+const (
+	noticeStartup = "我在右下角看著，有事會叫你"
+	noticePing    = "連線正常，我在右下角看著了"
+)
+
+// sourceName 是 session 來源在便箋裡的顯示名稱。
+func sourceName(source string) string {
+	switch source {
+	case "codex":
+		return "Codex"
+	case "claude":
+		return "Claude Code"
+	case "omp":
+		return "OMP"
+	}
+	return source
 }
 
 // guiApp 是 *gui.App 的最小介面，測試換成假實作，不開任何視窗。
@@ -86,7 +109,9 @@ type logPresenter struct{ w io.Writer }
 func (l logPresenter) Present(c ledger.Card) {
 	fmt.Fprintf(l.w, "sideeye: 訊號 session=%s topic=%s mood=%s\n", c.SessionID, c.Signal.TopicKey, c.Signal.Mood)
 }
-func (logPresenter) Observe(string, pet.Mood) {}
+func (logPresenter) Observe(string, pet.Mood)      {}
+func (logPresenter) Activity(string, pet.Activity) {}
+func (l logPresenter) Notice(text string, _ bool)  { fmt.Fprintf(l.w, "sideeye: 通知：%s\n", text) }
 
 // core 串接審查管線與帳本：回饋按鈕的四個出口都在這裡落地。
 type core struct {
@@ -118,13 +143,30 @@ func dispatch(res pipeline.Result, pres presenter) {
 	}
 }
 
+// activityOf 把事件類型對應到桌寵的專注狀態；沒有對應的事件回傳 false。
+func activityOf(eventType string) (pet.Activity, bool) {
+	switch eventType {
+	case protocol.EventSessionStart, protocol.EventPromptSubmit, protocol.EventToolStep:
+		return pet.ActWorking, true
+	case protocol.EventTurnStop:
+		return pet.ActFinished, true
+	case protocol.EventSessionEnd:
+		return pet.ActLeft, true
+	}
+	return 0, false
+}
+
 // eventLoop 依序處理事件，直到 ctx 結束。新 session 第一次出現時載回它在帳本裡的退避間隔。
-func (c *core) eventLoop(ctx context.Context, events <-chan protocol.Event, pres presenter, stderr io.Writer) {
+// pings 是 doctor --ping 的測試通知，可為 nil。
+func (c *core) eventLoop(ctx context.Context, events <-chan protocol.Event, pings <-chan struct{}, pres presenter, stderr io.Writer) {
 	seen := map[string]bool{}
+	greeted := false
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-pings:
+			pres.Notice(noticePing, true)
 		case ev := <-events:
 			if !seen[ev.SessionID] {
 				seen[ev.SessionID] = true
@@ -132,9 +174,27 @@ func (c *core) eventLoop(ctx context.Context, events <-chan protocol.Event, pres
 					c.p.SetReviewEvery(ev.SessionID, n)
 				}
 			}
+			act, hasAct := activityOf(ev.Type)
+			// 提問與工具步驟會先呼叫模型審查，可能等上幾十秒：已確認是前景的 session 先擺出專注的樣子。
+			if hasAct && act == pet.ActWorking && ev.Type != protocol.EventSessionStart && !c.p.Ignored(ev.SessionID) {
+				pres.Activity(ev.SessionID, act)
+			}
 			res, err := c.p.Handle(ctx, ev)
 			if err != nil {
 				fmt.Fprintf(stderr, "sideeye: 處理事件失敗：%v\n", err)
+			}
+			if res.Cause != nil {
+				// 模型呼叫失敗、逾時或回覆無法解析。沒有這一行，使用者只會看到桌寵從來不說話。
+				fmt.Fprintf(stderr, "sideeye: 審查沒有結果（session %s，%s）：%v\n", res.SessionID, res.Dropped, res.Cause)
+			}
+			if res.Ignored {
+				pres.Activity(ev.SessionID, pet.ActLeft) // 第一個事件就是提問或工具步驟的背景 worker：撤回先前擺出的專注
+			} else if hasAct {
+				pres.Activity(ev.SessionID, act)
+			}
+			if ev.Type == protocol.EventSessionStart && !res.Ignored && !greeted {
+				greeted = true
+				pres.Notice("連上 "+sourceName(ev.Source)+" 了，我在旁邊看著", false)
 			}
 			dispatch(res, pres)
 		}
@@ -214,11 +274,12 @@ func residentRun(ctx context.Context, o residentOpts, stderr io.Writer) int {
 		loaded := pet.LoadRenderer(o.character, uint64(time.Now().UnixNano()))
 		app = newGUI(gui.Options{Loaded: loaded, Feedback: c.feedback, Ack: p.Ack, Log: stderr})
 		pres = app
+		app.Notice(noticeStartup, false)
 	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		c.eventLoop(ctx, s.Events(), pres, stderr)
+		c.eventLoop(ctx, s.Events(), s.Pings(), pres, stderr)
 	}()
 
 	code := 0
