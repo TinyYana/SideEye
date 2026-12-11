@@ -592,18 +592,81 @@ func TestDoctorLLMProbeTempDirFailureNeverEchoesPath(t *testing.T) {
 	}
 }
 
-// SIDEEYE_HOME 是一般檔案時，doctor 的 stdout 與 stderr 都不得出現實際路徑或原始 PathError。
-func TestDoctorHomeIsFileNeverEchoesPath(t *testing.T) {
-	const sentinel = "SENTINEL-DOCTOR-HOME-FILE"
+// doctorAll 跑 doctor 並回傳 exit code 與 stdout 加 stderr 的全部輸出。
+func doctorAll(args ...string) (int, string) {
+	var out, errb bytes.Buffer
+	code := run(append([]string{"doctor"}, args...), strings.NewReader(""), &out, &errb)
+	return code, out.String() + errb.String()
+}
+
+// 不覆寫 SIDEEYE_RUNTIME，SIDEEYE_HOME 與各 agent 的設定目錄都指向含哨兵的一般檔案：
+// runtime.json、三家 hooks 與 env 檔的讀取失敗都只能是固定診斷碼，輸出不得有哨兵或原始 PathError。
+func TestDoctorFilesInsteadOfDirsNeverEchoPaths(t *testing.T) {
+	const sentinel = "SENTINEL-DOCTOR-FILE"
+	isolatedHome(t)
+	t.Setenv("SIDEEYE_RUNTIME", "")
+	root := t.TempDir()
+	mk := func(name string) string {
+		p := filepath.Join(root, sentinel+"-"+name)
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	t.Setenv("SIDEEYE_HOME", mk("home"))
+	if _, err := os.ReadFile(filepath.Join(mk("probe"), "runtime.json")); err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Skipf("這個平台不會對「檔案當目錄」回非 NotExist 錯誤：%v", err)
+	}
+	code, out := doctorAll("--codex-home", mk("codex"), "--claude-home", mk("claude"), "--omp-home", mk("omp"), "--ping=false", "--llm")
+	if code != 1 {
+		t.Fatalf("code = %d\n%s", code, out)
+	}
+	for _, want := range []string{"runtime_read_error", "hook_read_error"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("缺少固定診斷碼 %s：\n%s", want, out)
+		}
+	}
+	for _, leak := range []string{sentinel, root, "not a directory", "ENOTDIR", "lstat", "open ", "stat "} {
+		if strings.Contains(out, leak) {
+			t.Errorf("輸出帶出 %q：\n%s", leak, out)
+		}
+	}
+}
+
+// runtime.json 與 hooks 設定檔內容不合法（檔案內容含哨兵）：只報 runtime_invalid、hook_invalid，不回顯內容。
+func TestDoctorInvalidFilesNeverEchoContents(t *testing.T) {
+	const sentinel = "SENTINEL-DOCTOR-CONTENT"
 	e := newDoctorEnv(t)
-	file := filepath.Join(t.TempDir(), sentinel)
-	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+	garbage := []byte("{\"" + sentinel + "\": nope")
+	if err := os.WriteFile(os.Getenv("SIDEEYE_RUNTIME"), garbage, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("SIDEEYE_HOME", file)
-	var out, errb bytes.Buffer
-	run(append([]string{"doctor"}, append(e.flags, "--ping=false")...), strings.NewReader(""), &out, &errb)
-	if all := out.String() + errb.String(); strings.Contains(all, sentinel) {
-		t.Fatalf("doctor 輸出帶出實際路徑：\n%s", all)
+	for _, f := range []string{filepath.Join(e.codex, "hooks.json"), filepath.Join(e.claude, "settings.json")} {
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, garbage, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out := doctorAll(append(e.flags, "--ping=false")...)
+	if code != 1 || !strings.Contains(out, "runtime_invalid") || !strings.Contains(out, "hook_invalid") {
+		t.Fatalf("code=%d\n%s", code, out)
+	}
+	if strings.Contains(out, sentinel) || strings.Contains(out, e.dir) {
+		t.Fatalf("輸出帶出檔案內容或路徑：\n%s", out)
+	}
+}
+
+// 旗標解析錯誤不回顯使用者填的值（可能是貼錯位置的設定值）。
+func TestDoctorFlagErrorNeverEchoesValue(t *testing.T) {
+	const sentinel = "SENTINEL-DOCTOR-FLAG"
+	code, out := doctorAll("--ping=" + sentinel)
+	if code != 2 || strings.Contains(out, sentinel) || !strings.Contains(out, "doctor_flag_error") {
+		t.Fatalf("code=%d\n%s", code, out)
+	}
+	code, out = doctorAll("--" + sentinel)
+	if code != 2 || strings.Contains(out, sentinel) {
+		t.Fatalf("code=%d\n%s", code, out)
 	}
 }

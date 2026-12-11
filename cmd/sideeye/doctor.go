@@ -7,6 +7,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -41,7 +43,8 @@ func doctor(args []string, stdout, stderr io.Writer) int {
 	claudeHome := fs.String("claude-home", setup.ClaudeHome(), "Claude Code 設定目錄")
 	ompHome := fs.String("omp-home", setup.OMPHome(), "OMP 設定目錄")
 	if err := fs.Parse(args); err != nil {
-		fmt.Fprintf(stderr, "sideeye doctor: %v\n", err)
+		// 不回顯原始 err：旗標值可能是貼錯位置的路徑或設定值。
+		fmt.Fprintln(stderr, "sideeye doctor: doctor_flag_error，參數無法解析。可用參數：--ping、--llm、--codex-home、--claude-home、--omp-home")
 		return 2
 	}
 	explicitPing := false
@@ -95,13 +98,13 @@ func (d *doctorRun) resident() (protocol.Runtime, residentState) {
 		d.bad("沒有在執行。在終端機執行 sideeye 就會啟動，桌寵出現在螢幕右下角。")
 		return rt, residentDown
 	case err != nil:
-		d.bad("runtime.json 讀不了（%v）。關掉殘留的 sideeye 後重新執行 sideeye。", err)
+		d.bad("%s：runtime.json 無法使用。關掉殘留的 sideeye 後重新執行 sideeye。", fileDiag("runtime", err))
 		return rt, residentDown
 	}
 	code, err := localCall(rt, http.MethodGet, protocol.HealthPath, nil, doctorHealthTimeout)
 	switch {
 	case err != nil:
-		d.bad("runtime.json 在，但連不上 PID %d（%v）。多半是上次沒正常結束，重新執行 sideeye 會自動接手。", rt.PID, shortErr(err))
+		d.bad("runtime.json 在，但連不上 PID %d（%s）。多半是上次沒正常結束，重新執行 sideeye 會自動接手。", rt.PID, callDiag("health", err))
 		return rt, residentDown
 	case code == http.StatusNotFound:
 		d.bad("PID %d 還在跑，但是舊版，不認得這個自檢。關掉它，用新版重新執行 sideeye。", rt.PID)
@@ -146,7 +149,7 @@ func (d *doctorRun) hooks(codexHome, claudeHome, ompHome string) {
 func (d *doctorRun) hookFile(name, file string, want setup.HookContract) bool {
 	byEvent, err := setup.InstalledHooks(file)
 	if err != nil {
-		d.bad("%s：%v", name, err)
+		d.bad("%s：%s，設定檔無法使用。檢查該 agent 的設定檔權限與 JSON 格式，或重新執行 sideeye setup。", name, fileDiag("hook", err))
 		return false
 	}
 	if len(byEvent) == 0 {
@@ -276,7 +279,7 @@ func (d *doctorRun) ping(rt protocol.Runtime, state residentState, explicit bool
 	code, err := localCall(rt, http.MethodPost, protocol.NotifyTestPath, nil, doctorPingTimeout)
 	switch {
 	case err != nil:
-		d.bad("送不到桌寵（%v）。", shortErr(err))
+		d.bad("送不到桌寵（%s）。", callDiag("notify", err))
 	case code != http.StatusNoContent:
 		d.bad("桌寵回應異常（HTTP %d）。這個版本的 sideeye 可能比執行中的舊，關掉桌寵後重新執行 sideeye。", code)
 	default:
@@ -292,11 +295,23 @@ func tilde(p string) string {
 	return p
 }
 
-// shortErr 去掉 url.Error 的 URL，只留原因。
-func shortErr(err error) string {
-	var ue interface{ Unwrap() error }
-	if errors.As(err, &ue) && ue.Unwrap() != nil {
-		return ue.Unwrap().Error()
+// 診斷碼只用固定字串，不回顯原始 err：PathError、SIDEEYE_HOME 與各 agent 的設定目錄都可能夾帶使用者填的路徑，
+// 解析錯誤也可能夾帶檔案內容。
+
+// fileDiag 把讀檔或解析錯誤轉成 <kind>_read_error（開檔、stat 失敗）或 <kind>_invalid（權限、格式不合法）。
+func fileDiag(kind string, err error) string {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return kind + "_read_error"
 	}
-	return err.Error()
+	return kind + "_invalid"
+}
+
+// callDiag 把本機 HTTP 呼叫錯誤轉成 <kind>_timeout 或 <kind>_unreachable。
+func callDiag(kind string, err error) string {
+	var ne net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) {
+		return kind + "_timeout"
+	}
+	return kind + "_unreachable"
 }
