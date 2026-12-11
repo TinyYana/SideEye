@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -91,7 +92,7 @@ func TestDoctorHealthyEndToEnd(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("全部正常應回 0：%d\n%s", code, out)
 	}
-	for _, want := range []string{"正在執行，PID", "Codex：已掛 4 個", "Claude Code：已掛 5 個", "OMP：擴充已安裝", "OpenAI-compatible API", "已請桌寵側目", "全部正常"} {
+	for _, want := range []string{"正在執行，PID", "Codex：SessionStart、UserPromptSubmit、PostToolUse、Stop 都已掛上", "Claude Code：SessionStart、UserPromptSubmit、PostToolUse、Stop、SessionEnd 都已掛上", "OMP：擴充已安裝", "OpenAI-compatible API", "已請桌寵側目", "全部正常"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("輸出缺少 %q\n%s", want, out)
 		}
@@ -191,8 +192,8 @@ func TestDoctorFlagsBareAndMissingHookExecutable(t *testing.T) {
 	if code != 1 || !strings.Contains(out, "指向的檔案不存在") {
 		t.Fatalf("檔案被刪要指出：code=%d\n%s", code, out)
 	}
-	if strings.Count(out, "Codex：已掛") != 1 || !strings.Contains(out, "已掛 4 個") {
-		t.Errorf("升級後 Codex 只能有 4 個 hook：\n%s", out)
+	if strings.Count(out, "Codex：hook 指向") != 1 {
+		t.Errorf("升級後 Codex 的 hook 只能指向一個位置：\n%s", out)
 	}
 }
 
@@ -207,14 +208,55 @@ func TestDoctorNotExecutableAndPartialHooks(t *testing.T) {
 		t.Errorf("沒有執行權限要指出：\n%s", out)
 	}
 
-	// 只留一個 hook：數量不足。
+	// 只留 Stop：其他三個事件要逐一點名。
 	path := filepath.Join(e.codex, "hooks.json")
-	one := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":": sideeye-hook-form=1; ` + e.exe + ` emit --source codex --event stop","timeout":10}]}]}}`
+	entry := func(event string) string {
+		return `{"hooks":[{"type":"command","command":": sideeye-hook-form=1; '` + e.exe + `' emit --source codex --event ` + event + `","timeout":10}]}`
+	}
+	one := `{"hooks":{"Stop":[` + entry("stop") + `]}}`
 	if err := os.WriteFile(path, []byte(one), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, out := e.run("--ping=false"); !strings.Contains(out, "只掛了 1 個，應該有 4 個") {
-		t.Errorf("hook 數量不足要指出：\n%s", out)
+	if _, out := e.run("--ping=false"); !strings.Contains(out, "Codex 少了 SessionStart、UserPromptSubmit、PostToolUse 的 hook") {
+		t.Errorf("缺的事件要逐一點名：\n%s", out)
+	}
+}
+
+// 總數夠但事件不對（缺 Stop、PostToolUse 重複）不能被誤判為正常。
+func TestDoctorChecksEveryRequiredEventNotTotals(t *testing.T) {
+	e := newDoctorEnv(t)
+	t.Setenv(provider.APIKeyEnv, "k")
+	e.install(t, e.exe)
+	entry := func(event string) string {
+		return `{"hooks":[{"type":"command","command":": sideeye-hook-form=1; '` + e.exe + `' emit --source codex --event ` + event + `","timeout":10}]}`
+	}
+	crooked := `{"hooks":{"SessionStart":[` + entry("session_start") + `],"UserPromptSubmit":[` + entry("prompt_submit") +
+		`],"PostToolUse":[` + entry("tool_step") + `,` + entry("tool_step") + `]}}`
+	if err := os.WriteFile(filepath.Join(e.codex, "hooks.json"), []byte(crooked), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := e.run("--ping=false")
+	if code != 1 || !strings.Contains(out, "Codex 少了 Stop 的 hook") || strings.Contains(out, "Codex：SessionStart、UserPromptSubmit、PostToolUse、Stop 都已掛上") {
+		t.Fatalf("缺 Stop 要點名：code=%d\n%s", code, out)
+	}
+
+	// Claude 缺 SessionEnd 也要點名。
+	claude := filepath.Join(e.claude, "settings.json")
+	data, err := os.ReadFile(claude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var top map[string]any
+	if err := json.Unmarshal(data, &top); err != nil {
+		t.Fatal(err)
+	}
+	delete(top["hooks"].(map[string]any), "SessionEnd")
+	trimmed, _ := json.Marshal(top)
+	if err := os.WriteFile(claude, trimmed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, out := e.run("--ping=false"); !strings.Contains(out, "Claude Code 少了 SessionEnd 的 hook") {
+		t.Errorf("Claude 缺 SessionEnd 要點名：\n%s", out)
 	}
 }
 
@@ -292,5 +334,35 @@ func TestDoctorOldResidentWithoutHealthEndpoint(t *testing.T) {
 	code, out := e.run()
 	if code != 1 || !strings.Contains(out, "還在跑，但是舊版") || !strings.Contains(out, "舊版桌寵不會回應確認") {
 		t.Fatalf("舊版常駐要說明：code=%d\n%s", code, out)
+	}
+}
+
+// 診斷輸出只能有欄位名稱與類別，不能回顯使用者填的值（可能是貼錯位置的金鑰）。
+func TestBackendDiagnosticsNeverEchoConfigValues(t *testing.T) {
+	const secret = "sk-LEAKCHECK-0123456789"
+	e := newDoctorEnv(t)
+	e.install(t, e.exe)
+	t.Setenv(provider.ProviderEnv, secret)
+	t.Setenv(provider.ModelEnv, secret+"-model")
+
+	code, out := e.run("--ping=false")
+	if code == 0 || strings.Contains(out, secret) || !strings.Contains(out, "LLM_PROVIDER") {
+		t.Fatalf("doctor 應回報欄位名稱且不含值，code=%d：\n%s", code, out)
+	}
+	var errb bytes.Buffer
+	if line := setupBackendLine(&errb); strings.Contains(line+errb.String(), secret) {
+		t.Fatalf("setup 後端行洩漏設定值：%s", line)
+	}
+}
+
+func TestCauseTextHidesModelOutput(t *testing.T) {
+	leak := errors.New(`status "sk-LEAKCHECK" 需為 silent 或 signal`)
+	for _, dropped := range []string{"parse", "critic"} {
+		if got := causeText(dropped, leak); strings.Contains(got, "LEAKCHECK") {
+			t.Fatalf("%s 的原因不應回顯模型輸出：%s", dropped, got)
+		}
+	}
+	if got := causeText("provider", errors.New("本機 omp CLI 等了 30s 沒有完成")); !strings.Contains(got, "omp") {
+		t.Fatalf("provider 原因應保留：%s", got)
 	}
 }

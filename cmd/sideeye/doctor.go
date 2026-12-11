@@ -27,12 +27,6 @@ const (
 	doctorProbeTimeout  = 45 * time.Second
 )
 
-// Codex 與 Claude Code 各自應該掛的 hook 數量，與 setup 寫入的事件一致。
-const (
-	codexHookCount  = 4
-	claudeHookCount = 5
-)
-
 // selectProbe 是 --llm 探測的測試縫：測試換成假模型，不呼叫真實後端。
 var selectProbe = func(p provider.Provider) provider.Provider { return p }
 
@@ -126,12 +120,12 @@ func (d *doctorRun) hooks(codexHome, claudeHome, ompHome string) {
 	mounted := 0
 	for _, a := range []struct {
 		name, file string
-		want       int
+		required   []string
 	}{
-		{"Codex", filepath.Join(codexHome, "hooks.json"), codexHookCount},
-		{"Claude Code", filepath.Join(claudeHome, "settings.json"), claudeHookCount},
+		{"Codex", filepath.Join(codexHome, "hooks.json"), setup.CodexHookEvents()},
+		{"Claude Code", filepath.Join(claudeHome, "settings.json"), setup.ClaudeHookEvents()},
 	} {
-		if d.hookFile(a.name, a.file, a.want) {
+		if d.hookFile(a.name, a.file, a.required) {
 			mounted++
 		}
 	}
@@ -147,29 +141,40 @@ func (d *doctorRun) hooks(codexHome, claudeHome, ompHome string) {
 	}
 }
 
-// hookFile 回傳該 agent 是否有掛 SideEye。
-func (d *doctorRun) hookFile(name, file string, want int) bool {
-	cmds, err := setup.InstalledHookCommands(file)
+// hookFile 回傳該 agent 是否有掛 SideEye；掛了就逐一核對必要事件與每筆 hook 指向的執行檔。
+func (d *doctorRun) hookFile(name, file string, required []string) bool {
+	byEvent, err := setup.InstalledHooks(file)
 	if err != nil {
 		d.bad("%s：%v", name, err)
 		return false
 	}
-	if len(cmds) == 0 {
+	if len(byEvent) == 0 {
 		d.say("   %s：沒有掛。用 %s 才需要。", name, name)
 		return false
 	}
-	if len(cmds) < want {
-		d.bad("%s：只掛了 %d 個，應該有 %d 個。重新執行 sideeye setup 補齊。", name, len(cmds), want)
+	var missing []string
+	for _, ev := range required {
+		if len(byEvent[ev]) == 0 {
+			missing = append(missing, ev)
+		}
+	}
+	if len(missing) > 0 {
+		d.bad("%s 少了 %s 的 hook。重新執行 sideeye setup 補齊。", name, strings.Join(missing, "、"))
 	}
 	seen := map[string]bool{}
-	for _, c := range cmds {
-		exe, ok := setup.ExecutableOf(c)
-		if !ok || seen[exe] {
-			continue
+	for _, ev := range required {
+		for _, c := range byEvent[ev] {
+			exe, ok := setup.ExecutableOf(c)
+			if !ok || seen[exe] {
+				continue
+			}
+			seen[exe] = true
+			d.say("   %s：hook 指向 %s。", name, tilde(exe))
+			d.checkExecutable(name, exe)
 		}
-		seen[exe] = true
-		d.say("   %s：已掛 %d 個，指向 %s。", name, len(cmds), tilde(exe))
-		d.checkExecutable(name, exe)
+	}
+	if len(missing) == 0 {
+		d.say("   %s：%s 都已掛上。", name, strings.Join(required, "、"))
 	}
 	if name == "Codex" {
 		d.say("   Codex 在新增或改過 hook 後要信任才會執行：進 Codex 輸入 /hooks，確認 SideEye 那幾筆已信任。")

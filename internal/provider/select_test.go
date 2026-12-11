@@ -43,8 +43,8 @@ func TestResolveSelectionOrder(t *testing.T) {
 		{"cli:codex 嚴格指定", map[string]string{"LLM_PROVIDER": "CLI:Codex"}, []string{"omp", "claude", "codex"}, KindCLI, "codex", ""},
 		{"cli:omp 缺席不改用別家", map[string]string{"LLM_PROVIDER": "cli:omp"}, []string{"claude", "codex"}, "", "", "找不到 omp"},
 		{"未知值 fail-closed", map[string]string{"LLM_PROVIDER": "gemini", "LLM_API_KEY": "k"}, []string{"omp"}, "", "", "http、openai、cli、cli:omp、cli:claude、cli:codex"},
-		{"cli: 空名稱", map[string]string{"LLM_PROVIDER": "cli:"}, []string{"omp"}, "", "", "不合法"},
-		{"cli:未知名稱", map[string]string{"LLM_PROVIDER": "cli:gemini"}, []string{"omp"}, "", "", "不合法"},
+		{"cli: 空名稱", map[string]string{"LLM_PROVIDER": "cli:"}, []string{"omp"}, "", "", "格式無效"},
+		{"cli:未知名稱", map[string]string{"LLM_PROVIDER": "cli:gemini"}, []string{"omp"}, "", "", "格式無效"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

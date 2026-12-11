@@ -83,7 +83,7 @@ func normalizeResponseItem(raw json.RawMessage, ts time.Time) (adapter.Step, boo
 			return adapter.Step{}, false, nil
 		}
 		text := adapter.TextOf(p.Content)
-		if text == "" || (p.Role == "user" && injectedContext(text)) {
+		if text == "" || (p.Role == "user" && injectedContext(p.Content, text)) {
 			return adapter.Step{}, false, nil
 		}
 		return adapter.Step{Kind: adapter.KindMessage, Role: p.Role, Text: text, TS: ts}, true, nil
@@ -102,14 +102,31 @@ func normalizeResponseItem(raw json.RawMessage, ts time.Time) (adapter.Step, boo
 }
 
 // injectedContext 辨認 Codex 在使用者訊息位置自動塞入的專案指引與環境描述，不是使用者本人的請求。
-func injectedContext(text string) bool {
-	t := strings.TrimSpace(text)
-	for _, prefix := range []string{"# AGENTS.md instructions for", "<environment_context>", "<user_instructions>"} {
-		if strings.HasPrefix(t, prefix) {
-			return true
-		}
+//
+// 只認 Codex 信封的完整結構，不看單一前綴：整則訊息只有一個 input_text 區塊，內容從信封開頭
+// 一路到信封結尾標籤為止，中間不再出現同名開頭。使用者在問題前後引用或貼上這些字樣，
+// 訊息就不會同時符合開頭與結尾，一律保留。信封之外的人話不會被丟掉。
+func injectedContext(content json.RawMessage, text string) bool {
+	var parts []struct {
+		Type string `json:"type"`
 	}
-	return false
+	if json.Unmarshal(content, &parts) != nil || len(parts) != 1 || parts[0].Type != "input_text" {
+		return false
+	}
+	t := strings.TrimSpace(text)
+	if rest, ok := strings.CutPrefix(t, "# AGENTS.md instructions for "); ok {
+		head, body, ok := strings.Cut(rest, "\n\n<INSTRUCTIONS>\n")
+		return ok && head != "" && !strings.Contains(head, "\n") &&
+			strings.HasSuffix(body, "\n</INSTRUCTIONS>") && !strings.Contains(body, "# AGENTS.md instructions for ")
+	}
+	return taggedBlock(t, "environment_context") || taggedBlock(t, "user_instructions")
+}
+
+// taggedBlock 判斷 t 是不是單一個 <tag>…</tag> 區塊，標籤各出現一次且分別是開頭與結尾。
+func taggedBlock(t, tag string) bool {
+	open, closing := "<"+tag+">", "</"+tag+">"
+	return strings.HasPrefix(t, open) && strings.HasSuffix(t, closing) &&
+		strings.Count(t, open) == 1 && strings.Count(t, closing) == 1
 }
 
 func normalizeEventMsg(raw json.RawMessage, ts time.Time) (adapter.Step, bool, error) {

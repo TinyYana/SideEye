@@ -152,3 +152,30 @@ func TestIgnoredReportsBackgroundSession(t *testing.T) {
 		t.Fatalf("subagent session 應標為背景：%+v", res)
 	}
 }
+
+// 同一個 Stop 被宿主重送多次，失敗的那段範圍最多只補審一次，不能每次都再卡一輪逾時。
+func TestRepeatedStopRetriesFailedRangeAtMostOnce(t *testing.T) {
+	boom := errors.New("本機 omp CLI 等了 1m30s 沒有完成，已終止")
+	llm := &scriptedLLM{results: []scriptedResult{{text: stage1Low}, {err: boom}, {err: boom}, {err: boom}, {err: boom}, {text: `{"status":"silent"}`}}}
+	now := time.Unix(1000, 0)
+	p := clockedPipeline(t, llm, &now)
+	path := writeTranscript(t, codexMessage("user", "fix db"))
+	handle(t, p, event("codex", "s1", protocol.EventSessionStart, path, "/w"))
+	handle(t, p, event("codex", "s1", protocol.EventPromptSubmit, path, ""))
+	appendTranscript(t, path, codexMessage("assistant", "one"), codexMessage("assistant", "two"))
+	handle(t, p, event("codex", "s1", protocol.EventToolStep, path, "")) // 步數審查失敗：第 1 次 Stage 2
+
+	for i := 0; i < 3; i++ {
+		handle(t, p, event("codex", "s1", protocol.EventTurnStop, path, ""))
+	}
+	if got := llm.count("stage2"); got != 2 {
+		t.Fatalf("重送 3 次 Stop 後 Stage 2 應只有 2 次（1 次步數 + 最多 1 次 turn_stop 重試），實際 %d", got)
+	}
+
+	// 有新步數進來就是另一段範圍，再給一次補審。
+	appendTranscript(t, path, codexMessage("assistant", "three"))
+	handle(t, p, event("codex", "s1", protocol.EventTurnStop, path, ""))
+	if got := llm.count("stage2"); got != 3 {
+		t.Fatalf("新步數應再補審一次：%d", got)
+	}
+}

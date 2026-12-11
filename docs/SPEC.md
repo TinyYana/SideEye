@@ -46,7 +46,7 @@ SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognit
 | `sideeye eval` | 離線黃金集回測，`--live` 才切真實模型（待實測） |
 | `sideeye tui-preview` | 以終端 24-bit 半塊字符預覽內嵌預設或 `--character` 指定的角色（`--pose`、`--mood`、`--all`），不開視窗 |
 | `sideeye ledger` | 查詢與匯出專案決策帳本：列出、Shadow ADR、AGENTS.md 草稿，見第 6 節；不啟動 GUI 與常駐實例 |
-| `sideeye doctor` | 一秒自檢，只讀：常駐桌寵（`runtime.json` 加 `GET /v1/health`）、Codex、Claude Code 與 OMP 的 hooks 是否掛好且 hook 指向的 `sideeye` 存在可執行、模型後端解析結果（不印金鑰）；常駐存活時預設再 `POST /v1/notify-test` 請桌寵側目並冒出確認便箋（`--ping=false` 跳過）。`--llm` 實際呼叫一次模型量秒數。全部正常 exit 0，有項目要處理 exit 1 |
+| `sideeye doctor` | 一秒自檢，只讀：常駐桌寵（`runtime.json` 加 `GET /v1/health`）、Codex 與 Claude Code 的 hooks 必要事件逐一核對（Codex 的 SessionStart、UserPromptSubmit、PostToolUse、Stop，Claude Code 另加 SessionEnd，缺哪個就點名）、OMP 擴充是否安裝，且 hook 指向的 `sideeye` 存在可執行、模型後端解析結果（診斷輸出只含欄位名稱與類別，不印金鑰，也不回顯任何設定值）；常駐存活時預設再 `POST /v1/notify-test` 請桌寵側目並冒出確認便箋（`--ping=false` 跳過）。`--llm` 實際呼叫一次模型量秒數。全部正常 exit 0，有項目要處理 exit 1 |
 | `sideeye setup` | 安裝掛載。使用者主動執行才寫 adapter 設定（1.2 的唯一寫入例外），冪等且非破壞式 |
 | `sideeye version` | 版本 |
 
@@ -189,7 +189,7 @@ Stage 2 輸出欄位：`status`、`tag`、`attribution`、`severity`、`mood`、
 - 常駐實例綁定 `127.0.0.1` 隨機埠（或平台 UDS 與 Named Pipe），產生隨機 Bearer Token。
 - 連線資訊寫入權限 `0600` 的 `~/.sideeye/runtime.json`；讀取端在 Unix 上權限更寬就拒絕。路徑可用 `SIDEEYE_HOME`（資料目錄）與 `SIDEEYE_RUNTIME`（完整檔案路徑）覆寫，僅供隔離與測試；預設仍是 `~/.sideeye`。
 - 伺服器限制單次請求 256 KiB、讀取逾時 2 秒；未帶或帶錯 Bearer Token 一律 401，事件佇列滿時丟棄而不是阻塞。啟動、發布與清理 socket／runtime.json 由跨程序所有權鎖保護；既有路徑不是 socket 時拒絕刪除，清理也只刪除仍屬於自己的檔案。殘留 UDS 只有在 runtime.json 指向它且原 PID 已不存在時才回收；任意 socket 連線失敗不足以證明所有權。
-- 端點 `GET /v1/health`（回 `{"ok":true,"pid":…}`）與 `POST /v1/notify-test`（請桌寵顯示確認便箋，204；多次合併成一個）也要 Bearer Token，不經審查管線、不呼叫模型、不耗 token。
+- 端點 `GET /v1/health`（回 `{"ok":true,"pid":…}`）與 `POST /v1/notify-test`（請桌寵顯示確認便箋，204；多次合併成一個；由獨立於審查迴圈的 goroutine 直接交給桌寵，模型審查卡住時也立刻出現）也要 Bearer Token，不經審查管線、不呼叫模型、不耗 token。
 - 端點 `POST /v1/events`，本文為 `internal/protocol.Event`：`source`、`session_id`、`type`、`cwd`、`ts`，加上依事件類型的 `prompt`、`tool`、`summary`、`transcript_path`。未知欄位一律拒絕。
 - `type` 列舉：`session_start`、`prompt_submit`、`tool_step`、`turn_stop`、`session_end`。
 
@@ -206,7 +206,7 @@ Stage 2 輸出欄位：`status`、`tag`、`attribution`、`severity`、`mood`、
 | `PostToolUse` | `: sideeye-hook-form=1; sideeye emit --source codex --event tool_step` | `tool_step` |
 | `Stop` | `: sideeye-hook-form=1; sideeye emit --source codex --event stop` | `turn_stop` |
 
-命令裡的 `sideeye` 在 `sideeye setup` 時換成目前執行檔的絕對路徑（`os.Executable` 加 `EvalSymlinks`；含空白或特殊字元用 POSIX 單引號、Windows 用雙引號；解析不到才退回裸 `sideeye`）。桌面 App 啟動的 agent 與非互動 shell 的 `PATH` 常不含 `~/.local/bin`，裸命令會靜默失效，實測抓到的就是這個。
+命令裡的 `sideeye` 在 `sideeye setup` 時換成目前執行檔的絕對路徑（`os.Executable` 加 `EvalSymlinks`；含空白或特殊字元用 POSIX 單引號；解析不到才退回裸 `sideeye`）。Windows 依宿主分兩種語法：Claude Code 在 Windows 用 Git Bash，反斜線會被吃掉，所以路徑換成正斜線（`C:/Program Files/SideEye/sideeye.exe`，含空白才加單引號）；Codex 在 Windows 的 hook shell 預期是 PowerShell，命令寫成 `$null='sideeye-hook-form=1'; & 'C:\dev\sideeye.exe' emit ...`，單引號字串保留反斜線、沒有 POSIX 語法（此標記是 PowerShell 版的認領前綴；Codex 在 Windows 實際使用哪個 shell 待實測）。兩種寫法都只在單元測試以字串驗證，Windows 實機未驗證。桌面 App 啟動的 agent 與非互動 shell 的 `PATH` 常不含 `~/.local/bin`，裸命令會靜默失效，實測抓到的就是這個。
 
 `Stop` 必須回 `{"continue":true}` 且 exit 0，其他事件 stdout 空白。命令開頭的 `: sideeye-hook-form=1;` 是 SideEye 專屬的穩定識別標記（沿用 Orca 在同一檔案內採用的 `: <name>-hook-form=N;` 慣例，shell 空操作，不影響執行）。標記是 POSIX shell 語法；Windows 上 Codex 以什麼 shell 執行 hook 尚未驗證，驗證前 Windows 的標記形式標為待實測。
 
@@ -215,7 +215,7 @@ Stage 2 輸出欄位：`status`、`tag`、`attribution`、`severity`、`mood`、
 **【補丁 #1】非破壞式冪等合併**：hooks.json 可能已有 Orca 的 hooks（實測環境即是如此），命令開頭為 `: orca-agent-hook-form=1;`（Orca 各版標記，例如 `form=1` 與 `form=2`，都不得硬編碼或改寫）。`sideeye setup` 規則：
 
 1. 只對上表四個事件，在該事件陣列尾端 append 一個群組，不移動、不改寫、不刪除既有項目。
-2. **精確認領**：只有 `command` 字串以 `: sideeye-hook-form=1;` 開頭（前綴完全比對，不用子字串）才算 SideEye 的項目。`other-sideeye emit --source codex`、手寫的 `sideeye emit ...`、各版 Orca 命令一律視為第三方，不認領。已存在對應事件的 SideEye 項目時：命令與目前版本相同就不動（冪等）；不同（例如舊版的裸命令）就原地改寫成絕對路徑，同一事件裡重複的 SideEye 項目一併移除，永遠只留一筆。命令一變，Codex 的信任雜湊就對不上，要在 Codex 內再輸入 `/hooks` 信任一次，`sideeye setup` 會明說。`--remove` 以前綴同時移除舊裸命令與新絕對路徑版本。
+2. **精確認領**：只有 `command` 字串以 `: sideeye-hook-form=1;`（POSIX）或 `$null='sideeye-hook-form=1';`（Windows 的 PowerShell 版）開頭（前綴完全比對，不用子字串）才算 SideEye 的項目。`other-sideeye emit --source codex`、手寫的 `sideeye emit ...`、各版 Orca 命令一律視為第三方，不認領。已存在對應事件的 SideEye 項目時：命令與目前版本相同就不動（冪等）；不同（例如舊版的裸命令）就原地改寫成絕對路徑，同一事件裡重複的 SideEye 項目一併移除，永遠只留一筆。命令一變，Codex 的信任雜湊就對不上，要在 Codex 內再輸入 `/hooks` 信任一次，`sideeye setup` 會明說。`--remove` 以前綴同時移除舊裸命令與新絕對路徑版本。
 3. 寫入前備份成 `hooks.json.sideeye.bak`，寫入用暫存檔加原子 rename；既有檔案解析失敗就中止並說明，絕不覆寫。
 4. `sideeye setup --remove` 只刪除上述精確認領的項目；群組內還有其他項目時只拿掉自己的項目，群組變空才移除群組。
 5. `sideeye setup` 結束時印出明確引導：請在 Codex 內執行 `/hooks` 檢視並授權信任新增的 hook，未授權前 hook 不會生效（此行為尚未實測 Codex 的信任流程）。

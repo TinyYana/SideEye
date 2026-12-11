@@ -156,17 +156,28 @@ func activityOf(eventType string) (pet.Activity, bool) {
 	return 0, false
 }
 
-// eventLoop 依序處理事件，直到 ctx 結束。新 session 第一次出現時載回它在帳本裡的退避間隔。
-// pings 是 doctor --ping 的測試通知，可為 nil。
-func (c *core) eventLoop(ctx context.Context, events <-chan protocol.Event, pings <-chan struct{}, pres presenter, stderr io.Writer) {
-	seen := map[string]bool{}
-	greeted := false
+// pingLoop 把 doctor --ping 的測試通知直接交給桌寵，直到 ctx 結束。
+// 它獨立於 eventLoop：事件迴圈在等模型審查（可能幾十秒）時，ping 仍要立刻出現，不然 doctor 回報「已送出」
+// 而使用者看不到氣泡。presenter 的方法本來就要能被多個 goroutine 呼叫（GUI 回呼、事件迴圈）。
+func pingLoop(ctx context.Context, pings <-chan struct{}, pres presenter) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-pings:
 			pres.Notice(noticePing, true)
+		}
+	}
+}
+
+// eventLoop 依序處理事件，直到 ctx 結束。新 session 第一次出現時載回它在帳本裡的退避間隔。
+func (c *core) eventLoop(ctx context.Context, events <-chan protocol.Event, pres presenter, stderr io.Writer) {
+	seen := map[string]bool{}
+	greeted := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
 		case ev := <-events:
 			if !seen[ev.SessionID] {
 				seen[ev.SessionID] = true
@@ -185,7 +196,7 @@ func (c *core) eventLoop(ctx context.Context, events <-chan protocol.Event, ping
 			}
 			if res.Cause != nil {
 				// 模型呼叫失敗、逾時或回覆無法解析。沒有這一行，使用者只會看到桌寵從來不說話。
-				fmt.Fprintf(stderr, "sideeye: 審查沒有結果（session %s，%s）：%v\n", res.SessionID, res.Dropped, res.Cause)
+				fmt.Fprintf(stderr, "sideeye: 審查沒有結果（session %s，%s）：%s\n", res.SessionID, res.Dropped, causeText(res.Dropped, res.Cause))
 			}
 			if res.Ignored {
 				pres.Activity(ev.SessionID, pet.ActLeft) // 第一個事件就是提問或工具步驟的背景 worker：撤回先前擺出的專注
@@ -279,8 +290,9 @@ func residentRun(ctx context.Context, o residentOpts, stderr io.Writer) int {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		c.eventLoop(ctx, s.Events(), s.Pings(), pres, stderr)
+		c.eventLoop(ctx, s.Events(), pres, stderr)
 	}()
+	go pingLoop(ctx, s.Pings(), pres)
 
 	code := 0
 	if app != nil {

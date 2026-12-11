@@ -85,7 +85,8 @@ func startLoop(t *testing.T, c *core, stderr io.Writer) (chan protocol.Event, ch
 	rec := &liveRecorder{}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { c.eventLoop(ctx, events, pings, rec, stderr); close(done) }()
+	go func() { c.eventLoop(ctx, events, rec, stderr); close(done) }()
+	go pingLoop(ctx, pings, rec)
 	t.Cleanup(func() {
 		cancel()
 		<-done
@@ -130,11 +131,20 @@ func TestEventLoopLiveReactions(t *testing.T) {
 	if len(notes) != 2 {
 		t.Fatalf("應只有一次開場與一次 ping 便箋：%+v", notes)
 	}
-	if notes[0].text != "連上 Codex 了，我在旁邊看著" || notes[0].glance {
-		t.Errorf("第一次 session_start 的開場便箋：%+v", notes[0])
-	}
-	if notes[1].text != noticePing || !notes[1].glance {
-		t.Errorf("ping 便箋應側目並說連線正常：%+v", notes[1])
+	// ping 走獨立的 goroutine，與開場便箋的先後不固定。
+	for _, n := range notes {
+		switch n.text {
+		case "連上 Codex 了，我在旁邊看著":
+			if n.glance {
+				t.Errorf("第一次 session_start 的開場便箋不側目：%+v", n)
+			}
+		case noticePing:
+			if !n.glance {
+				t.Errorf("ping 便箋應側目並說連線正常：%+v", n)
+			}
+		default:
+			t.Errorf("多出來的便箋：%+v", n)
+		}
 	}
 }
 
@@ -215,4 +225,59 @@ func TestEventLoopRetractsFocusForBackgroundSession(t *testing.T) {
 	if len(rec.notes()) != 0 {
 		t.Errorf("背景 session 不該觸發開場便箋：%+v", rec.notes())
 	}
+}
+
+// blockingLLM 的 Complete 一直卡到 release 才回，模擬模型審查中。
+type blockingLLM struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b blockingLLM) Complete(ctx context.Context, _ provider.Request) (provider.Response, error) {
+	select {
+	case b.entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-b.release:
+		return provider.Response{Text: `{"status":"silent"}`}, nil
+	case <-ctx.Done():
+		return provider.Response{}, ctx.Err()
+	}
+}
+
+// 事件迴圈卡在 Stage 1 模型呼叫時，ping 必須立刻到桌寵，不能排在審查後面。
+func TestPingReachesPresenterWhileStage1IsBlocked(t *testing.T) {
+	store, err := audit.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	c, _, _ := testCore(t)
+	llm := blockingLLM{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	p, err := pipeline.New(pipeline.Config{Store: store, LLM: llm})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.p = p
+	events, pings, rec := startLoop(t, c, io.Discard)
+	t.Cleanup(func() { close(llm.release) }) // 先於 startLoop 的 cleanup 執行（後進先出），讓迴圈能退出
+
+	events <- protocol.Event{Source: "codex", SessionID: "s1", Type: protocol.EventSessionStart, CWD: "/w", TS: time.Now().UTC()}
+	events <- protocol.Event{Source: "codex", SessionID: "s1", Type: protocol.EventPromptSubmit, Prompt: "hi", CWD: "/w", TS: time.Now().UTC()}
+	select {
+	case <-llm.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stage 1 沒有開始")
+	}
+
+	pings <- struct{}{}
+	waitFor(t, "模型仍卡住時 ping 便箋已送到桌寵", func() bool {
+		for _, n := range rec.notes() {
+			if n.text == noticePing {
+				return true
+			}
+		}
+		return false
+	})
 }

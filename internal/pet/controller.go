@@ -225,11 +225,11 @@ func (c *Controller) Activity(session string, a Activity, now time.Time) {
 }
 
 // Notice 顯示一則約 3 秒自動消失的便箋；glance 為 true 時同時側目一下。
-// 有正式氣泡時便箋讓路（不顯示也不排隊），之後的正式提示會直接取代進行中的便箋。
+// 有正式氣泡或 Detail Card 開著時便箋讓路（不顯示也不排隊），之後的正式提示會直接取代進行中的便箋。
 func (c *Controller) Notice(text string, glance bool, now time.Time) {
 	c.mu.Lock()
 	c.lastActive = now
-	if c.bubble == nil {
+	if c.bubble == nil && !c.cardOpen {
 		c.note = &note{text: text, at: now, until: now.Add(NoteHold), glance: glance}
 	}
 	c.mu.Unlock()
@@ -305,17 +305,17 @@ func (c *Controller) Paint(now time.Time, px, py float32, hasPointer bool) View 
 	noteGlance := false
 	if c.note != nil {
 		switch {
-		case c.bubble != nil || !now.Before(c.note.until):
+		case c.bubble != nil || c.cardOpen || !now.Before(c.note.until):
 			c.note = nil
 		default:
 			bv, animating = c.noteView(now), true
 			noteGlance = c.note.glance
 		}
 	}
-	working := false
+	working := false // 專注的記帳照常進行，但卡片開著時不畫成側看：使用者正在讀卡片，不該再被分心
 	for id, until := range c.busy {
 		if now.Before(until) {
-			working = true
+			working = working || !c.cardOpen
 		} else {
 			delete(c.busy, id)
 		}

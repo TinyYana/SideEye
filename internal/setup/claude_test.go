@@ -149,7 +149,7 @@ func TestClaudeRemoveIsPrecise(t *testing.T) {
 func TestClaudeRemoveKeepsForeignHookInSameGroup(t *testing.T) {
 	mixed := `{"hooks":{"Stop":[{"matcher":"x","hooks":[
 		{"type":"command","command":"keep-me"},
-		{"type":"command","command":"` + Options{}.command("emit --source claude --event stop 2>/dev/null || true") + `"}]}]},"theme":"dark"}`
+		{"type":"command","command":"` + Options{}.command(hostPOSIX, "emit --source claude --event stop 2>/dev/null || true") + `"}]}]},"theme":"dark"}`
 	home, path := writeSettings(t, mixed)
 	if _, err := SideEyeClaudeHooks(home, true, Options{}); err != nil {
 		t.Fatal(err)

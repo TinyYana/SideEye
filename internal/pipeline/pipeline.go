@@ -102,9 +102,12 @@ type session struct {
 	steps      []audit.Step
 	watchlist  []observer.WatchItem
 	lastReview int64
-	retryAt    time.Time // 模型呼叫失敗後，這個時間點之前不再以步數觸發審查（回合結束的最後一次審查不受限）
-	every      int64     // 使用者按「忽略」後的動態退避間隔；0 表示用 Config.ReviewEvery
-	prefs      observer.Preferences
+	// stopFailedAt 是回合結束那次補審失敗時的步數；同一段步數上重送的 Stop 不再補審，
+	// 每段失敗的範圍最多只有一次 turn_stop 重試。有新步數進來（步數不同）才再給一次機會。
+	stopFailedAt int64
+	retryAt      time.Time // 模型呼叫失敗後，這個時間點之前不再以步數觸發審查（回合結束的最後一次審查不受限）
+	every        int64     // 使用者按「忽略」後的動態退避間隔；0 表示用 Config.ReviewEvery
+	prefs        observer.Preferences
 }
 
 // New 建立 pipeline，補上預設值。store 為必填。
@@ -202,7 +205,16 @@ func (p *Pipeline) Handle(ctx context.Context, ev protocol.Event) (Result, error
 			res.Dropped = "backoff"
 			return res, nil
 		}
-		return p.stage2(ctx, s, "turn_stop")
+		if n := int64(len(s.steps)); n > 0 && n == s.stopFailedAt {
+			res := p.result(s)
+			res.Dropped = "backoff"
+			return res, nil
+		}
+		res, err := p.stage2(ctx, s, "turn_stop")
+		if res.Cause != nil {
+			s.stopFailedAt = int64(len(s.steps))
+		}
+		return res, err
 	}
 	return p.result(s), nil
 }

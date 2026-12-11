@@ -27,6 +27,22 @@ func OMPExtensionSource() []byte { return []byte(ompExtension) }
 // HookFormPrefix 是 SideEye 專屬的穩定識別標記。認領只做前綴完全比對，不做子字串搜尋。
 const HookFormPrefix = ": sideeye-hook-form=1;"
 
+// HookFormPrefixPS 是同一個標記的 PowerShell 寫法：`:` 開頭的 POSIX 空命令在 PowerShell 不是合法命令，
+// 所以 Windows 上的 Codex hook 改用給變數賦值的形式，一樣只做前綴完全比對。
+const HookFormPrefixPS = "$null='sideeye-hook-form=1';"
+
+// hookHost 決定 hook 命令用哪一種 shell 語法。
+type hookHost int
+
+const (
+	hostPOSIX      hookHost = iota // sh、bash、zsh，以及 Windows 上的 Git Bash（Claude Code 在 Windows 的 hook shell）
+	hostPowerShell                 // Windows 上的 Codex
+)
+
+func hasHookPrefix(command string) bool {
+	return strings.HasPrefix(command, HookFormPrefix) || strings.HasPrefix(command, HookFormPrefixPS)
+}
+
 const hookTimeout = 10
 
 type hookSpec struct{ Event, Command string }
@@ -59,14 +75,22 @@ func ResolveExecutable() string {
 	return exe
 }
 
-func (o Options) command(args string) string {
+func (o Options) command(host hookHost, args string) string {
+	goos := o.GOOS
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	ps := goos == "windows" && host == hostPowerShell
 	exe := bareExecutable
-	if o.Executable != "" {
-		goos := o.GOOS
-		if goos == "" {
-			goos = runtime.GOOS
-		}
+	switch {
+	case o.Executable == "":
+	case ps:
+		exe = quotePowerShell(o.Executable)
+	default:
 		exe = quoteExecutable(o.Executable, goos)
+	}
+	if ps {
+		return HookFormPrefixPS + " & " + exe + " " + args
 	}
 	return HookFormPrefix + " " + exe + " " + args
 }
@@ -74,14 +98,12 @@ func (o Options) command(args string) string {
 // safePath 是不必引用的字元集：一般乾淨路徑維持原樣，不加多餘引號。
 var safePath = regexp.MustCompile(`^[A-Za-z0-9_./+:@%=,-]+$`)
 
-// quoteExecutable 讓含空白或特殊字元的路徑在 hook 的 shell 命令裡仍是單一個字。
-// Windows 的路徑不含雙引號，用雙引號包住；其他平台用 POSIX 單引號，內含的單引號寫成 '\”。
+// quoteExecutable 讓含空白或特殊字元的路徑在 POSIX shell 的 hook 命令裡仍是單一個字，用單引號，內含的單引號寫成 '\”。
+// Windows 的 Git Bash 會把未引用或雙引號內的反斜線當跳脫字元吃掉，所以先把 \ 換成 /；
+// Windows 的程式一律接受正斜線路徑。
 func quoteExecutable(path, goos string) string {
 	if goos == "windows" {
-		if !strings.ContainsAny(path, " \t&()^;,'") {
-			return path
-		}
-		return `"` + path + `"`
+		path = strings.ReplaceAll(path, `\`, "/")
 	}
 	if safePath.MatchString(path) {
 		return path
@@ -89,9 +111,18 @@ func quoteExecutable(path, goos string) string {
 	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
 }
 
+// quotePowerShell 用單引號字串（不展開變數、反斜線照字面），內含的單引號寫成兩個。
+func quotePowerShell(path string) string {
+	return "'" + strings.ReplaceAll(path, "'", "''") + "'"
+}
+
 // ExecutableOf 取出 SideEye hook 命令裡的執行檔（第一個 shell 字）；不是 SideEye 的命令回傳 ok=false。
 // 它是 quoteExecutable 的反向，doctor 靠它檢查 hook 指向的檔案是否還在。
 func ExecutableOf(command string) (exe string, ok bool) {
+	if psRest, isPS := strings.CutPrefix(command, HookFormPrefixPS); isPS {
+		psRest = strings.TrimPrefix(strings.TrimLeft(psRest, " "), "&")
+		return parsePowerShellWord(strings.TrimLeft(psRest, " "))
+	}
 	rest, ok := strings.CutPrefix(command, HookFormPrefix)
 	if !ok {
 		return "", false
@@ -123,8 +154,29 @@ func ExecutableOf(command string) (exe string, ok bool) {
 	return exe, exe != ""
 }
 
+// parsePowerShellWord 取出 PowerShell 命令的第一個字：單引號字串（” 是一個單引號）或裸字。
+func parsePowerShellWord(rest string) (string, bool) {
+	if !strings.HasPrefix(rest, "'") {
+		exe, _, _ := strings.Cut(rest, " ")
+		return exe, exe != ""
+	}
+	var b strings.Builder
+	for i := 1; i < len(rest); i++ {
+		switch {
+		case strings.HasPrefix(rest[i:], "''"):
+			b.WriteByte('\'')
+			i++
+		case rest[i] == '\'':
+			return b.String(), true
+		default:
+			b.WriteByte(rest[i])
+		}
+	}
+	return "", false
+}
+
 func (o Options) codexHooks() []hookSpec {
-	cmd := func(event string) string { return o.command("emit --source codex --event " + event) }
+	cmd := func(event string) string { return o.command(hostPowerShell, "emit --source codex --event "+event) }
 	return []hookSpec{
 		{"SessionStart", cmd("session_start")},
 		{"UserPromptSubmit", cmd("prompt_submit")},
@@ -138,7 +190,7 @@ func (o Options) codexHooks() []hookSpec {
 // SubagentStop 只在 adapter 對應，不安裝。
 func (o Options) claudeHooks() []hookSpec {
 	cmd := func(event string) string {
-		return o.command("emit --source claude --event " + event + " 2>/dev/null || true")
+		return o.command(hostPOSIX, "emit --source claude --event "+event+" 2>/dev/null || true")
 	}
 	return []hookSpec{
 		{"SessionStart", cmd("session_start")},
@@ -477,7 +529,7 @@ func isSideEyeHook(raw json.RawMessage) bool {
 	if err := json.Unmarshal(raw, &h); err != nil {
 		return false
 	}
-	return strings.HasPrefix(h.Command, HookFormPrefix)
+	return hasHookPrefix(h.Command)
 }
 
 func sideEyeGroup(command string) (json.RawMessage, error) {
@@ -680,9 +732,9 @@ func SideEyeOMPExtension(ompHome string, remove bool) (Result, error) {
 	return res, nil
 }
 
-// InstalledHookCommands 回傳 hooks.json 或 settings.json 裡 SideEye 認領的所有 hook 命令（檔案不存在回傳空）。
-// doctor 用它檢查 hook 指向的執行檔；只讀，不取鎖也不修改。
-func InstalledHookCommands(path string) ([]string, error) {
+// InstalledHooks 回傳 hooks.json 或 settings.json 裡 SideEye 認領的 hook 命令，依事件名分組（檔案不存在回傳空）。
+// doctor 靠它逐一檢查必要事件有沒有掛、掛到的執行檔還在不在；只讀，不取鎖也不修改。
+func InstalledHooks(path string) (map[string][]string, error) {
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -700,17 +752,29 @@ func InstalledHookCommands(path string) ([]string, error) {
 	if err := json.Unmarshal(data, &top); err != nil {
 		return nil, fmt.Errorf("%s 解析失敗：%w", path, err)
 	}
-	var out []string
-	for _, groups := range top.Hooks {
+	out := map[string][]string{}
+	for event, groups := range top.Hooks {
 		for _, g := range groups {
 			for _, h := range g.Hooks {
-				if strings.HasPrefix(h.Command, HookFormPrefix) {
-					out = append(out, h.Command)
+				if hasHookPrefix(h.Command) {
+					out[event] = append(out[event], h.Command)
 				}
 			}
 		}
 	}
 	return out, nil
+}
+
+// CodexHookEvents 與 ClaudeHookEvents 是 sideeye setup 會安裝的事件名，doctor 逐一核對。
+func CodexHookEvents() []string  { return hookEvents(Options{}.codexHooks()) }
+func ClaudeHookEvents() []string { return hookEvents(Options{}.claudeHooks()) }
+
+func hookEvents(specs []hookSpec) []string {
+	names := make([]string, len(specs))
+	for i, sp := range specs {
+		names[i] = sp.Event
+	}
+	return names
 }
 
 // OMPExtensionPath 是 OMP 擴充檔的位置。

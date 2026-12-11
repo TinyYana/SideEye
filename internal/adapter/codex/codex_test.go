@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,8 +76,8 @@ func TestNormalizeResponseItems(t *testing.T) {
 		// 33 步的 session 有 4 成是這類文字，撐大審查提示讓本機 CLI 逾時。
 		"developer message": `{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"## Memory ..."}]}}`,
 		"system message":    `{"type":"response_item","payload":{"type":"message","role":"system","content":[{"type":"input_text","text":"rules"}]}}`,
-		"injected AGENTS":   `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>..."}]}}`,
-		"injected env":      `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\n<cwd>/repo</cwd>"}]}}`,
+		"injected AGENTS":   `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>\n# 規則\n- 先測試\n</INSTRUCTIONS>"}]}}`,
+		"injected env":      `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\n<cwd>/repo</cwd>\n</environment_context>"}]}}`,
 	} {
 		if step, ok, err := Normalize([]byte(line)); err != nil || ok {
 			t.Errorf("%s: step=%+v ok=%v err=%v, want skipped", name, step, ok, err)
@@ -224,6 +225,54 @@ func TestNormalizeKeepsRealUserAndAssistantMessages(t *testing.T) {
 		line := `{"type":"response_item","payload":{"type":"message","role":"` + role + `","content":[{"type":"input_text","text":"` + text + `"}]}}`
 		if step, ok, err := Normalize([]byte(line)); err != nil || !ok || step.Text != text {
 			t.Errorf("%s 訊息應保留：%+v ok=%v err=%v", role, step, ok, err)
+		}
+	}
+}
+
+func userMessageLine(t *testing.T, parts ...string) []byte {
+	t.Helper()
+	var content []map[string]string
+	for _, p := range parts {
+		content = append(content, map[string]string{"type": "input_text", "text": p})
+	}
+	line, err := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "message", "role": "user", "content": content}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return line
+}
+
+// 使用者自己提到或貼上注入字樣的真實請求不能被當成 Codex 注入內容丟掉。
+func TestNormalizeKeepsLegitUserMessagesThatQuoteInjectionMarkers(t *testing.T) {
+	envelope := "# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>\n規則\n</INSTRUCTIONS>"
+	cases := map[string]string{
+		"前綴開頭的提問":   "# AGENTS.md instructions for 這個專案是什麼意思？為什麼 hook 會被信任？",
+		"信封後面接著問題":  envelope + "\n\n上面這段為什麼沒有生效？",
+		"問題後面貼信封":   "幫我看這段：\n" + envelope,
+		"環境標籤開頭的提問": "<environment_context> 這個標籤是誰加的？請解釋",
+		"兩個信封連在一起":  envelope + "\n" + envelope,
+	}
+	for name, text := range cases {
+		step, ok, err := Normalize(userMessageLine(t, text))
+		if err != nil || !ok || step.Text != text || step.Role != "user" {
+			t.Errorf("%s：應完整保留，得到 %+v ok=%v err=%v", name, step, ok, err)
+		}
+	}
+	// 多個內容區塊（使用者另外附了文字）不是單一信封，也要保留。
+	if step, ok, err := Normalize(userMessageLine(t, envelope, "我的問題")); err != nil || !ok || !strings.Contains(step.Text, "我的問題") {
+		t.Errorf("多區塊訊息應保留：%+v ok=%v err=%v", step, ok, err)
+	}
+}
+
+// 真正的 Codex 注入（單一 input_text、完整信封）仍然不進稽核日誌。
+func TestNormalizeStillDropsRealInjectedEnvelopes(t *testing.T) {
+	for name, text := range map[string]string{
+		"AGENTS": "# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>\n" + strings.Repeat("規則\n", 500) + "</INSTRUCTIONS>",
+		"環境":     "<environment_context>\n  <cwd>/repo</cwd>\n  <shell>zsh</shell>\n</environment_context>",
+		"使用者指引":  "<user_instructions>\n請用繁體中文\n</user_instructions>",
+	} {
+		if step, ok, err := Normalize(userMessageLine(t, text)); err != nil || ok {
+			t.Errorf("%s 信封應略過：%+v ok=%v err=%v", name, step, ok, err)
 		}
 	}
 }

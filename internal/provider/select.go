@@ -78,7 +78,8 @@ func Resolve(getenv func(string) string, dir string, lookPath func(string) (stri
 			return cliSelection(name, path, model)
 		}
 	}
-	return Selection{}, fmt.Errorf("%s 的值 %q 不合法，可用：http、openai、cli、cli:omp、cli:claude、cli:codex", ProviderEnv, mode)
+	// 錯誤訊息刻意不回顯使用者填的值：它可能是貼錯位置的金鑰，診斷輸出只說明欄位名稱與可用選項。
+	return Selection{}, fmt.Errorf("%s 的格式無效，可用：http、openai、cli、cli:omp、cli:claude、cli:codex", ProviderEnv)
 }
 
 func httpSelection(getenv func(string) string, key string) (Selection, error) {

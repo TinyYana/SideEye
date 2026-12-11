@@ -228,7 +228,7 @@ func TestEventLoopRestoresPersistedBackoff(t *testing.T) {
 	events := make(chan protocol.Event)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { c.eventLoop(ctx, events, nil, &recorder{}, io.Discard); close(done) }()
+	go func() { c.eventLoop(ctx, events, &recorder{}, io.Discard); close(done) }()
 	events <- protocol.Event{Source: "codex", SessionID: "s5", Type: protocol.EventSessionStart}
 	for deadline := time.Now().Add(5 * time.Second); c.p.ReviewEvery("s5") != 16 && time.Now().Before(deadline); {
 		time.Sleep(5 * time.Millisecond)

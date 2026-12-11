@@ -10,31 +10,88 @@ import (
 )
 
 func TestQuoteExecutableAndParseBack(t *testing.T) {
-	cases := []struct{ goos, path, want string }{
-		{"darwin", "/opt/dev/.local/bin/sideeye", "/opt/dev/.local/bin/sideeye"},
-		{"linux", "/opt/side-eye_1.0/bin/sideeye", "/opt/side-eye_1.0/bin/sideeye"},
-		{"darwin", "/opt/dev/My Tools/sideeye", "'/opt/dev/My Tools/sideeye'"},
-		{"darwin", "/opt/o'brien/bin/sideeye", `'/opt/o'\''brien/bin/sideeye'`},
-		{"linux", "/tmp/a$b/`c`/sideeye", "'/tmp/a$b/`c`/sideeye'"},
-		{"windows", `C:\dev\bin\sideeye.exe`, `C:\dev\bin\sideeye.exe`},
-		{"windows", `C:\Program Files\SideEye\sideeye.exe`, `"C:\Program Files\SideEye\sideeye.exe"`},
+	cases := []struct {
+		goos       string
+		host       hookHost
+		path       string
+		wantExeArg string // 命令裡 exe 的寫法
+		wantBack   string // ExecutableOf 反解結果
+	}{
+		{"darwin", hostPOSIX, "/opt/dev/.local/bin/sideeye", "/opt/dev/.local/bin/sideeye", "/opt/dev/.local/bin/sideeye"},
+		{"linux", hostPOSIX, "/opt/side-eye_1.0/bin/sideeye", "/opt/side-eye_1.0/bin/sideeye", "/opt/side-eye_1.0/bin/sideeye"},
+		{"darwin", hostPOSIX, "/opt/dev/My Tools/sideeye", "'/opt/dev/My Tools/sideeye'", "/opt/dev/My Tools/sideeye"},
+		{"darwin", hostPOSIX, "/opt/o'brien/bin/sideeye", `'/opt/o'\''brien/bin/sideeye'`, "/opt/o'brien/bin/sideeye"},
+		{"linux", hostPOSIX, "/tmp/a$b/`c`/sideeye", "'/tmp/a$b/`c`/sideeye'", "/tmp/a$b/`c`/sideeye"},
+		// Windows 的 Claude Code 用 Git Bash：反斜線會被吃掉，所以換成正斜線，不含空白就不需引號。
+		{"windows", hostPOSIX, `C:\dev\bin\sideeye.exe`, `C:/dev/bin/sideeye.exe`, `C:/dev/bin/sideeye.exe`},
+		{"windows", hostPOSIX, `C:\Program Files\SideEye\sideeye.exe`, `'C:/Program Files/SideEye/sideeye.exe'`, `C:/Program Files/SideEye/sideeye.exe`},
+		// Windows 的 Codex 用 PowerShell：單引號字串、反斜線照字面，完全沒有 POSIX 語法。
+		{"windows", hostPowerShell, `C:\dev\bin\sideeye.exe`, `'C:\dev\bin\sideeye.exe'`, `C:\dev\bin\sideeye.exe`},
+		{"windows", hostPowerShell, `C:\Program Files\SideEye\sideeye.exe`, `'C:\Program Files\SideEye\sideeye.exe'`, `C:\Program Files\SideEye\sideeye.exe`},
+		{"windows", hostPowerShell, `C:\dev\o'brien\sideeye.exe`, `'C:\dev\o''brien\sideeye.exe'`, `C:\dev\o'brien\sideeye.exe`},
+		// 非 Windows 的 Codex 仍是 POSIX。
+		{"darwin", hostPowerShell, "/opt/dev/My Tools/sideeye", "'/opt/dev/My Tools/sideeye'", "/opt/dev/My Tools/sideeye"},
 	}
 	for _, c := range cases {
-		got := quoteExecutable(c.path, c.goos)
-		if got != c.want {
-			t.Errorf("%s %q：引用結果 %s，預期 %s", c.goos, c.path, got, c.want)
+		cmd := Options{Executable: c.path, GOOS: c.goos}.command(c.host, "emit --source codex --event stop")
+		if want := c.wantExeArg + " emit --source codex --event stop"; !strings.HasSuffix(cmd, " "+want) {
+			t.Errorf("%s %q：命令 %q 應以 %q 結尾", c.goos, c.path, cmd, want)
 		}
-		cmd := Options{Executable: c.path, GOOS: c.goos}.command("emit --source codex --event stop")
-		if back, ok := ExecutableOf(cmd); !ok || back != c.path {
+		if back, ok := ExecutableOf(cmd); !ok || back != c.wantBack {
 			t.Errorf("%s %q：反解得到 %q（ok=%v）", c.goos, c.path, back, ok)
 		}
+		if c.goos == "windows" && c.host == hostPowerShell {
+			if strings.HasPrefix(cmd, ":") || strings.Contains(cmd, `"`) || strings.Contains(cmd, "/dev/null") {
+				t.Errorf("PowerShell 命令不該含 POSIX 語法：%s", cmd)
+			}
+		}
+		if c.goos == "windows" && c.host == hostPOSIX && strings.Contains(cmd, `\`) {
+			t.Errorf("Git Bash 命令不該含反斜線：%s", cmd)
+		}
 	}
-	if exe, ok := ExecutableOf(Options{}.command("emit")); !ok || exe != "sideeye" {
+	if exe, ok := ExecutableOf(Options{}.command(hostPOSIX, "emit")); !ok || exe != "sideeye" {
 		t.Errorf("裸命令反解 = %q，%v", exe, ok)
 	}
-	for _, other := range []string{"sideeye emit", ": orca-agent-hook-form=2; orca hooks x", `: sideeye-hook-form=1; 'unterminated`} {
+	if exe, ok := ExecutableOf(Options{GOOS: "windows"}.command(hostPowerShell, "emit")); !ok || exe != "sideeye" {
+		t.Errorf("PowerShell 裸命令反解 = %q，%v", exe, ok)
+	}
+	for _, other := range []string{"sideeye emit", ": orca-agent-hook-form=2; orca hooks x", `: sideeye-hook-form=1; 'unterminated`, `$null='sideeye-hook-form=1'; & 'unterminated`, `$null='other'; & x`} {
 		if _, ok := ExecutableOf(other); ok {
 			t.Errorf("%q 不是 SideEye 命令，不該反解", other)
+		}
+	}
+}
+
+// Windows 的 hooks.json 與 settings.json 寫入後各自是正確的 shell 語法，--remove 兩種形式都能精準移除。
+func TestInstallWindowsHooksPerHostAndRemove(t *testing.T) {
+	for _, exe := range []string{`C:\dev\bin\sideeye.exe`, `C:\Program Files\SideEye\sideeye.exe`} {
+		opts := Options{Executable: exe, GOOS: "windows"}
+		dir := t.TempDir()
+		if _, err := SideEyeCodexHooks(dir, false, opts); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SideEyeClaudeHooks(dir, false, opts); err != nil {
+			t.Fatal(err)
+		}
+		codex, err := InstalledHooks(filepath.Join(dir, "hooks.json"))
+		if err != nil || len(codex["Stop"]) != 1 || !strings.Contains(codex["Stop"][0], `& '`+exe+`' emit --source codex`) {
+			t.Fatalf("Codex 應為 PowerShell 形式且保留反斜線：%v %v", codex, err)
+		}
+		claude, err := InstalledHooks(filepath.Join(dir, "settings.json"))
+		want := strings.ReplaceAll(exe, `\`, "/")
+		if err != nil || len(claude["Stop"]) != 1 || strings.Contains(claude["Stop"][0], `\`) || !strings.Contains(claude["Stop"][0], want) {
+			t.Fatalf("Claude 應為不含反斜線的 Git Bash 形式：%v %v", claude, err)
+		}
+		if _, err := SideEyeCodexHooks(dir, true, opts); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SideEyeClaudeHooks(dir, true, opts); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range []string{"hooks.json", "settings.json"} {
+			if left, _ := InstalledHooks(filepath.Join(dir, f)); len(left) != 0 {
+				t.Errorf("%s 移除後仍有 SideEye hook：%v", f, left)
+			}
 		}
 	}
 }
@@ -110,8 +167,8 @@ func TestUpgradeBareCommandInPlaceWithoutDuplicates(t *testing.T) {
 	if err != nil || !res.Changed {
 		t.Fatalf("升級應有變更：%+v %v", res, err)
 	}
-	wantStart := opts.command("emit --source codex --event session_start")
-	wantStop := opts.command("emit --source codex --event stop")
+	wantStart := opts.command(hostPOSIX, "emit --source codex --event session_start")
+	wantStop := opts.command(hostPOSIX, "emit --source codex --event stop")
 	if got := commandsOf(t, path, "SessionStart"); !reflect.DeepEqual(got, []string{": orca-agent-hook-form=2; orca hooks session-start", wantStart}) {
 		t.Errorf("SessionStart 應原地升級且 Orca 不動：%q", got)
 	}
@@ -133,7 +190,7 @@ func TestUpgradeBareCommandInPlaceWithoutDuplicates(t *testing.T) {
 	if _, err := SideEyeCodexHooks(dir, false, moved); err != nil {
 		t.Fatal(err)
 	}
-	if got := commandsOf(t, path, "Stop"); !reflect.DeepEqual(got, []string{"my-own-stop-hook", moved.command("emit --source codex --event stop")}) {
+	if got := commandsOf(t, path, "Stop"); !reflect.DeepEqual(got, []string{"my-own-stop-hook", moved.command(hostPOSIX, "emit --source codex --event stop")}) {
 		t.Errorf("換路徑後仍只能有一筆：%q", got)
 	}
 }

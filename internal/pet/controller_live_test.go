@@ -154,3 +154,37 @@ func TestNoteGlanceAndYieldsToFormalBubble(t *testing.T) {
 		t.Fatalf("正式氣泡進行中便箋不可蓋掉它：%+v", v.Bubble)
 	}
 }
+
+// Detail Card 開著時使用者正在讀證據：便箋與專注的側看都不能打斷，卡片關掉後才恢復。
+func TestOpenCardBlocksNoticeAndWorkingGlance(t *testing.T) {
+	h, spy := liveHarness()
+	h.c.Show(bubble(Curious), h.at(0))
+	if !h.c.Click(h.at(time.Second)) || !h.c.CardOpen() {
+		t.Fatal("測試前提：點氣泡要開卡片")
+	}
+	// 卡片開著才來的專注：記帳，但不畫側看。
+	h.c.Activity("s1", ActWorking, h.at(2*time.Second))
+	h.c.Paint(h.at(3*time.Second), 0, 0, false)
+	if spy.last == SideEye {
+		t.Fatalf("卡片開著不該畫側看：%s", spy.last)
+	}
+	// 啟動、ping 便箋（含側目）一律不顯示、不排隊。
+	h.c.Notice("連線正常，我在右下角看著了", true, h.at(4*time.Second))
+	v := h.c.Paint(h.at(4*time.Second+100*time.Millisecond), 0, 0, false)
+	if v.Bubble.Visible || spy.last == SideEye {
+		t.Fatalf("卡片開著不該顯示便箋或側目：bubble=%+v mood=%s", v.Bubble, spy.last)
+	}
+	// 卡片關閉後：被擋掉的便箋不補播；專注仍在，恢復側看。
+	h.c.CardClosed(CloseEsc)
+	v = h.c.Paint(h.at(5*time.Second), 0, 0, false)
+	if v.Bubble.Visible {
+		t.Fatalf("被擋掉的便箋不該在關卡片後補播：%+v", v.Bubble)
+	}
+	if spy.last != SideEye {
+		t.Fatalf("卡片關閉後專注應恢復側看：%s", spy.last)
+	}
+	h.c.Notice("之後的便箋照常顯示", false, h.at(6*time.Second))
+	if v := h.c.Paint(h.at(6*time.Second+100*time.Millisecond), 0, 0, false); !v.Bubble.Visible {
+		t.Fatal("卡片關閉後便箋恢復顯示")
+	}
+}
