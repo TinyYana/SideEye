@@ -56,7 +56,7 @@ func TestDefaultCharacterPack(t *testing.T) {
 
 	neutral := readPackPNG(t, filepath.Join(defaultPackDir, files["calm"]))
 	bounds := verifyPackSilhouette(t, neutral)
-	face := image.Rect(145, 257, 369, 360)
+	face := image.Rect(160, 205, 355, 335)
 	for state, file := range files {
 		if loaded.Character.Frames[state] != file {
 			t.Fatalf("SpriteRenderer is missing %s (%s)", state, file)
@@ -184,13 +184,22 @@ func verifyPackSilhouette(t *testing.T, im *image.NRGBA) image.Rectangle {
 			}
 		}
 	}
-	for _, margin := range []int{bounds.Min.X, bounds.Min.Y, CanvasSize - bounds.Max.X} {
-		if margin < 62 || margin > 76 {
-			t.Fatalf("top and side margins must be 12–15%%: bounds %s", bounds)
+	if bounds.Min.Y < 32 || bounds.Min.Y > 76 {
+		t.Fatalf("top margin must be 6–15%%: bounds %s", bounds)
+	}
+	for _, margin := range []int{bounds.Min.X, CanvasSize - bounds.Max.X} {
+		if margin < 62 || margin > 88 {
+			t.Fatalf("side margins must be 12–17%%: bounds %s", bounds)
 		}
 	}
-	if bounds.Max.Y != CanvasSize || im.NRGBAAt(CanvasSize/2, CanvasSize-1).A != 255 {
-		t.Fatalf("character is not opaque at the bottom anchor: bounds %s", bounds)
+	bottomOpaque := 0
+	for x := range CanvasSize {
+		if im.NRGBAAt(x, CanvasSize-1).A >= 128 {
+			bottomOpaque++
+		}
+	}
+	if bounds.Max.Y != CanvasSize || bottomOpaque == 0 {
+		t.Fatalf("character is not opaque at the bottom anchor: bounds %s (bottomOpaque=%d)", bounds, bottomOpaque)
 	}
 	delete(opaque, start)
 	queue := []image.Point{start}
