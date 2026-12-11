@@ -175,7 +175,8 @@ func (d *doctorRun) hookFile(name, file string, want setup.HookContract) bool {
 				continue
 			}
 			if h.Source != want.Source || h.Event != ev.Emit {
-				d.bad("%s 的 %s hook 沒有送 emit --source %s --event %s（實際：--source %s --event %s）。重新執行 sideeye setup 修復。", name, ev.Name, want.Source, ev.Emit, h.Source, h.Event)
+				// 不回顯設定檔裡實際的 source、event：那是檔案內容，可能被改成任何字串。
+				d.bad("%s 的 %s hook 的來源或事件與預期不符（hook_args_mismatch），應該是 emit --source %s --event %s。重新執行 sideeye setup 修復。", name, ev.Name, want.Source, ev.Emit)
 				healthy = false
 				continue
 			}
@@ -183,8 +184,10 @@ func (d *doctorRun) hookFile(name, file string, want setup.HookContract) bool {
 			good++
 			if !seen[exe] {
 				seen[exe] = true
-				d.say("   %s：hook 指向 %s。", name, tilde(exe))
-				d.checkExecutable(name, exe)
+				// 執行檔通過驗證才顯示路徑；失敗只報固定診斷，不回顯設定檔裡的路徑。
+				if d.checkExecutable(name, exe) {
+					d.say("   %s：hook 指向 %s。", name, tilde(exe))
+				}
 			}
 		}
 		if good == 0 {
@@ -204,8 +207,8 @@ func (d *doctorRun) hookFile(name, file string, want setup.HookContract) bool {
 	return true
 }
 
-// checkExecutable 確認 hook 指向的 sideeye 真的存在而且可執行。
-func (d *doctorRun) checkExecutable(agent, exe string) {
+// checkExecutable 確認 hook 指向的 sideeye 真的存在而且可執行，通過才回傳 true。
+func (d *doctorRun) checkExecutable(agent, exe string) bool {
 	if exe == "sideeye" {
 		if p, err := lookPath("sideeye"); err == nil {
 			again := "重新執行 sideeye setup 改成絕對路徑，新工作階段生效。"
@@ -216,17 +219,20 @@ func (d *doctorRun) checkExecutable(agent, exe string) {
 		} else {
 			d.bad("%s 的 hook 是裸命令 sideeye，而且 PATH 上找不到。重新執行 sideeye setup。", agent)
 		}
-		return
+		return false
 	}
 	info, err := os.Stat(exe)
 	switch {
 	case err != nil:
-		d.bad("%s 的 hook 指向的檔案不存在（%s）。重新執行 sideeye setup 指到現在的位置。", agent, tilde(exe))
+		d.bad("%s 的 hook 指向的執行檔找不到（executable_missing）。重新執行 sideeye setup 指到現在的位置。", agent)
 	case !info.Mode().IsRegular():
-		d.bad("%s 的 hook 指向的不是一般檔案（%s）。重新執行 sideeye setup。", agent, tilde(exe))
+		d.bad("%s 的 hook 指向的不是一般檔案（executable_not_regular）。重新執行 sideeye setup。", agent)
 	case runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0:
-		d.bad("%s 的 hook 指向的檔案沒有執行權限（%s）。chmod +x 或重新安裝後再執行 sideeye setup。", agent, tilde(exe))
+		d.bad("%s 的 hook 指向的檔案沒有執行權限（executable_not_executable）。chmod +x 或重新安裝後再執行 sideeye setup。", agent)
+	default:
+		return true
 	}
+	return false
 }
 
 // backend 回報實際會用的模型後端，不印金鑰；probe 為 true 時實際呼叫一次並量測秒數。

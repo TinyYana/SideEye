@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -192,10 +193,10 @@ func TestDoctorFlagsBareAndMissingHookExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out = e.run("--ping=false")
-	if code != 1 || !strings.Contains(out, "指向的檔案不存在") {
+	if code != 1 || !strings.Contains(out, "executable_missing") || strings.Contains(out, e.exe) {
 		t.Fatalf("檔案被刪要指出：code=%d\n%s", code, out)
 	}
-	if strings.Count(out, "Codex：hook 指向") != 1 {
+	if strings.Count(out, "Codex 的 hook 指向的執行檔找不到") != 1 {
 		t.Errorf("升級後 Codex 的 hook 只能指向一個位置：\n%s", out)
 	}
 }
@@ -414,7 +415,7 @@ func TestDoctorFlagsBrokenQuotingAndWrongEventNames(t *testing.T) {
 	// Stop 條目實際送 tool_step。
 	write(good("tool_step"), good("prompt_submit"))
 	code, out := e.run("--ping=false")
-	if code != 1 || !strings.Contains(out, "Codex 的 Stop hook 沒有送 emit --source codex --event stop") || !strings.Contains(out, "--event tool_step") || !strings.Contains(out, "少了 Stop 的 hook") {
+	if code != 1 || !strings.Contains(out, "Codex 的 Stop hook 的來源或事件與預期不符（hook_args_mismatch），應該是 emit --source codex --event stop") || strings.Contains(out, "--event tool_step") || !strings.Contains(out, "少了 Stop 的 hook") {
 		t.Fatalf("Stop 送錯事件名要標異常：code=%d\n%s", code, out)
 	}
 
@@ -429,7 +430,7 @@ func TestDoctorFlagsBrokenQuotingAndWrongEventNames(t *testing.T) {
 	// 來源寫成 claude。
 	wrongSrc := strings.ReplaceAll(good("prompt_submit"), "--source codex", "--source claude")
 	write(good("stop"), wrongSrc)
-	if code, out = e.run("--ping=false"); code != 1 || !strings.Contains(out, "UserPromptSubmit hook 沒有送") {
+	if code, out = e.run("--ping=false"); code != 1 || !strings.Contains(out, "UserPromptSubmit hook 的來源或事件與預期不符（hook_args_mismatch）") {
 		t.Fatalf("來源寫錯要標異常：code=%d\n%s", code, out)
 	}
 }
@@ -668,5 +669,65 @@ func TestDoctorFlagErrorNeverEchoesValue(t *testing.T) {
 	code, out = doctorAll("--" + sentinel)
 	if code != 2 || strings.Contains(out, sentinel) {
 		t.Fatalf("code=%d\n%s", code, out)
+	}
+}
+
+// hook 實際送的 source、event 是設定檔內容：與預期不符只報固定診斷，不把檔案裡的字串寫進輸出。
+func TestDoctorHookArgsMismatchNeverEchoesFileValues(t *testing.T) {
+	const srcSentinel, evSentinel = "SENTINEL-SRC", "SENTINEL-EVENT"
+	e := newDoctorEnv(t)
+	t.Setenv(provider.APIKeyEnv, "k")
+	e.install(t, e.exe)
+	path := filepath.Join(e.codex, "hooks.json")
+	bad := func(src, ev string) string {
+		return `{"hooks":[{"type":"command","command":": sideeye-hook-form=1; '` + e.exe + `' emit --source ` + src + ` --event ` + ev + `","timeout":10}]}`
+	}
+	doc := `{"hooks":{"SessionStart":[` + bad(srcSentinel, "session_start") + `],"UserPromptSubmit":[` + bad("codex", evSentinel) + `]}}`
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := doctorAll(append(e.flags, "--ping=false")...)
+	if code != 1 || !strings.Contains(out, "hook_args_mismatch") {
+		t.Fatalf("code=%d\n%s", code, out)
+	}
+	if strings.Contains(out, srcSentinel) || strings.Contains(out, evSentinel) {
+		t.Fatalf("輸出帶出設定檔裡的 source 或 event：\n%s", out)
+	}
+}
+
+// hook 指向不存在、不是一般檔案、沒有執行權限的路徑：只報固定診斷，不顯示路徑；正常存在的執行檔仍顯示。
+func TestDoctorHookExecutableDiagnosticsNeverEchoPath(t *testing.T) {
+	const sentinel = "SENTINEL-EXE"
+	e := newDoctorEnv(t)
+	t.Setenv(provider.APIKeyEnv, "k")
+	root := t.TempDir()
+	missing := filepath.Join(root, sentinel+"-missing", "sideeye")
+	dir := filepath.Join(root, sentinel+"-dir")
+	noexec := filepath.Join(root, sentinel+"-noexec")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(noexec, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]string{missing: "executable_missing", dir: "executable_not_regular"}
+	if runtime.GOOS != "windows" {
+		cases[noexec] = "executable_not_executable"
+	}
+	for exe, want := range cases {
+		e.install(t, exe)
+		code, out := doctorAll(append(e.flags, "--ping=false")...)
+		if code != 1 || !strings.Contains(out, want) {
+			t.Errorf("%s：code=%d\n%s", want, code, out)
+		}
+		if strings.Contains(out, sentinel) || strings.Contains(out, "：hook 指向 ") {
+			t.Errorf("%s：輸出帶出路徑或在驗證失敗時仍顯示指向：\n%s", want, out)
+		}
+	}
+	// 對照：存在且可執行的執行檔仍顯示路徑。
+	e.install(t, e.exe)
+	_, out := doctorAll(append(e.flags, "--ping=false")...)
+	if !strings.Contains(out, "Codex：hook 指向 ") || !strings.Contains(out, "My Tools") {
+		t.Errorf("正常的執行檔路徑應維持顯示：\n%s", out)
 	}
 }
