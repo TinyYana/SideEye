@@ -132,4 +132,18 @@ func TestSensitivityFilterAndCooldown(t *testing.T) {
 	if got := (Preferences{}).CooldownFor(90 * time.Second); got != 90*time.Second {
 		t.Errorf("balanced cooldown = %v", got)
 	}
+	if (Preferences{Sensitivity: SensitivityLow}).AllowsMurmur() {
+		t.Error("conservative must disable companion murmur")
+	}
+	for _, p := range []Preferences{{}, {Sensitivity: SensitivityMid}, {Sensitivity: SensitivityHigh}} {
+		if !p.AllowsMurmur() {
+			t.Errorf("%q must allow companion murmur", p.Sensitivity)
+		}
+	}
+	if !(Preferences{Voice: "dry_wit"}).IsDefault() {
+		t.Error("dry_wit voice must stay default")
+	}
+	if gp := (Preferences{Voice: "gremlin"}); gp.IsDefault() || !strings.Contains(gp.promptBlock(), "VOICE: gremlin") {
+		t.Errorf("non-default voice must enter promptBlock: %q", gp.promptBlock())
+	}
 }

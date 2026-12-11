@@ -44,6 +44,11 @@ func (r *liveRecorder) Notice(text string, glance bool) {
 	r.log = append(r.log, liveEvent{kind: "note", text: text, glance: glance})
 	r.mu.Unlock()
 }
+func (r *liveRecorder) Murmur(text string) {
+	r.mu.Lock()
+	r.log = append(r.log, liveEvent{kind: "murmur", text: text})
+	r.mu.Unlock()
+}
 func (r *liveRecorder) snapshot() []liveEvent {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -133,7 +138,7 @@ func TestEventLoopLiveReactions(t *testing.T) {
 	// ping 走獨立的 goroutine，與開場便箋的先後不固定。
 	for _, n := range notes {
 		switch n.text {
-		case "連上 Codex 了，我在旁邊看著":
+		case noticeSession("codex"):
 			if n.glance {
 				t.Errorf("第一次 session_start 的開場便箋不側目：%+v", n)
 			}

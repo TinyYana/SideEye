@@ -498,6 +498,7 @@ func (s *Server) handleScenarios(w http.ResponseWriter, r *http.Request) {
 type replayRequest struct {
 	ScenarioID     string `json:"scenario_id"`
 	Voice          string `json:"voice,omitempty"`
+	Sensitivity    string `json:"sensitivity,omitempty"`
 	SessionID      string `json:"session_id,omitempty"`
 	Observe        *bool  `json:"observe,omitempty"`
 	SideEyeEnabled *bool  `json:"sideeye_enabled,omitempty"`
@@ -528,12 +529,13 @@ func (s *Server) handleReplay(w http.ResponseWriter, r *http.Request) {
 	}
 	req.ScenarioID = strings.TrimSpace(req.ScenarioID)
 	req.Voice = strings.TrimSpace(req.Voice)
+	req.Sensitivity = strings.TrimSpace(req.Sensitivity)
 	if req.ScenarioID == "" {
 		writeJSONError(w, http.StatusBadRequest, "invalid_request", "請指定 scenario_id")
 		return
 	}
 	observe := resolveObserve(req.SideEyeEnabled, req.Observe)
-	s.serveReplay(w, r, req.ScenarioID, req.Voice, strings.TrimSpace(req.SessionID), observe, false)
+	s.serveReplay(w, r, req.ScenarioID, req.Voice, req.Sensitivity, strings.TrimSpace(req.SessionID), observe, false)
 }
 
 type chatRequest struct {
@@ -594,6 +596,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_request", "自訂設定不合法")
 		return
 	}
+	prefs.Voice = voice
 
 	s.runLiveTurn(w, r, liveTurn{sessionID: sessionID, msg: msg, voice: voice, observe: resolveObserve(req.SideEyeEnabled, req.Observe), stream: r.URL.Query().Get("stream") == "1", prefs: &prefs})
 }

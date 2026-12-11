@@ -20,8 +20,18 @@ func TestParseStage2(t *testing.T) {
 	if s.Tag != TagHeadsUp || s.ResolvedWatchlistIDs[0] != "w1" {
 		t.Fatalf("unexpected: %+v", s)
 	}
-	if s, err := ParseStage2([]byte(`{"status":"silent"}`)); err != nil || s.Status != StatusSilent {
-		t.Fatalf("silent: %v", err)
+	if s, err := ParseStage2([]byte(`{"status":"silent"}`)); err != nil || s.Status != StatusSilent || s.Murmur != "" {
+		t.Fatalf("silent: %v %+v", err, s)
+	}
+	// 向後相容的 silent + murmur：去除句尾句號、過濾萬用空話與過長句子，且不升級非告警 mood。
+	if s, err := ParseStage2([]byte(`{"status":"silent","murmur":"只順了結構沒偷改行為，過關。","mood":"calm"}`)); err != nil || s.Murmur != "只順了結構沒偷改行為，過關" || s.Mood != "calm" {
+		t.Fatalf("silent murmur: %v %+v", err, s)
+	}
+	if s, err := ParseStage2([]byte(`{"status":"silent","murmur":"辛苦了！","mood":"alert"}`)); err != nil || s.Murmur != "" || s.Mood != "" {
+		t.Fatalf("canned murmur and alert mood must be stripped on silent: %v %+v", err, s)
+	}
+	if s, err := ParseStage2([]byte(`{"status":"silent","murmur":"` + strings.Repeat("長", MaxMurmurRunes+1) + `"}`)); err != nil || s.Murmur != "" {
+		t.Fatalf("overlong murmur must be dropped cleanly: %v %+v", err, s)
 	}
 }
 

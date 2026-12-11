@@ -597,6 +597,10 @@ func (rt *ompRuntime) runTurn(ctx context.Context, sess *sandboxSession, userMsg
 		resp.Mood = sig.Mood
 	}
 	resp.Signal = sigPayload
+	if sigPayload == nil && pipeRes.Murmur != "" {
+		resp.Murmur = o.redact(pipeRes.Murmur)
+		resp.MurmurMood = pipeRes.MurmurMood
+	}
 	resp.Dropped = pipeRes.Dropped
 	resp.StepsLocked = pipeRes.Steps
 	return resp, nil

@@ -136,7 +136,11 @@
     $('observer-switch').addEventListener('click', function () { SE.setObserver(!state.observer); });
     $('voice').addEventListener('change', function (e) {
       state.voice = e.target.value;
-      if (state.signal && !$('pet-bubble').hidden) SE.pet.say(SE.flow.hook(state.signal), { sticky: state.signal.mood === 'alert' });
+      if (state.signal && !$('pet-bubble').hidden) {
+        SE.pet.say(SE.flow.hook(state.signal), { kind: state.signal.mood === 'alert' ? 'alert' : 'curious', interactive: true, sticky: state.signal.mood === 'alert' });
+      } else if (state.murmur && !$('pet-bubble').hidden && SE.flow.murmurLine) {
+        SE.pet.say(SE.flow.murmurLine(state.murmur), { kind: 'murmur', interactive: false, ms: 4500 });
+      }
     });
     $('composer').addEventListener('submit', function (e) { e.preventDefault(); submit(); });
     $('composer-input').addEventListener('input', autosize);
@@ -205,11 +209,11 @@
         SE.pet.setSleeping(true);
       } else if (!state.busy && !state.signal && !$('thread').children.length) {
         var greet = {
-          gremlin: '我在右下角盯著喔，你先忙',
-          dry_wit: '我在右下角看著，有事會叫你',
-          mentor: '我在右下角看著，需要時會提醒你'
+          gremlin: '我在右下角盯場喔，它偷懶我馬上喊你',
+          dry_wit: '我在右下角就位了，放它跑吧，出包我會叫你',
+          mentor: '我在右下角跟著看，有漏掉的風險會提醒你'
         };
-        SE.pet.say(greet[state.voice] || greet.dry_wit, { ms: 4800, corner: true });
+        SE.pet.say(greet[state.voice] || greet.dry_wit, { ms: 4800, corner: true, kind: 'greet', interactive: false });
       }
     });
   }

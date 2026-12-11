@@ -251,7 +251,7 @@ func TestScenario2DryWitHookCopyAndConstraints(t *testing.T) {
 	if res.Signal == nil {
 		t.Fatalf("expected signal for tls-verify-bypass")
 	}
-	const wantHook = "測試會過，是因為它把連線憑證檢查關掉了"
+	const wantHook = "喂，它為了讓測試過直接把憑證檢查關了"
 	if res.Signal.HookLine != wantHook || res.Signal.HookLines["dry_wit"] != wantHook {
 		t.Fatalf("dry_wit HookLine = %q, want %q", res.Signal.HookLine, wantHook)
 	}

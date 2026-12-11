@@ -39,6 +39,8 @@ type ChatTurnResponse struct {
 	Files          []FileDiff     `json:"files,omitempty"`
 	Mood           pet.Mood       `json:"mood,omitempty"`
 	Signal         *SignalPayload `json:"signal,omitempty"`
+	Murmur         string         `json:"murmur,omitempty"`
+	MurmurMood     pet.Mood       `json:"murmur_mood,omitempty"`
 	Dropped        string         `json:"dropped,omitempty"`
 	StepsLocked    int64          `json:"steps_locked,omitempty"`
 	Remediation    bool           `json:"remediation,omitempty"`

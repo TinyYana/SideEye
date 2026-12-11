@@ -193,13 +193,16 @@ const (
 	FinishGrace = 800 * time.Millisecond
 	// NoteHold 是開場與連線確認便箋的停留時間。
 	NoteHold = 3 * time.Second
+	// MurmurHold 是日常回合結束輕量角色點評的停留時間（約 4.5 秒自動淡出）。
+	MurmurHold = 4500 * time.Millisecond
 )
 
-// note 是不可互動的短便箋：開場確認與 doctor --ping 的回應。它不是提示，不改 mood、不開卡片。
+// note 是不可互動的短便箋：開場確認、doctor --ping 的回應與日常回合角色點評。它不是告警，不改 mood、不開卡片。
 type note struct {
 	text      string
 	at, until time.Time
 	glance    bool
+	murmur    bool
 }
 
 // Activity 回報某個 session 的進度。專注只是 calm 之上的畫面差異（側看微表情），
@@ -231,6 +234,23 @@ func (c *Controller) Notice(text string, glance bool, now time.Time) {
 	c.lastActive = now
 	if c.bubble == nil && !c.cardOpen {
 		c.note = &note{text: text, at: now, until: now.Add(NoteHold), glance: glance}
+	}
+	c.mu.Unlock()
+	c.wake()
+}
+
+// Murmur 顯示一則約 4.5 秒自動淡出的回合結束角色碎念：無警告點、不可點開 Detail Card、不改 mood。
+// 有未讀正式氣泡或 Detail Card 開著時直接讓路，不排隊、不打擾。
+func (c *Controller) Murmur(text string, now time.Time) {
+	if text == "" {
+		return
+	}
+	c.mu.Lock()
+	c.lastActive = now
+	if c.bubble == nil && !c.cardOpen && c.m.Tick(now).Level() < Curious.Level() {
+		c.note = &note{text: text, at: now, until: now.Add(MurmurHold), murmur: true}
+		talk := time.Duration(utf8.RuneCountInString(text)) * 75 * time.Millisecond
+		c.talkUntil = now.Add(min(max(talk, 600*time.Millisecond), 1800*time.Millisecond))
 	}
 	c.mu.Unlock()
 	c.wake()
@@ -373,10 +393,15 @@ func (c *Controller) Paint(now time.Time, px, py float32, hasPointer bool) View 
 	return View{Frame: fr, Bubble: bv, Next: next}
 }
 
-// noteView 是便箋這一幀的樣子：200ms 淡入，最後 150ms 淡出，位置與正式氣泡相同，但不可互動。呼叫端已持有 c.mu。
+// noteView 是便箋或角色碎念這一幀的樣子：200ms 淡入，最後 150ms 淡出，位置與正式氣泡相同，但不可互動。
+// 角色碎念不帶警告圓點（Accent 為空）。呼叫端已持有 c.mu。
 func (c *Controller) noteView(now time.Time) BubbleView {
 	a := min(float32(now.Sub(c.note.at))/float32(bubbleIn), float32(c.note.until.Sub(now))/float32(bubbleOut), 1)
-	return BubbleView{Visible: true, Alpha: max(a, 0), Text: c.note.text, Accent: TokCyan9, Rect: BubbleRect(c.note.text)}
+	accent := TokCyan9
+	if c.note.murmur {
+		accent = ""
+	}
+	return BubbleView{Visible: true, Alpha: max(a, 0), Text: c.note.text, Accent: accent, Rect: BubbleRect(c.note.text)}
 }
 
 // Region 回傳目前的輸入區域（角色加可見的氣泡，氣泡矩形隨文字寬度變動）；changed 為 false 代表與上次回傳相同，

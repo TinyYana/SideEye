@@ -35,6 +35,7 @@ type fakeApp struct {
 	runErr   error
 	opts     gui.Options
 	notices  []string
+	murmurs  []string
 }
 
 func (f *fakeApp) Present(c ledger.Card) { f.mu.Lock(); f.cards = append(f.cards, c); f.mu.Unlock() }
@@ -47,6 +48,11 @@ func (f *fakeApp) Activity(string, pet.Activity) {}
 func (f *fakeApp) Notice(text string, _ bool) {
 	f.mu.Lock()
 	f.notices = append(f.notices, text)
+	f.mu.Unlock()
+}
+func (f *fakeApp) Murmur(text string) {
+	f.mu.Lock()
+	f.murmurs = append(f.murmurs, text)
 	f.mu.Unlock()
 }
 func (f *fakeApp) Run() error {
@@ -194,25 +200,31 @@ func TestFeedbackFailureLeavesPipelineUntouched(t *testing.T) {
 }
 
 type recorder struct {
-	moods []pet.Mood
-	cards []ledger.Card
+	moods   []pet.Mood
+	cards   []ledger.Card
+	murmurs []string
 }
 
 func (r *recorder) Present(c ledger.Card)         { r.cards = append(r.cards, c) }
 func (r *recorder) Observe(_ string, m pet.Mood)  { r.moods = append(r.moods, m) }
 func (r *recorder) Activity(string, pet.Activity) {}
 func (r *recorder) Notice(string, bool)           {}
+func (r *recorder) Murmur(text string)            { r.murmurs = append(r.murmurs, text) }
 
 func TestDispatchObservesThenPresents(t *testing.T) {
 	r := &recorder{}
 	dispatch(pipeline.Result{SessionID: "s1", Mood: pet.SideEye}, r)
-	if len(r.moods) != 1 || len(r.cards) != 0 {
+	if len(r.moods) != 1 || len(r.cards) != 0 || len(r.murmurs) != 0 {
 		t.Fatalf("沒有訊號時只同步 mood：%+v", r)
 	}
+	dispatch(pipeline.Result{SessionID: "s1", Mood: pet.Calm, Murmur: "測試跑綠了，這刀改得還算老實"}, r)
+	if len(r.murmurs) != 1 || r.murmurs[0] != "測試跑綠了，這刀改得還算老實" || len(r.cards) != 0 {
+		t.Fatalf("murmur 應走輕量出口而非開卡：%+v", r)
+	}
 	sig := card().Signal
-	dispatch(pipeline.Result{SessionID: "s1", CWD: "/w", Mood: pet.Alert, Signal: &sig}, r)
-	if len(r.cards) != 1 || r.cards[0].SessionID != "s1" || r.cards[0].CWD != "/w" || r.cards[0].Signal.TopicKey != "skip-db" {
-		t.Fatalf("訊號應連同 session 與 cwd 交給出口：%+v", r.cards)
+	dispatch(pipeline.Result{SessionID: "s1", CWD: "/w", Mood: pet.Alert, Signal: &sig, Murmur: "不該出現"}, r)
+	if len(r.cards) != 1 || r.cards[0].SessionID != "s1" || r.cards[0].CWD != "/w" || r.cards[0].Signal.TopicKey != "skip-db" || len(r.murmurs) != 1 {
+		t.Fatalf("訊號應連同 session 與 cwd 交給出口，且壓過 murmur：%+v", r)
 	}
 }
 
@@ -294,7 +306,7 @@ func TestResidentRunGUIWiring(t *testing.T) {
 	app.mu.Lock()
 	notices := append([]string(nil), app.notices...)
 	app.mu.Unlock()
-	if notices[0] != noticeStartup || notices[1] != "連上 Codex 了，我在旁邊看著" || notices[len(notices)-1] != noticePing {
+	if notices[0] != noticeStartup || notices[1] != noticeSession("codex") || notices[len(notices)-1] != noticePing {
 		t.Errorf("便箋順序應是開場、連上 Codex、連線正常：%q", notices)
 	}
 	if app.opts.Loaded.Renderer.Name() != "sprite" || app.opts.Loaded.FellBack || app.opts.Loaded.Err != nil {

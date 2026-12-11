@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	MaxWatchlist = 3
-	MaxHookRunes = 40 // 氣泡一行放得下；超過代表模型沒在濃縮
+	MaxWatchlist   = 3
+	MaxHookRunes   = 40 // 氣泡一行放得下；超過代表模型沒在濃縮
+	MaxMurmurRunes = 24 // 回合結束輕量角色碎念上限，保持一眼讀完、不帶句尾句號
 	// MaxOutputBytes 限制單次模型輸出，超過視為不合法。
 	MaxOutputBytes = 256 << 10
 
@@ -53,8 +54,10 @@ type Evidence struct {
 }
 
 // Stage2 是增量審查的標準輸出。
+// status 為 silent 時可附帶可選的 murmur（回合結束輕量角色點評）與非告警 mood，完全向後相容既有 {"status":"silent"}。
 type Stage2 struct {
 	Status               string     `json:"status"`
+	Murmur               string     `json:"murmur,omitempty"`
 	Tag                  string     `json:"tag,omitempty"`
 	Attribution          string     `json:"attribution,omitempty"`
 	Severity             string     `json:"severity,omitempty"`
@@ -110,8 +113,13 @@ func ParseStage2(data []byte) (*Stage2, error) {
 	}
 	switch s.Status {
 	case StatusSilent:
+		s.Murmur = NormalizeMurmur(s.Murmur)
+		if s.Mood != pet.Calm && s.Mood != pet.SideEye {
+			s.Mood = ""
+		}
 		return &s, nil
 	case StatusSignal:
+		s.Murmur = ""
 	default:
 		return nil, fmt.Errorf("status %q 需為 %s 或 %s", s.Status, StatusSilent, StatusSignal)
 	}
@@ -154,6 +162,30 @@ func (s *Stage2) validateSignal() error {
 		}
 	}
 	return nil
+}
+
+// cannedMurmurs 是禁止出現的萬用罐頭廢話。寧可靜默，也不讓角色吐空話。
+var cannedMurmurs = map[string]bool{
+	"辛苦了": true, "繼續加油": true, "加油": true, "一切正常": true,
+	"沒有問題": true, "沒問題": true, "做得很好": true, "很棒": true,
+	"太棒了": true, "不錯": true, "不錯喔": true, "幹得好": true,
+	"沒事": true, "一切順利": true, "正常運作": true, "完成了": true,
+}
+
+// NormalizeMurmur 清洗並驗證回合結束的輕量角色點評：收斂空白、去除句尾句號、
+// 擋下萬用罐頭廢話與超過 MaxMurmurRunes 的長句。不符條件回傳空字串，不讓靜默回合變解析失敗。
+func NormalizeMurmur(raw string) string {
+	s := strings.Join(strings.Fields(raw), " ")
+	s = strings.TrimRight(s, "。.")
+	s = strings.TrimSpace(s)
+	if s == "" || utf8.RuneCountInString(s) > MaxMurmurRunes {
+		return ""
+	}
+	bare := strings.Trim(s, "！!～~，,、？? ")
+	if bare == "" || cannedMurmurs[bare] {
+		return ""
+	}
+	return s
 }
 
 // ValidateEvidence 檢查單筆證據是否符合 Stage 2 契約：合法 kind、非空 ref 與 quote，

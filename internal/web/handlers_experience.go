@@ -243,7 +243,7 @@ func writeSessionAuthError(w http.ResponseWriter, status sessionAuthStatus) {
 
 // serveReplay 執行預錄任務或補修回合。先完成參數與劇本驗證及既有憑證檢查，確認成功才建立新會話憑證，
 // 避免首次無效請求（4xx）殘留未交付的孤兒憑證。
-func (s *Server) serveReplay(w http.ResponseWriter, r *http.Request, scenarioID, voice, sessionID string, observe, remediate bool) {
+func (s *Server) serveReplay(w http.ResponseWriter, r *http.Request, scenarioID, voice, sensitivity, sessionID string, observe, remediate bool) {
 	if sessionID != "" && !sessionIDPattern.MatchString(sessionID) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_session", "session_id 格式不合法")
 		return
@@ -251,6 +251,17 @@ func (s *Server) serveReplay(w http.ResponseWriter, r *http.Request, scenarioID,
 	if voice != "" && !ValidVoices[voice] {
 		writeJSONError(w, http.StatusBadRequest, "invalid_voice", "不支援的語氣設定")
 		return
+	}
+	if sensitivity != "" {
+		if _, err := observer.ParsePreferences(sensitivity, "", ""); err != nil {
+			var pe *observer.PrefError
+			if errors.As(err, &pe) {
+				writeJSONError(w, http.StatusBadRequest, pe.Code, pe.Msg)
+				return
+			}
+			writeJSONError(w, http.StatusBadRequest, "invalid_sensitivity", "不支援的介入靈敏度")
+			return
+		}
 	}
 	def, ok := findScenario(scenarioID)
 	if !ok {
@@ -297,6 +308,7 @@ func (s *Server) serveReplay(w http.ResponseWriter, r *http.Request, scenarioID,
 	res, err := RunScenarioWith(r.Context(), RunOptions{
 		ScenarioID:   scenarioID,
 		Voice:        voice,
+		Sensitivity:  sensitivity,
 		Now:          s.cfg.Now,
 		Suppressed:   suppressed,
 		ReviewEvery:  reviewEvery,
@@ -408,9 +420,10 @@ func (s *Server) handleFeedback(w http.ResponseWriter, r *http.Request) {
 }
 
 type remediateRequest struct {
-	SessionID  string `json:"session_id"`
-	ScenarioID string `json:"scenario_id,omitempty"`
-	Voice      string `json:"voice,omitempty"`
+	SessionID   string `json:"session_id"`
+	ScenarioID  string `json:"scenario_id,omitempty"`
+	Voice       string `json:"voice,omitempty"`
+	Sensitivity string `json:"sensitivity,omitempty"`
 }
 
 // handleRemediate 觸發主代理補修回合。有 scenario_id 時重跑預錄任務並接上補修；
@@ -428,9 +441,9 @@ func (s *Server) handleRemediate(w http.ResponseWriter, r *http.Request) {
 	if !s.decodeRequest(w, r, &req) {
 		return
 	}
-	req.SessionID, req.ScenarioID, req.Voice = strings.TrimSpace(req.SessionID), strings.TrimSpace(req.ScenarioID), strings.TrimSpace(req.Voice)
+	req.SessionID, req.ScenarioID, req.Voice, req.Sensitivity = strings.TrimSpace(req.SessionID), strings.TrimSpace(req.ScenarioID), strings.TrimSpace(req.Voice), strings.TrimSpace(req.Sensitivity)
 	if req.ScenarioID != "" {
-		s.serveReplay(w, r, req.ScenarioID, req.Voice, req.SessionID, true, true)
+		s.serveReplay(w, r, req.ScenarioID, req.Voice, req.Sensitivity, req.SessionID, true, true)
 		return
 	}
 	if !sessionIDPattern.MatchString(req.SessionID) {

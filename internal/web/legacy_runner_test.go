@@ -207,6 +207,8 @@ func (r *legacyRunner) runTurn(ctx context.Context, sess *sandboxSession, userMs
 		Steps:       toAgentSteps(simSteps),
 		Mood:        pipeRes.Mood,
 		Signal:      sigPayload,
+		Murmur:      pipeRes.Murmur,
+		MurmurMood:  pipeRes.MurmurMood,
 		Dropped:     pipeRes.Dropped,
 		StepsLocked: pipeRes.Steps,
 	}, nil
