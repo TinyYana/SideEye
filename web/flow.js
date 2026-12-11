@@ -477,7 +477,7 @@
     var shown = streamed ? Promise.resolve() : play(list, token, turn, sig);
     return shown.then(function () {
       if (sig) return reveal(sig, token);
-      if (resp.murmur) return revealMurmur(resp.murmur, null, token);
+      if (!resp.remediation && resp.murmur) return revealMurmur(resp.murmur, null, token);
     }).then(function () {
       if (resp.remediation && T.alive(token)) {
         if (resp.converged) {

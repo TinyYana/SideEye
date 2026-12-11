@@ -136,9 +136,10 @@
     $('observer-switch').addEventListener('click', function () { SE.setObserver(!state.observer); });
     $('voice').addEventListener('change', function (e) {
       state.voice = e.target.value;
-      if (state.signal && !$('pet-bubble').hidden) {
+      var bubble = $('pet-bubble');
+      if (state.signal && !bubble.hidden) {
         SE.pet.say(SE.flow.hook(state.signal), { kind: state.signal.mood === 'alert' ? 'alert' : 'curious', interactive: true, sticky: state.signal.mood === 'alert' });
-      } else if (state.murmur && !$('pet-bubble').hidden && SE.flow.murmurLine) {
+      } else if (state.murmur && !bubble.hidden && bubble.dataset.kind === 'murmur' && SE.flow.murmurLine) {
         SE.pet.say(SE.flow.murmurLine(state.murmur), { kind: 'murmur', interactive: false, ms: 4500 });
       }
     });
