@@ -178,6 +178,7 @@ func (a *App) build() {
 	wa := toIRect(d.WorkArea)
 	px, py := pet.DefaultPosition(dockArea(runtime.GOOS, toIRect(d.Bounds), wa), wa)
 
+	petRect := mygo.Rectangle{X: px, Y: py, Width: pet.WindowW, Height: pet.WindowH}
 	a.petWin = mygo.NewWindow(mygo.WindowOptions{
 		Title: "SideEye", X: px, Y: py, Width: pet.WindowW, Height: pet.WindowH,
 		Transparent: true, Frameless: true, AlwaysOnTop: true, SkipTaskbar: true, DisableShadow: true,
@@ -189,6 +190,12 @@ func (a *App) build() {
 		Title: "SideEye", Panel: true, Hidden: true, Width: pet.CardW, Height: pet.CardH,
 		Frameless: true, Transparent: true, CornerRadius: cardRadius, AlwaysOnTop: true, SkipTaskbar: true,
 		DisableResize: true, Content: ui.View(a.cardView),
+	})
+	// 視窗還沒排上螢幕：先剝掉 macOS 讓 AppKit 夾回 Dock 之上的 Titled 樣式，再把桌寵放回貼底的座標。
+	mygo.RunOnMain(func() {
+		overlayPetPanel(newPanelOps(a.petWin.NativeHandle()))
+		a.petWin.SetBounds(petRect)
+		raiseCardPanel(newPanelOps(a.cardWin.NativeHandle()))
 	})
 	a.ctrl = pet.NewController(pet.ControllerConfig{
 		Renderer: a.opts.Loaded.Renderer, Character: a.opts.Loaded.Character,

@@ -5,6 +5,7 @@ go 1.27.3
 require (
 	github.com/BurntSushi/toml v1.5.0
 	github.com/Cyenoch/mygoui v0.3.1
+	github.com/ebitengine/purego v0.11.3
 	github.com/egoist/mygo v0.11.1
 	golang.org/x/sys v0.50.0
 	modernc.org/sqlite v1.64.0
@@ -13,7 +14,6 @@ require (
 require (
 	github.com/Cyenoch/mygoicons v0.3.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
-	github.com/ebitengine/purego v0.11.3 // indirect
 	github.com/go-text/typesetting v0.3.5 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect

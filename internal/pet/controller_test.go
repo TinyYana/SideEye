@@ -472,3 +472,41 @@ func TestFadingOutBubbleIsNotInteractive(t *testing.T) {
 		t.Error("退場中的殘影不該能開卡")
 	}
 }
+
+// 實機 1920x1080、底部 Dock 74（有頭實機實測）：氣泡、開卡、展開收合、關卡的整個過程中，
+// 控制器不移動桌寵視窗，視窗底緣始終等於螢幕最底緣（bottom_gap_px == 0），卡片完整留在工作區內。
+func TestPetStaysOnScreenBottomThroughBubbleAndCard(t *testing.T) {
+	screen, work := IRect{0, 0, 1920, 1080}, IRect{0, 25, 1920, 981}
+	h := newHarness()
+	h.c.cfg.Work = work
+	h.pet.x, h.pet.y = DefaultPosition(screen, work)
+	h.pet.w, h.pet.h = WindowW, WindowH
+	checkPet := func(step string) {
+		t.Helper()
+		if got := h.pet.y + h.pet.h; got != screen.Y+screen.H {
+			t.Errorf("%s：桌寵底緣 %d，應貼齊螢幕底緣 %d", step, got, screen.Y+screen.H)
+		}
+		if b := (IRect{h.card.x, h.card.y, h.card.w, h.card.h}); h.card.h > 0 &&
+			(b.X < work.X || b.Y < work.Y || b.X+b.W > work.X+work.W || b.Y+b.H > work.Y+work.H) {
+			t.Errorf("%s：卡片 %+v 超出工作區 %+v", step, b, work)
+		}
+	}
+	checkPet("建立")
+	h.c.Show(bubble(Alert), h.at(0))
+	h.c.Paint(h.at(300*time.Millisecond), 0, 0, false)
+	checkPet("氣泡彈出")
+	h.c.Click(h.at(300 * time.Millisecond))
+	checkPet("開卡")
+	for _, ch := range []int{380, 9999, 200} {
+		h.c.ResizeCard(ch)
+		checkPet("展開收合")
+	}
+	h.pet.focused = true // 卡片隱藏後桌寵偶爾取得鍵盤：Hide 再 ShowInactive 歸還
+	h.c.CardClosed(CloseEsc)
+	checkPet("關卡")
+	for _, call := range h.pet.calls {
+		if call == "pet.SetBounds" {
+			t.Fatalf("控制器不該移動桌寵視窗：%v", h.pet.calls)
+		}
+	}
+}
