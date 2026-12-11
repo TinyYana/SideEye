@@ -6,7 +6,8 @@ import "math"
 type IRect struct{ X, Y, W, H int }
 
 // 桌寵視窗版面（DIP）。視窗只含角色與一則短氣泡，大面積內容都在 Detail Card 視窗。
-// 視窗底緣就是工作區底緣（見 DefaultPosition），角色半身像貼著視窗底緣，從螢幕底部探出來。
+// 視窗底緣就是螢幕實體底緣（見 DefaultPosition），角色半身像貼著視窗底緣，從螢幕底部探出來；
+// 角色圖 512×512 的最底一列就有不透明像素，繪製框底緣到視窗底緣之間沒有任何留白。
 const (
 	WindowW   = 320
 	WindowH   = 256
@@ -133,7 +134,13 @@ func CardBounds(petX, petY, h int, work IRect) IRect {
 	return IRect{X: x, Y: bottom - h, W: w, H: h}
 }
 
-// DefaultPosition 回傳桌寵視窗預設位置：右側內縮 16，視窗底緣貼齊工作區底緣。
-func DefaultPosition(work IRect) (x, y int) {
-	return work.X + work.W - WindowW - 16, work.Y + work.H - WindowH
+// DefaultPosition 回傳桌寵視窗預設位置，一律零縫隙貼齊 screen 的最底緣。
+// screen 是要貼的邊界：macOS 傳完整螢幕 Bounds（工作區已扣掉 Dock，用它算會懸空一個 Dock 高度）；
+// 沒有「Dock 居中」慣例的平台傳工作區，才不會蓋住工作列。
+// 水平停靠右側內縮 16，右緣取 screen 與 work 較靠內者，所以 Dock 在右側時不會壓到 Dock；
+// 螢幕窄到放不下時左緣夾在 screen 內。
+func DefaultPosition(screen, work IRect) (x, y int) {
+	right := min(screen.X+screen.W, work.X+work.W)
+	x = max(screen.X, right-WindowW-16)
+	return x, screen.Y + screen.H - WindowH
 }

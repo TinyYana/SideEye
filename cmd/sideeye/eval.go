@@ -47,7 +47,7 @@ func evalCmd(args []string, stdout, stderr io.Writer) int {
 	if *live {
 		b, err := selectBackend(stderr)
 		if err != nil {
-			fmt.Fprintf(stderr, "sideeye eval: --live 需要可用的推理後端：%v\n", err)
+			fmt.Fprintf(stderr, "sideeye eval: --live 需要可用的推理後端：%s\n", causeText("provider", err))
 			return 2
 		}
 		liveProvider = b.Provider
@@ -56,7 +56,7 @@ func evalCmd(args []string, stdout, stderr io.Writer) int {
 
 	workDir, err := os.MkdirTemp("", "sideeye-eval-")
 	if err != nil {
-		fmt.Fprintf(stderr, "sideeye eval: 建立暫存目錄：%v\n", err)
+		fmt.Fprintf(stderr, "sideeye eval: eval_tempdir_error，無法建立暫存工作目錄\n") // 不回顯 os.MkdirTemp 的 PathError（含 TMPDIR）
 		return 1
 	}
 	defer os.RemoveAll(workDir)

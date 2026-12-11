@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"runtime"
 	"sync"
 	"time"
 
@@ -116,6 +117,18 @@ func (a *App) Observe(session string, mood pet.Mood) {
 	a.do(func() { a.ctrl.Observe(session, mood, now) })
 }
 
+// Activity 回報宿主 agent 這一輪的進度：工作中桌寵低調側看，回合結束平滑回 calm；不出氣泡、不搶焦點。
+func (a *App) Activity(session string, act pet.Activity) {
+	now := time.Now()
+	a.do(func() { a.ctrl.Activity(session, act, now) })
+}
+
+// Notice 顯示一則約 3 秒自動消失的便箋（開場確認、doctor --ping 的回應）；glance 為 true 時同時側目。
+func (a *App) Notice(text string, glance bool) {
+	now := time.Now()
+	a.do(func() { a.ctrl.Notice(text, glance, now) })
+}
+
 // do 在視窗就緒後執行 fn；就緒前的呼叫排隊，不丟事件。
 func (a *App) do(fn func()) {
 	a.mu.Lock()
@@ -126,6 +139,18 @@ func (a *App) do(fn func()) {
 	}
 	a.mu.Unlock()
 	fn()
+}
+
+func toIRect(r mygo.Rectangle) pet.IRect { return pet.IRect{X: r.X, Y: r.Y, W: r.Width, H: r.Height} }
+
+// dockArea 回傳桌寵要貼齊底緣的區域。macOS 的 WorkArea 把整個 Dock 高度扣掉，用它貼底會讓半身像懸空，
+// 所以貼完整螢幕邊界（Dock 預設居中，右下角不會被擋）。Windows 與 Linux 的工作列通常橫跨整個底緣，
+// 貼 Bounds 會蓋住時鐘與系統匣，維持貼工作區。
+func dockArea(goos string, bounds, work pet.IRect) pet.IRect {
+	if goos == "darwin" {
+		return bounds
+	}
+	return work
 }
 
 // winAdapter 讓 *mygo.Window 符合 pet.Window。
@@ -149,9 +174,9 @@ func (env) Main(fn func())                   { mygo.RunOnMain(fn) }
 
 // build 在原生事件迴圈就緒後建立兩個視窗與控制器，對齊 internal/spike/windowprobe 已驗證的模式。
 func (a *App) build() {
-	work := mygo.Screen.PrimaryDisplay().WorkArea
-	wa := pet.IRect{X: work.X, Y: work.Y, W: work.Width, H: work.Height}
-	px, py := pet.DefaultPosition(wa)
+	d := mygo.Screen.PrimaryDisplay()
+	wa := toIRect(d.WorkArea)
+	px, py := pet.DefaultPosition(dockArea(runtime.GOOS, toIRect(d.Bounds), wa), wa)
 
 	a.petWin = mygo.NewWindow(mygo.WindowOptions{
 		Title: "SideEye", X: px, Y: py, Width: pet.WindowW, Height: pet.WindowH,

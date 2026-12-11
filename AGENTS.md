@@ -28,7 +28,7 @@
 
 | 路徑 | 職責 |
 |---|---|
-| `cmd/sideeye/` | 子命令路由：預設桌寵 GUI（`--no-gui` 退回純伺服器）、`emit`、`serve`（預設無 GUI，`--pet` 開桌寵）、`eval`、`setup`、`tui-preview`、`ledger`（查詢與匯出決策帳本，不啟動 GUI）、`version` |
+| `cmd/sideeye/` | 子命令路由：預設桌寵 GUI（`--no-gui` 退回純伺服器）、`emit`、`serve`（預設無 GUI，`--pet` 開桌寵）、`eval`、`setup`、`doctor`（一秒只讀自檢，可請桌寵冒出確認氣泡）、`tui-preview`、`ledger`（查詢與匯出決策帳本，不啟動 GUI）、`version` |
 | `cmd/sideeye-web/` | 公開 Web 體驗殼獨立入口，只單向引用 `internal/web` |
 | `internal/web/` | 公開 Web 體驗殼 HTTP 伺服器：`/install.sh`／`/install.ps1` 與 `/releases/` 六檔白名單下載（`SIDEEYE_WEB_RELEASES_DIR`）、免金鑰劇本回放（走真實稽核與防線）、隔離 `omp` 子程序橋接（含本機金鑰代理與 `replay_fallback` 降級）、補修／回饋／觀察者紀錄 API、角色包 manifest 與每日限流 |
 | `web/` | 零打包依賴單頁前端（HTML/CSS/Vanilla JS，分檔載入）、`install/` 一鍵安裝腳本與 Go `embed.FS` |

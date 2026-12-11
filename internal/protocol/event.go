@@ -20,6 +20,11 @@ import (
 const (
 	// EventsPath 是常駐實例唯一的寫入端點。
 	EventsPath = "/v1/events"
+	// HealthPath 回報常駐實例活著（GET，同樣要 Bearer Token）。
+	HealthPath = "/v1/health"
+	// NotifyTestPath 讓 sideeye doctor --ping 請桌寵顯示一則確認便箋（POST，同樣要 Bearer Token）。
+	// 它不經審查管線，不呼叫任何模型，不耗 token。
+	NotifyTestPath = "/v1/notify-test"
 	// MaxEventBytes 限制單一請求大小，超過視為不合法。
 	MaxEventBytes = 256 << 10
 	// MaxRuntimeBytes 限制 runtime.json 大小。

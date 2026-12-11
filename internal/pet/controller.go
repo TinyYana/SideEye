@@ -128,9 +128,11 @@ type Controller struct {
 	cardOpen     bool
 	liveRect     IRect // 最近一次 Paint 時可互動氣泡的矩形（與繪製共用 BubbleView.Rect）；W 為 0 代表沒有
 	regionSent   bool
-	regionRect   IRect         // 上次回傳的輸入區域含的氣泡矩形；W 為 0 代表不含
-	still        frameKey      // 上一幀量化後的畫面
-	stillFor     time.Duration // 畫面連續不變時目前的排程間隔；0 表示不在退避
+	regionRect   IRect                // 上次回傳的輸入區域含的氣泡矩形；W 為 0 代表不含
+	still        frameKey             // 上一幀量化後的畫面
+	stillFor     time.Duration        // 畫面連續不變時目前的排程間隔；0 表示不在退避
+	busy         map[string]time.Time // 各 session 的「專注」到期時間；任何一個未到期就把 calm 畫成側看微表情
+	note         *note
 }
 
 // NewController 建立控制器。
@@ -171,6 +173,69 @@ func (c *Controller) Observe(session string, mood Mood, now time.Time) {
 	c.wake()
 }
 
+// Activity 是宿主 agent 這一輪的進度，桌寵用來決定要不要擺出專注的樣子。
+type Activity int
+
+const (
+	// ActWorking：session 開始、送出提問或跑了一步工具。
+	ActWorking Activity = iota
+	// ActFinished：這一輪結束；稍後平滑退回 calm。
+	ActFinished
+	// ActLeft：session 已結束，立刻不再專注。
+	ActLeft
+)
+
+const (
+	// WorkingTTL 是沒有後續事件時專注狀態的上限：每個事件都會重新計時，
+	// 宿主當掉或事件漏掉時桌寵也會自己回到 calm，不會卡在側看。
+	WorkingTTL = 90 * time.Second
+	// FinishGrace 是回合結束後保留專注的短暫緩衝，連續兩輪之間不會閃回 calm 再切回。
+	FinishGrace = 800 * time.Millisecond
+	// NoteHold 是開場與連線確認便箋的停留時間。
+	NoteHold = 3 * time.Second
+)
+
+// note 是不可互動的短便箋：開場確認與 doctor --ping 的回應。它不是提示，不改 mood、不開卡片。
+type note struct {
+	text      string
+	at, until time.Time
+	glance    bool
+}
+
+// Activity 回報某個 session 的進度。專注只是 calm 之上的畫面差異（側看微表情），
+// 不進 mood 狀態機、不出氣泡，所以正式提示與卡片的優先級完全不受影響。
+func (c *Controller) Activity(session string, a Activity, now time.Time) {
+	c.mu.Lock()
+	if c.busy == nil {
+		c.busy = map[string]time.Time{}
+	}
+	switch a {
+	case ActWorking:
+		c.busy[session] = now.Add(WorkingTTL)
+		c.lastActive = now
+	case ActFinished:
+		if until, ok := c.busy[session]; ok && until.After(now.Add(FinishGrace)) {
+			c.busy[session] = now.Add(FinishGrace)
+		}
+	case ActLeft:
+		delete(c.busy, session)
+	}
+	c.mu.Unlock()
+	c.wake()
+}
+
+// Notice 顯示一則約 3 秒自動消失的便箋；glance 為 true 時同時側目一下。
+// 有正式氣泡或 Detail Card 開著時便箋讓路（不顯示也不排隊），之後的正式提示會直接取代進行中的便箋。
+func (c *Controller) Notice(text string, glance bool, now time.Time) {
+	c.mu.Lock()
+	c.lastActive = now
+	if c.bubble == nil && !c.cardOpen {
+		c.note = &note{text: text, at: now, until: now.Add(NoteHold), glance: glance}
+	}
+	c.mu.Unlock()
+	c.wake()
+}
+
 // Show 顯示一則 Lv.2 以上的短氣泡並切到對應 mood。
 func (c *Controller) Show(b Bubble, now time.Time) {
 	c.mu.Lock()
@@ -184,6 +249,7 @@ func (c *Controller) Show(b Bubble, now time.Time) {
 	c.m.Set(b.Mood, now)
 	cp := b
 	c.bubble, c.shownAt, c.hiding = &cp, now, false
+	c.note = nil
 	talk := time.Duration(utf8.RuneCountInString(b.Text)) * 80 * time.Millisecond
 	c.talkUntil = now.Add(min(max(talk, 800*time.Millisecond), 2400*time.Millisecond))
 	c.mu.Unlock()
@@ -236,17 +302,41 @@ func (c *Controller) Paint(now time.Time, px, py float32, hasPointer bool) View 
 		}
 	}
 
+	noteGlance := false
+	if c.note != nil {
+		switch {
+		case c.bubble != nil || c.cardOpen || !now.Before(c.note.until):
+			c.note = nil
+		default:
+			bv, animating = c.noteView(now), true
+			noteGlance = c.note.glance
+		}
+	}
+	working := false // 專注的記帳照常進行，但卡片開著時不畫成側看：使用者正在讀卡片，不該再被分心
+	for id, until := range c.busy {
+		if now.Before(until) {
+			working = working || !c.cardOpen
+		} else {
+			delete(c.busy, id)
+		}
+	}
+
 	var delta time.Duration
 	if !c.lastFrame.IsZero() {
 		delta = now.Sub(c.lastFrame)
 	}
 	c.lastFrame = now
+	// 專注與側目只改畫面，不改 mood：只在 calm 且沒有正式氣泡時才把 calm 畫成 side_eye。
+	shown := mood
+	if mood == Calm && c.bubble == nil && (working || noteGlance) {
+		shown = SideEye
+	}
 	in := RenderInput{
-		Mood:         mood,
+		Mood:         shown,
 		Talking:      bv.Visible && !c.hiding && now.Before(c.talkUntil),
 		Delta:        delta,
 		ReduceMotion: c.reduceMotion,
-		Sleeping:     now.Sub(c.lastActive) >= SleepAfter && mood == Calm,
+		Sleeping:     now.Sub(c.lastActive) >= SleepAfter && mood == Calm && !working,
 	}
 	if c.bubble != nil {
 		in.Accent = c.bubble.Accent()
@@ -261,6 +351,16 @@ func (c *Controller) Paint(now time.Time, px, py float32, hasPointer bool) View 
 		next = ActiveInterval
 	}
 	next = c.backoff(fr, bv, animating, next)
+	for _, until := range c.busy { // 專注到期要有人喚醒，畫面才會退回 calm
+		if wake := until.Sub(now); wake > 0 && (next == 0 || wake < next) {
+			next = wake
+		}
+	}
+	if c.note != nil {
+		if wake := c.note.until.Sub(now); wake > 0 && (next == 0 || wake < next) {
+			next = wake
+		}
+	}
 	if at, ok := c.m.NextChange(); ok { // side_eye、curious 的自動降級要有人喚醒
 		if wake := at.Sub(now); wake > 0 && (next == 0 || wake < next) {
 			next = wake
@@ -271,6 +371,12 @@ func (c *Controller) Paint(now time.Time, px, py float32, hasPointer bool) View 
 		c.liveRect = bv.Rect
 	}
 	return View{Frame: fr, Bubble: bv, Next: next}
+}
+
+// noteView 是便箋這一幀的樣子：200ms 淡入，最後 150ms 淡出，位置與正式氣泡相同，但不可互動。呼叫端已持有 c.mu。
+func (c *Controller) noteView(now time.Time) BubbleView {
+	a := min(float32(now.Sub(c.note.at))/float32(bubbleIn), float32(c.note.until.Sub(now))/float32(bubbleOut), 1)
+	return BubbleView{Visible: true, Alpha: max(a, 0), Text: c.note.text, Accent: TokCyan9, Rect: BubbleRect(c.note.text)}
 }
 
 // Region 回傳目前的輸入區域（角色加可見的氣泡，氣泡矩形隨文字寬度變動）；changed 為 false 代表與上次回傳相同，

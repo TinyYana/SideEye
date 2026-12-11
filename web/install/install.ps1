@@ -86,9 +86,13 @@ function Install-SideEye {
     }
 
     Write-Host ''
-    Write-Host '下一步'
-    Write-Host '  本機已有 omp、claude 或 codex CLI：直接執行 sideeye，免另外申請 API Key'
-    Write-Host '  改走直連 API：把 LLM_API_KEY 寫進 %USERPROFILE%\.sideeye\env'
+    Write-Host '裝完後三步'
+    Write-Host '  1. 執行 sideeye，桌寵會停在螢幕右下角'
+    Write-Host '  2. 進 Codex 輸入 /hooks，信任 SideEye 的 hook'
+    Write-Host '  3. 執行 sideeye doctor，一秒確認連線'
+    Write-Host ''
+    Write-Host '本機已有 omp、claude 或 codex CLI 就直接沿用，免申請 API Key。'
+    Write-Host '改走直連 API：把 LLM_API_KEY 寫進 %USERPROFILE%\.sideeye\env'
 }
 
 # 把安裝目錄加進使用者級 Path：已在就不動，不在就附加到尾端，不改寫也不截斷既有內容

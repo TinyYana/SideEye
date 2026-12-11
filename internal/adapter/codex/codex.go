@@ -76,7 +76,16 @@ func normalizeResponseItem(raw json.RawMessage, ts time.Time) (adapter.Step, boo
 	}
 	switch p.Type {
 	case "message":
+		// developer 與 system 訊息是 Codex 自己注入的權限、記憶、多代理與指令狀態，
+		// 使用者貼進對話的 AGENTS.md 也是一整頁規則：它們不是這個 session 做了什麼的證據，
+		// 卻會把審查提示撐到數萬字，讓本機 CLI 變慢到逾時。實測 33 步的 session 有 4 成是這類文字。
+		if p.Role == "developer" || p.Role == "system" {
+			return adapter.Step{}, false, nil
+		}
 		text := adapter.TextOf(p.Content)
+		if p.Role == "user" {
+			text = withoutInjectedParts(p.Content, text)
+		}
 		if text == "" {
 			return adapter.Step{}, false, nil
 		}
@@ -93,6 +102,67 @@ func normalizeResponseItem(raw json.RawMessage, ts time.Time) (adapter.Step, boo
 		// reasoning、additional_tools、configuration_update 等不進稽核日誌。
 		return adapter.Step{}, false, nil
 	}
+}
+
+// withoutInjectedParts 去掉 Codex 自己塞進 user 訊息的指引區塊，回傳剩下的真實文字。
+//
+// 實測（Codex 0.177 的 rollout）：注入的 user 訊息是「多個 input_text 區塊，每個區塊各自是一個完整信封」
+// （AGENTS.md 一個、environment_context 一個），訊息上沒有任何來源欄位可以和真實提問區分。
+// 所以只在訊息有兩個以上區塊時，逐區塊拿掉「整個區塊就是完整信封」的那些；剩下的區塊（真實提問、附帶文字）保留，
+// 全部都被拿掉才整則略過。單一區塊的 user 訊息永遠完整保留：使用者整段手貼指令、或在信封之後接著提問，
+// 文字上與舊版 Codex 單區塊注入無從分辨，寧可多留一段，也不丟掉真實使用者內容。
+func withoutInjectedParts(content json.RawMessage, text string) string {
+	var parts []json.RawMessage
+	if json.Unmarshal(content, &parts) != nil || len(parts) < 2 {
+		return text
+	}
+	var kept []json.RawMessage
+	for _, raw := range parts {
+		var part struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(raw, &part) != nil || part.Type != "input_text" {
+			// 只要訊息裡有 input_text 以外的區塊（例如使用者附的 input_image），就是使用者自己送的訊息：一個區塊都不刪。
+			return text
+		}
+		if completeEnvelope(part.Text) {
+			continue
+		}
+		kept = append(kept, raw)
+	}
+	if len(kept) == len(parts) {
+		return text
+	}
+	if len(kept) == 0 {
+		return ""
+	}
+	rest, err := json.Marshal(kept)
+	if err != nil {
+		return text
+	}
+	return adapter.TextOf(rest)
+}
+
+// completeEnvelope 判斷一個區塊的全文是不是 Codex 的完整信封：開頭標籤在最前、結尾標籤在最後，
+// 而且兩者各自恰好出現一次，中間沒有重複的結尾標籤或夾帶的文字。無法百分之百確認的區塊一律不算信封。
+func completeEnvelope(text string) bool {
+	t := strings.TrimSpace(text)
+	if rest, ok := strings.CutPrefix(t, "# AGENTS.md instructions for "); ok {
+		head, body, ok := strings.Cut(rest, "\n\n<INSTRUCTIONS>\n")
+		return ok && head != "" && !strings.Contains(head, "\n") &&
+			strings.HasSuffix(body, "\n</INSTRUCTIONS>") &&
+			strings.Count(t, "<INSTRUCTIONS>") == 1 && strings.Count(t, "</INSTRUCTIONS>") == 1 &&
+			strings.Count(t, "# AGENTS.md instructions for ") == 1
+	}
+	return taggedBlock(t, "environment_context") || taggedBlock(t, "user_instructions")
+}
+
+// taggedBlock 判斷 t 是不是單一個 <tag>…</tag> 區塊，標籤各出現一次且分別是開頭與結尾。
+func taggedBlock(t, tag string) bool {
+	open, closing := "<"+tag+">", "</"+tag+">"
+	return strings.HasPrefix(t, open) && strings.HasSuffix(t, closing) &&
+		strings.Count(t, open) == 1 && strings.Count(t, closing) == 1
 }
 
 func normalizeEventMsg(raw json.RawMessage, ts time.Time) (adapter.Step, bool, error) {

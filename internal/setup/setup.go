@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/TinyYana/SideEye/internal/lockfile"
@@ -25,30 +27,277 @@ func OMPExtensionSource() []byte { return []byte(ompExtension) }
 // HookFormPrefix 是 SideEye 專屬的穩定識別標記。認領只做前綴完全比對，不做子字串搜尋。
 const HookFormPrefix = ": sideeye-hook-form=1;"
 
+// HookFormPrefixPS 是同一個標記的 PowerShell 寫法：`:` 開頭的 POSIX 空命令在 PowerShell 不是合法命令，
+// 所以 Windows 上的 Codex hook 改用給變數賦值的形式，一樣只做前綴完全比對。
+const HookFormPrefixPS = "$null='sideeye-hook-form=1';"
+
+// hookHost 決定 hook 命令用哪一種 shell 語法。
+type hookHost int
+
+const (
+	hostPOSIX      hookHost = iota // sh、bash、zsh（macOS 與 Linux 的所有宿主）
+	hostPowerShell                 // Windows 上的 Codex 與 Claude Code：不假設有 Git Bash
+)
+
+func hasHookPrefix(command string) bool {
+	return strings.HasPrefix(command, HookFormPrefix) || strings.HasPrefix(command, HookFormPrefixPS)
+}
+
 const hookTimeout = 10
 
-type hookSpec struct{ Event, Command string }
+// hookSpec 是一筆要安裝的 hook。Shell 非空時一併寫入 hook 項目的 shell 欄位，明確指定宿主用哪種 shell 執行
+// （Windows 的 Claude Code 預設用 Git Bash，沒裝 Git Bash 的環境會失敗，所以明講 powershell）。
+type hookSpec struct{ Event, Command, Shell string }
 
-var codexHooks = []hookSpec{
-	{"SessionStart", HookFormPrefix + " sideeye emit --source codex --event session_start"},
-	{"UserPromptSubmit", HookFormPrefix + " sideeye emit --source codex --event prompt_submit"},
-	{"PostToolUse", HookFormPrefix + " sideeye emit --source codex --event tool_step"},
-	{"Stop", HookFormPrefix + " sideeye emit --source codex --event stop"},
+// bareExecutable 是解析不到絕對路徑時的退路：命令列上的 sideeye 要靠宿主的 PATH 找到。
+const bareExecutable = "sideeye"
+
+// Options 是 hooks 寫入的選項。
+type Options struct {
+	// Executable 是寫進 hook 的 sideeye 執行檔路徑；空字串退回裸命令 sideeye。
+	// 圖形介面宿主與非互動 shell 的 PATH 常不含 ~/.local/bin，裸命令會靜默失效，
+	// 所以 sideeye setup 一律傳 ResolveExecutable 的結果。
+	Executable string
+	// GOOS 供測試指定引用規則，空字串用 runtime.GOOS。
+	GOOS string
+}
+
+// ResolveExecutable 回傳目前 sideeye 執行檔的絕對路徑（解開符號連結）；解析不到才回傳空字串。
+func ResolveExecutable() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if real, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = real
+	}
+	if !filepath.IsAbs(exe) {
+		return ""
+	}
+	return exe
+}
+
+func (o Options) command(host hookHost, args string) string {
+	goos := o.GOOS
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	ps := goos == "windows" && host == hostPowerShell
+	exe := bareExecutable
+	switch {
+	case o.Executable == "":
+	case ps:
+		exe = quotePowerShell(o.Executable)
+	default:
+		exe = quoteExecutable(o.Executable)
+	}
+	if ps {
+		return HookFormPrefixPS + " & " + exe + " " + args
+	}
+	return HookFormPrefix + " " + exe + " " + args
+}
+
+// safePath 是不必引用的字元集：一般乾淨路徑維持原樣，不加多餘引號。
+var safePath = regexp.MustCompile(`^[A-Za-z0-9_./+:@%=,-]+$`)
+
+// quoteExecutable 讓含空白或特殊字元的路徑在 POSIX shell 的 hook 命令裡仍是單一個字：
+// 用單引號包起來；路徑裡的單引號先收尾、補一個跳脫的單引號、再重新開頭。
+func quoteExecutable(path string) string {
+	if safePath.MatchString(path) {
+		return path
+	}
+	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+}
+
+// quotePowerShell 用單引號字串（不展開變數、反斜線照字面），路徑裡的單引號重複一次來跳脫。
+func quotePowerShell(path string) string {
+	return "'" + strings.ReplaceAll(path, "'", "''") + "'"
+}
+
+// 解析 hook 命令的兩種錯誤：語法壞掉（引號沒有閉合）與結構不是 SideEye 安裝的那一種。
+var (
+	ErrHookSyntax    = errors.New("hook 命令語法錯誤：引號沒有閉合，或含未引用的命令分隔符與 shell 控制字元")
+	ErrHookStructure = errors.New("hook 命令結構不是 sideeye emit --source <來源> --event <事件>")
+)
+
+// ExecutableOf 取出 SideEye hook 命令裡的執行檔（第一個 shell 字）；不是 SideEye 的命令、
+// 或整條命令任何一處引號沒有閉合時回傳 ok=false。它是 quoteExecutable 的反向，doctor 靠它檢查 hook 指向的檔案是否還在。
+func ExecutableOf(command string) (exe string, ok bool) {
+	argv, _, err := hookArgv(command)
+	if err != nil || len(argv) == 0 {
+		return "", false
+	}
+	return argv[0], true
+}
+
+// HookCommand 是通過完整驗證的 SideEye hook 命令。
+type HookCommand struct{ Exe, Source, Event string }
+
+// ParseHook 把整條 hook 命令完整切成 argv 並驗證結構：必須恰為「執行檔 emit --source <來源> --event <事件>」，
+// 其後只允許安裝時附的固定尾段（POSIX 的 2>/dev/null || true、PowerShell 的 2>$null）。
+// 引號未閉合回傳 ErrHookSyntax；多餘的參數、放錯位置的旗標、-- 之後的旗標一律回傳 ErrHookStructure。
+func ParseHook(command string) (HookCommand, error) {
+	argv, _, err := hookArgv(command)
+	if err != nil {
+		return HookCommand{}, err
+	}
+	if len(argv) != 6 || argv[1] != "emit" || argv[2] != "--source" || argv[4] != "--event" ||
+		argv[3] == "" || argv[5] == "" || strings.HasPrefix(argv[3], "-") || strings.HasPrefix(argv[5], "-") {
+		return HookCommand{}, ErrHookStructure
+	}
+	return HookCommand{Exe: argv[0], Source: argv[3], Event: argv[5]}, nil
+}
+
+// HookEmit 回傳 hook 命令實際傳給 `sideeye emit` 的 --source 與 --event（通過 ParseHook 的完整驗證才 ok）。
+func HookEmit(command string) (source, event string, ok bool) {
+	h, err := ParseHook(command)
+	if err != nil {
+		return "", "", false
+	}
+	return h.Source, h.Event, true
+}
+
+// hookArgv 去掉標記前綴後把整條命令切成 argv。ps 表示這是 PowerShell 形式。
+// 整條字串任何位置的引號沒有閉合都回傳 ErrHookSyntax；不是 SideEye 的命令回傳 ErrHookStructure。
+func hookArgv(command string) (argv []string, ps bool, err error) {
+	if strings.ContainsRune(command, 0) {
+		return nil, false, ErrHookSyntax // NUL 無論在引號內外都拒絕，先於任何引號解析
+	}
+	if rest, isPS := strings.CutPrefix(command, HookFormPrefixPS); isPS {
+		// 只放行最開頭的呼叫運算子 & 與安裝時附的固定尾段；其餘位置的未引用 & ; | < > $ 一律拒絕。
+		call, ok := strings.CutPrefix(strings.TrimLeft(rest, " "), "& ")
+		if !ok {
+			return nil, true, ErrHookStructure
+		}
+		argv, err = splitWords(strings.TrimSuffix(call, " 2>$null"), true)
+		return argv, true, err
+	}
+	rest, ok := strings.CutPrefix(command, HookFormPrefix)
+	if !ok {
+		return nil, false, ErrHookStructure
+	}
+	argv, err = splitWords(strings.TrimSuffix(rest, " 2>/dev/null || true"), false)
+	return argv, false, err
+}
+
+// splitWords 依 shell 規則切字：單引號內全部照字面（PowerShell 的 ” 是一個單引號），
+// 雙引號內 POSIX 的反斜線可跳脫 " \ $ `，PowerShell 的跳脫字元是反引號；POSIX 引號外的反斜線跳脫下一個字元。
+// 任何引號沒有閉合就是語法錯誤。
+func splitWords(s string, ps bool) ([]string, error) {
+	var words []string
+	var cur strings.Builder
+	inWord := false
+	flush := func() {
+		if inWord {
+			words = append(words, cur.String())
+			cur.Reset()
+			inWord = false
+		}
+	}
+	rs := []rune(s)
+	for i := 0; i < len(rs); i++ {
+		c := rs[i]
+		switch {
+		case c == 0:
+			return nil, ErrHookSyntax
+		case c == ' ' || c == '\t':
+			flush()
+		case strings.ContainsRune("\n\r;|&<>`$", c):
+			// 未引用的換行與命令分隔符、重導向、命令替換：shell 會把它們後面的內容當成另一條命令或展開。
+			return nil, ErrHookSyntax
+		case c == '\'':
+			inWord = true
+			closed := false
+			for i++; i < len(rs); i++ {
+				if rs[i] == '\'' {
+					if ps && i+1 < len(rs) && rs[i+1] == '\'' {
+						cur.WriteRune('\'')
+						i++
+						continue
+					}
+					closed = true
+					break
+				}
+				cur.WriteRune(rs[i])
+			}
+			if !closed {
+				return nil, ErrHookSyntax
+			}
+		case c == '"':
+			inWord = true
+			closed := false
+			for i++; i < len(rs); i++ {
+				esc := '\\'
+				if ps {
+					esc = '`'
+				}
+				if rs[i] == esc && i+1 < len(rs) && (rs[i+1] == '"' || rs[i+1] == esc || rs[i+1] == '$' || (!ps && rs[i+1] == '`')) {
+					cur.WriteRune(rs[i+1])
+					i++
+					continue
+				}
+				if rs[i] == '"' {
+					closed = true
+					break
+				}
+				if rs[i] == 0 || rs[i] == '$' || rs[i] == '`' {
+					return nil, ErrHookSyntax // 雙引號內仍會做變數與命令替換
+				}
+				cur.WriteRune(rs[i])
+			}
+			if !closed {
+				return nil, ErrHookSyntax
+			}
+		case c == '\\' && !ps:
+			if i+1 >= len(rs) || rs[i+1] == '\n' || rs[i+1] == '\r' || rs[i+1] == 0 {
+				return nil, ErrHookSyntax // 結尾的反斜線沒有字元可跳脫，或跳脫的是換行（續行）
+			}
+			inWord = true
+			i++
+			cur.WriteRune(rs[i])
+		default:
+			inWord = true
+			cur.WriteRune(c)
+		}
+	}
+	flush()
+	return words, nil
+}
+
+func (o Options) codexHooks() []hookSpec {
+	cmd := func(event string) string { return o.command(hostPowerShell, "emit --source codex --event "+event) }
+	return []hookSpec{
+		{Event: "SessionStart", Command: cmd("session_start")},
+		{Event: "UserPromptSubmit", Command: cmd("prompt_submit")},
+		{Event: "PostToolUse", Command: cmd("tool_step")},
+		{Event: "Stop", Command: cmd("stop")},
+	}
 }
 
 // claudeHooks 刻意前景執行、不用 &：非互動 sh 的非同步命令 stdin 會被導向 /dev/null，payload 會消失。
 // emit 自己有 100ms 讀取與 150ms 轉發的硬上限，2>/dev/null || true 確保任何失敗都不影響宿主。
 // SubagentStop 只在 adapter 對應，不安裝。
-var claudeHooks = []hookSpec{
-	{"SessionStart", claudeCommand("session_start")},
-	{"UserPromptSubmit", claudeCommand("prompt_submit")},
-	{"PostToolUse", claudeCommand("tool_step")},
-	{"Stop", claudeCommand("stop")},
-	{"SessionEnd", claudeCommand("session_end")},
-}
-
-func claudeCommand(event string) string {
-	return HookFormPrefix + " sideeye emit --source claude --event " + event + " 2>/dev/null || true"
+func (o Options) claudeHooks() []hookSpec {
+	goos := o.GOOS
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	host, tail, shell := hostPOSIX, " 2>/dev/null || true", ""
+	if goos == "windows" {
+		// 不假設有 Git Bash：命令寫成 PowerShell 語法，並在項目上明講 shell。
+		// 未驗證：宿主是否認得 hook 項目的 shell 欄位（待 Windows 實機）。
+		host, tail, shell = hostPowerShell, " 2>$null", "powershell"
+	}
+	cmd := func(event string) string {
+		return o.command(host, "emit --source claude --event "+event+tail)
+	}
+	return []hookSpec{
+		{Event: "SessionStart", Command: cmd("session_start"), Shell: shell},
+		{Event: "UserPromptSubmit", Command: cmd("prompt_submit"), Shell: shell},
+		{Event: "PostToolUse", Command: cmd("tool_step"), Shell: shell},
+		{Event: "Stop", Command: cmd("stop"), Shell: shell},
+		{Event: "SessionEnd", Command: cmd("session_end"), Shell: shell},
+	}
 }
 
 // Result 是一次安裝或移除的結果。Changed=false 時檔案完全未改動。
@@ -95,20 +344,20 @@ func ClaudeHome() string {
 }
 
 // SideEyeCodexHooks 在 codexHome/hooks.json 上安裝或移除 SideEye 的四個 hooks。
-func SideEyeCodexHooks(codexHome string, remove bool) (Result, error) {
+func SideEyeCodexHooks(codexHome string, remove bool, opts Options) (Result, error) {
 	if codexHome == "" {
 		return Result{}, errors.New("Codex 設定目錄不可為空")
 	}
-	return mergeHooksFile(filepath.Join(codexHome, "hooks.json"), codexHooks, remove, false)
+	return mergeHooksFile(filepath.Join(codexHome, "hooks.json"), opts.codexHooks(), remove, false)
 }
 
 // SideEyeClaudeHooks 在 claudeHome/settings.json 上安裝或移除 SideEye 的五個 hooks。
 // settings.json 的其他頂層欄位（permissions、env、mcpServers 等）與第三方 hook 原樣保留。
-func SideEyeClaudeHooks(claudeHome string, remove bool) (Result, error) {
+func SideEyeClaudeHooks(claudeHome string, remove bool, opts Options) (Result, error) {
 	if claudeHome == "" {
 		return Result{}, errors.New("Claude Code 設定目錄不可為空")
 	}
-	return mergeHooksFile(filepath.Join(claudeHome, "settings.json"), claudeHooks, remove, true)
+	return mergeHooksFile(filepath.Join(claudeHome, "settings.json"), opts.claudeHooks(), remove, true)
 }
 
 // mergeHooksFile 以非破壞方式在 JSON 設定檔的 hooks 物件尾端 append SideEye 群組，
@@ -162,7 +411,7 @@ func mergeHooksFile(path string, specs []hookSpec, remove, indent bool) (Result,
 				return res, fmt.Errorf("%s 的 hooks.%s 需為陣列，未做任何修改", path, h.Event)
 			}
 		}
-		next, eventChanged, err := mergeEvent(groups, h.Command, remove)
+		next, eventChanged, err := mergeEvent(groups, h, remove)
 		if err != nil {
 			return res, fmt.Errorf("%s 的 hooks.%s：%w", path, h.Event, err)
 		}
@@ -220,7 +469,7 @@ func mergeHooksFile(path string, specs []hookSpec, remove, indent bool) (Result,
 }
 
 // mergeEvent 回傳處理後的事件陣列。安裝只 append 一個群組；移除只拿掉精確認領的 hook。
-func mergeEvent(groups []json.RawMessage, command string, remove bool) ([]json.RawMessage, bool, error) {
+func mergeEvent(groups []json.RawMessage, spec hookSpec, remove bool) ([]json.RawMessage, bool, error) {
 	if remove {
 		var out []json.RawMessage
 		changed := false
@@ -241,16 +490,83 @@ func mergeEvent(groups []json.RawMessage, command string, remove bool) ([]json.R
 		}
 		return out, changed, nil
 	}
+	// 安裝：已有 SideEye 的項目就原地把命令升級成目前的版本（舊的裸命令 sideeye 變成絕對路徑），
+	// 同一事件裡多出來的重複項目一併移除，永遠只留一筆；完全沒有才 append 一個群組。
+	var out []json.RawMessage
+	found, changed := false, false
 	for _, groupRaw := range groups {
-		if groupHasSideEye(groupRaw) {
-			return groups, false, nil // 冪等：已存在就不動
+		next, hit, edited, err := upgradeGroup(groupRaw, spec, found)
+		if err != nil {
+			return nil, false, err
+		}
+		found = found || hit
+		changed = changed || edited
+		if len(next) > 0 {
+			out = append(out, next)
 		}
 	}
-	group, err := sideEyeGroup(command)
+	if found {
+		return out, changed, nil
+	}
+	group, err := sideEyeGroup(spec)
 	if err != nil {
 		return nil, false, err
 	}
 	return append(groups, group), true, nil
+}
+
+// upgradeGroup 處理一個群組：第一個 SideEye hook 改寫成 command，已經見過（dup）的後續 SideEye hook 移除；
+// 其他 hook 與未知欄位一字不動。hit 表示這個群組含 SideEye hook，edited 表示內容有變。
+func upgradeGroup(raw json.RawMessage, spec hookSpec, dup bool) (next json.RawMessage, hit, edited bool, err error) {
+	if !groupHasSideEye(raw) {
+		return raw, false, false, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, false, false, errors.New("hook 群組需為 JSON 物件")
+	}
+	hooks, err := hooksOf(raw)
+	if err != nil {
+		return nil, false, false, errors.New("hook 群組的 hooks 需為陣列")
+	}
+	var kept []json.RawMessage
+	for _, h := range hooks {
+		if !isSideEyeHook(h) {
+			kept = append(kept, h)
+			continue
+		}
+		if dup {
+			edited = true
+			continue
+		}
+		dup = true
+		var fs map[string]json.RawMessage
+		if err := json.Unmarshal(h, &fs); err != nil {
+			return nil, false, false, errors.New("hook 項目需為 JSON 物件")
+		}
+		var old, oldShell string
+		_ = json.Unmarshal(fs["command"], &old)
+		_ = json.Unmarshal(fs["shell"], &oldShell)
+		if old != spec.Command || oldShell != spec.Shell {
+			fs["command"] = mustMarshal(spec.Command)
+			if spec.Shell != "" {
+				fs["shell"] = mustMarshal(spec.Shell)
+			} else {
+				delete(fs, "shell") // 從 Windows 的 PowerShell 形式改回 POSIX 命令時不能留下 shell 欄位
+			}
+			h = mustMarshal(fs)
+			edited = true
+		}
+		kept = append(kept, h)
+	}
+	if !edited {
+		return raw, true, false, nil
+	}
+	if len(kept) == 0 {
+		return nil, true, true, nil
+	}
+	fields["hooks"] = mustMarshal(kept)
+	return mustMarshal(fields), true, true, nil
 }
 
 func groupHasSideEye(raw json.RawMessage) bool {
@@ -318,15 +634,15 @@ func isSideEyeHook(raw json.RawMessage) bool {
 	if err := json.Unmarshal(raw, &h); err != nil {
 		return false
 	}
-	return strings.HasPrefix(h.Command, HookFormPrefix)
+	return hasHookPrefix(h.Command)
 }
 
-func sideEyeGroup(command string) (json.RawMessage, error) {
-	group := map[string]any{
-		"hooks": []map[string]any{{
-			"type": "command", "command": command, "timeout": hookTimeout,
-		}},
+func sideEyeGroup(spec hookSpec) (json.RawMessage, error) {
+	entry := map[string]any{"type": "command", "command": spec.Command, "timeout": hookTimeout}
+	if spec.Shell != "" {
+		entry["shell"] = spec.Shell
 	}
+	group := map[string]any{"hooks": []map[string]any{entry}}
 	return marshalCompact(group)
 }
 
@@ -455,7 +771,7 @@ const OMPMarker = "// @sideeye-managed-extension v1"
 // SideEyeOMPExtension 安裝或移除 ~/.omp/agent/extensions/sideeye-omp.ts。
 // 既有同檔名但不是 SideEye 管理的檔案一律拒絕覆寫。
 func SideEyeOMPExtension(ompHome string, remove bool) (Result, error) {
-	path := filepath.Join(ompHome, "agent", "extensions", "sideeye-omp.ts")
+	path := OMPExtensionPath(ompHome)
 	res := Result{Path: path}
 	if ompHome == "" {
 		return res, errors.New("OMP 設定目錄不可為空")
@@ -519,4 +835,64 @@ func SideEyeOMPExtension(ompHome string, remove bool) (Result, error) {
 	}
 	res.Changed = true
 	return res, nil
+}
+
+// InstalledHooks 回傳 hooks.json 或 settings.json 裡 SideEye 認領的 hook 命令，依事件名分組（檔案不存在回傳空）。
+// doctor 靠它逐一檢查必要事件有沒有掛、掛到的執行檔還在不在；只讀，不取鎖也不修改。
+func InstalledHooks(path string) (map[string][]string, error) {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var top struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command string `json:"command"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &top); err != nil {
+		return nil, fmt.Errorf("%s 解析失敗：%w", path, err)
+	}
+	out := map[string][]string{}
+	for event, groups := range top.Hooks {
+		for _, g := range groups {
+			for _, h := range g.Hooks {
+				if hasHookPrefix(h.Command) {
+					out[event] = append(out[event], h.Command)
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+// HookEvent 是一個必要的宿主事件，以及該 hook 必須傳給 `sideeye emit` 的事件名。
+type HookEvent struct{ Name, Emit string }
+
+// HookContract 是 sideeye setup 對某個宿主安裝的 hook 規格：doctor 逐一核對事件名、傳給 emit 的來源與事件名。
+type HookContract struct {
+	Source string
+	Events []HookEvent
+}
+
+func CodexHookContract() HookContract  { return contractOf(Options{}.codexHooks()) }
+func ClaudeHookContract() HookContract { return contractOf(Options{}.claudeHooks()) }
+
+func contractOf(specs []hookSpec) HookContract {
+	var c HookContract
+	for _, sp := range specs {
+		src, ev, _ := HookEmit(sp.Command)
+		c.Source = src
+		c.Events = append(c.Events, HookEvent{Name: sp.Event, Emit: ev})
+	}
+	return c
+}
+
+// OMPExtensionPath 是 OMP 擴充檔的位置。
+func OMPExtensionPath(ompHome string) string {
+	return filepath.Join(ompHome, "agent", "extensions", "sideeye-omp.ts")
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -343,8 +345,8 @@ func TestOpenAICallErrorRedactsPathSecrets(t *testing.T) {
 	if strings.Contains(err.Error(), secret) {
 		t.Fatalf("error leaked path secret: %v", err)
 	}
-	if !strings.Contains(err.Error(), "api.example.com/v1/keys/redacted") {
-		t.Fatalf("endpoint not readable: %v", err)
+	if err.Error() != "模型呼叫失敗（http_transport_error）" {
+		t.Fatalf("錯誤應只有固定類別：%v", err)
 	}
 }
 
@@ -406,4 +408,167 @@ func TestOpenAIPreservesUsageOnEmptyContentAndNon200(t *testing.T) {
 			t.Fatalf("expected usage preserved on 503, got %+v", resp.Usage)
 		}
 	})
+}
+
+// HTTP 200 但內容不是合法 JSON：錯誤只能是固定類別，不能把回覆裡的任何字元帶出去。
+func TestOpenAIInvalidResponseErrorNeverEchoesPayload(t *testing.T) {
+	const payload = "sk-LEAKCHECK-PAYLOAD"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":` + payload + `}}]`))
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewOpenAI(OpenAIConfig{BaseURL: server.URL, Model: "m", APIKey: "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Complete(testContext(t), Request{User: "u"})
+	if !errors.Is(err, ErrInvalidResponse) || strings.Contains(err.Error(), "LEAKCHECK") || err.Error() != "http_invalid_response" {
+		t.Fatalf("錯誤應是固定類別：%v", err)
+	}
+}
+
+// 無效的 base URL 與畸形的 HTTP 狀態行：錯誤只能是固定類別，哨兵字串與原始狀態行都不能出現。
+func TestOpenAITransportErrorsNeverEchoURLOrStatusLine(t *testing.T) {
+	const sentinel = "SENTINEL-8f3a"
+	for name, baseURL := range map[string]string{
+		"缺 scheme":   sentinel + "-host/v1",
+		"scheme 不支援": "ftp://" + sentinel + "/v1",
+		"控制字元":       "http://" + sentinel + "\x7f.example/v1",
+		"空 host":     "http:///" + sentinel,
+	} {
+		client, err := NewOpenAI(OpenAIConfig{BaseURL: baseURL, Model: "m", APIKey: "k"})
+		if err != nil {
+			t.Fatalf("%s：NewOpenAI：%v", name, err)
+		}
+		_, err = client.Complete(testContext(t), Request{User: "u"})
+		if err == nil || strings.Contains(err.Error(), sentinel) {
+			t.Fatalf("%s：錯誤不該含哨兵：%v", name, err)
+		}
+		if !errors.Is(err, ErrInvalidURL) && !errors.Is(err, ErrTransport) {
+			t.Fatalf("%s：應是固定類別：%v", name, err)
+		}
+	}
+
+	// 假 TCP server 回畸形狀態行。
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+				buf := make([]byte, 4096)
+				_, _ = c.Read(buf)
+				_, _ = c.Write([]byte("HTTP/9.9 " + sentinel + "-BADSTATUS\r\n\r\n"))
+			}()
+		}
+	}()
+	client, err := NewOpenAI(OpenAIConfig{BaseURL: "http://" + ln.Addr().String(), Model: "m", APIKey: "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Complete(testContext(t), Request{User: "u"})
+	if !errors.Is(err, ErrTransport) || strings.Contains(err.Error(), sentinel) || strings.Contains(err.Error(), "HTTP/9.9") {
+		t.Fatalf("畸形狀態行應只報 http_transport_error：%v", err)
+	}
+}
+
+// 讀本文階段的錯誤：畸形 trailer 不能把原字串帶出去；本文卡住逾時要回 http_timeout。
+func TestOpenAIBodyReadErrorsAreFixedCategories(t *testing.T) {
+	const sentinel = "SENTINEL-trailer-9c1e"
+	serve := func(t *testing.T, reply func(c net.Conn)) string {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func() {
+					defer c.Close()
+					_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+					_, _ = c.Read(make([]byte, 8192))
+					reply(c)
+				}()
+			}
+		}()
+		return "http://" + ln.Addr().String()
+	}
+
+	bad := serve(t, func(c net.Conn) {
+		_, _ = c.Write([]byte("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: X\r\n\r\n0\r\n" + sentinel + "\r\n\r\n"))
+	})
+	client, err := NewOpenAI(OpenAIConfig{BaseURL: bad, Model: "m", APIKey: "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Complete(testContext(t), Request{User: "u"})
+	if !errors.Is(err, ErrTransport) || strings.Contains(err.Error(), sentinel) || strings.Contains(err.Error(), "malformed") {
+		t.Fatalf("畸形 trailer 應只報 http_transport_error：%v", err)
+	}
+
+	stuck := serve(t, func(c net.Conn) {
+		_, _ = c.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{"))
+		time.Sleep(1500 * time.Millisecond) // 本文只送一個字元就卡住
+	})
+	client, err = NewOpenAI(OpenAIConfig{BaseURL: stuck, Model: "m", APIKey: "k", HTTPClient: &http.Client{Timeout: 300 * time.Millisecond}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Complete(testContext(t), Request{User: "u"})
+	if !errors.Is(err, ErrTimeout) || strings.Contains(err.Error(), "Client.Timeout") {
+		t.Fatalf("本文讀取逾時應報 http_timeout：%v", err)
+	}
+}
+
+// 請求準備階段的錯誤（無效檔位、無法編碼的自訂檔位值）：只報固定類別，不回顯呼叫端或設定給的值。
+func TestOpenAIRequestPrepErrorsNeverEchoValues(t *testing.T) {
+	const sentinel = "SENTINEL-effort-4d2b"
+	var hits atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits.Add(1) }))
+	t.Cleanup(server.Close)
+
+	client, err := NewOpenAI(OpenAIConfig{BaseURL: server.URL, Model: "m", APIKey: "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Complete(testContext(t), Request{User: "u", Effort: Effort(sentinel)})
+	if !errors.Is(err, ErrInvalidEffort) || err.Error() != "http_invalid_effort" {
+		t.Fatalf("無效檔位應只報 http_invalid_effort：%v", err)
+	}
+
+	// 檔位合法但自訂映射值不可 JSON 編碼：chan、NaN 都會讓 json.Marshal 失敗，錯誤文字帶型別或數值細節。
+	for name, bad := range map[string]any{"chan": make(chan int), "NaN": math.NaN(), "func": func() {}} {
+		client, err := NewOpenAI(OpenAIConfig{
+			BaseURL: server.URL, Model: "m", APIKey: "k",
+			EffortValues: EffortValues{EffortLow: bad, Effort(sentinel): sentinel},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = client.Complete(testContext(t), Request{User: "u", Effort: EffortLow})
+		if !errors.Is(err, ErrEncode) || err.Error() != "http_encode_error" || strings.Contains(err.Error(), "json") {
+			t.Fatalf("%s：應只報 http_encode_error：%v", name, err)
+		}
+	}
+	// 檔位合法但映射沒有該值。
+	client, _ = NewOpenAI(OpenAIConfig{BaseURL: server.URL, Model: "m", APIKey: "k", EffortValues: EffortValues{Effort(sentinel): sentinel}})
+	if _, err = client.Complete(testContext(t), Request{User: "u", Effort: EffortHigh}); !errors.Is(err, ErrInvalidEffort) || strings.Contains(err.Error(), sentinel) {
+		t.Fatalf("缺映射值：%v", err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("請求準備失敗不該送出請求：%d", hits.Load())
+	}
 }

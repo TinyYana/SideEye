@@ -396,3 +396,14 @@ Windows 的通過標準：不要求卡片開啟時前景仍是 `notepad`，因�
 - Metal renderer（`internal/gpu/metal`）以圖的 ID 快取貼圖（`images map[uint64]*texture`）。釋放時機是 `sweep`：每 120 幀掃一次，超過 240 幀沒被畫的才釋放；視窗閒置或被遮蔽一段時間後 `trim` 會釋放全部。貼圖不跟著 Bitmap 被 GC 回收。
 - 結論：丟掉 Bitmap 只釋放 CPU 側；GPU 貼圖要等 sweep 或 trim。所以 SideEye 的做法是限制「同時存在」的差分張數（最多 2 張，由 `SpriteRenderer` 與 `bitmaps.prune` 共同保證），並且不在啟動時把 6 張全部轉成 Bitmap。待機退避後幀數變少，sweep 的牆鐘時間會拉長，貼圖存量仍受上述上限約束。
 - 待實測：修復後 Sprite 模式的 `phys_footprint`、切過四種 mood 後的峰值，以及 sweep 實際釋放的延遲。
+
+## 11. 視窗定位會不會被夾回工作區（mygo v0.11.1，閱讀原始碼，未實機驗證）
+
+桌寵改貼完整螢幕邊界 `Bounds` 的最底緣（見 `docs/DESIGN_SYSTEM.md`），前提是 mygo 不會把帶明確座標的視窗悄悄夾回 `WorkArea`（macOS 的 `WorkArea` 已扣掉 Dock）。讀到的結果：
+
+- `window_state.go` 的 `restoreWindowState` 用 `platform.FitWindow` 與 `displayOf` 依 `WorkArea` 夾緊，但只在 `w.stateKey != ""` 時呼叫（`window.go` 的 `NewWindow` 內 `if w.stateKey != "" { restoreWindowState(...) } else { w.restoreDevWindow(...) }`）。SideEye 兩個視窗都沒設 `StateKey`，不經過這段。
+- `window_state_dev.go` 的 `restoreDevWindow` 第一行就排除 `w.panel`，兩個視窗都是 `Panel: true`，也不經過。
+- `overFlyout` 與 `fit_content.go` 的 `fitWorkArea` 只服務 flyout 與依內容縮放的視窗，SideEye 不用。
+- `internal/darwin/window.go` 的 `SetBounds` 直接呼叫 `setFrame:display:`；`internal/darwin` 裡沒有 `constrainFrameRect`。拖曳路徑的 `belowMenuBar` 只在 mygo 自己的視窗拖曳裡用，SideEye 沒有啟用視窗拖曳。
+- 待有桌面的實機驗證：AppKit 本身對無框 Panel 是否會 constrain 底緣。文件上無標題列的視窗不受 `constrainFrameRect:toScreen:` 限制，但這一點沒有在本機驗證，實機截圖在合入後另行執行。
+- Lv.2 以上升級時的彈跳動畫（`bounceAmp` 16 畫布單位，約 5 DIP）會讓角色短暫離地，這是設計行為；靜止與呼吸時腳底錨在畫布最底列，零縫隙。

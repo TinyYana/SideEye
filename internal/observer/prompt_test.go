@@ -54,6 +54,10 @@ func TestBuildStageEfforts(t *testing.T) {
 	if req2.Effort != provider.EffortHigh || !strings.Contains(req2.User, `"id":"w1"`) {
 		t.Fatalf("stage2 = %+v", req2)
 	}
+	// 只有 Stage 2 標記 Fast；Stage 1 本來就是 low，Critic 是防幻覺的最後一層，不降檔。
+	if !req2.Fast || req1.Fast || BuildCritic(lockedSteps(1), &Stage2{Status: StatusSignal}).Fast {
+		t.Fatalf("Fast 只該出現在 Stage 2：s1=%v s2=%v", req1.Fast, req2.Fast)
+	}
 }
 
 func TestBuildCriticContainsThreeQuestions(t *testing.T) {

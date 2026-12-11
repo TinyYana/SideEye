@@ -10,6 +10,12 @@ import (
 // ErrNoBackend 表示沒有金鑰、也找不到任何本機 Agent CLI。
 var ErrNoBackend = errors.New("尚未偵測到推理後端：可先登入本機 omp、claude 或 codex，或在 ~/.sideeye/env 設定 " + APIKeyEnv)
 
+// Resolve 的固定診斷類別。訊息只含固定欄位名稱與已驗證的 CLI 名稱，不回顯使用者填的值。
+var (
+	ErrInvalidProvider = errors.New(ProviderEnv + " 的格式無效，可用：http、openai、cli、cli:omp、cli:claude、cli:codex")
+	ErrCLINotFound     = errors.New("cli_not_found")
+)
+
 // 後端種類。
 const (
 	KindHTTP = "http"
@@ -64,7 +70,7 @@ func Resolve(getenv func(string) string, dir string, lookPath func(string) (stri
 		if err != nil || ok {
 			return sel, err
 		}
-		return Selection{}, fmt.Errorf("%s=cli，但在 PATH 上找不到 %s", ProviderEnv, strings.Join(CLINames, "、"))
+		return Selection{}, fmt.Errorf("%s=cli，但在 PATH 上找不到 %s：%w", ProviderEnv, strings.Join(CLINames, "、"), ErrCLINotFound)
 	}
 	if name, ok := strings.CutPrefix(mode, "cli:"); ok {
 		for _, known := range CLINames {
@@ -73,12 +79,13 @@ func Resolve(getenv func(string) string, dir string, lookPath func(string) (stri
 			}
 			path, err := lookPath(name)
 			if err != nil {
-				return Selection{}, fmt.Errorf("%s=%s，但在 PATH 上找不到 %s", ProviderEnv, mode, name)
+				return Selection{}, fmt.Errorf("%s=%s，但在 PATH 上找不到 %s：%w", ProviderEnv, mode, name, ErrCLINotFound)
 			}
 			return cliSelection(name, path, model)
 		}
 	}
-	return Selection{}, fmt.Errorf("%s 的值 %q 不合法，可用：http、openai、cli、cli:omp、cli:claude、cli:codex", ProviderEnv, mode)
+	// 錯誤訊息刻意不回顯使用者填的值：它可能是貼錯位置的金鑰，診斷輸出只說明欄位名稱與可用選項。
+	return Selection{}, ErrInvalidProvider
 }
 
 func httpSelection(getenv func(string) string, key string) (Selection, error) {
@@ -112,4 +119,25 @@ func cliSelection(name, path, model string) (Selection, error) {
 		return Selection{}, err
 	}
 	return Selection{Provider: p, Kind: KindCLI, CLI: name, Path: path}, nil
+}
+
+// ErrProvider 是診斷輸出遇到白名單以外的錯誤時的固定類別。
+var ErrProvider = errors.New("provider_error")
+
+// safeErrors 是診斷輸出可以印出的錯誤白名單。每一項都是固定字串，不含使用者輸入、路徑或模型輸出。
+var safeErrors = []error{
+	ErrNoKey, ErrNoBackend, ErrInvalidProvider, ErrCLINotFound, ErrKeyRead, ErrKeyTooLarge,
+	ErrInvalidResponse, ErrInvalidURL, ErrTimeout, ErrTransport, ErrInvalidEffort, ErrEncode, ErrInvalidConfig, ErrInvalidRequest,
+	ErrCLIInvalidName, ErrCLIInvalidPath, ErrCLITempDir, ErrCLIStart, ErrCLITimeout, ErrCLICanceled, ErrCLIExec, ErrCLIOutput,
+}
+
+// SafeCause 把 provider 相關錯誤轉成可以印出的固定字串。只認白名單，其餘一律回 provider_error，
+// 永遠不回傳任意 err.Error()：包裝過的錯誤可能夾帶 PathError、使用者輸入或 CLI 輸出。
+func SafeCause(err error) string {
+	for _, known := range safeErrors {
+		if errors.Is(err, known) {
+			return known.Error()
+		}
+	}
+	return ErrProvider.Error()
 }

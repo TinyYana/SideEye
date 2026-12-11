@@ -221,35 +221,47 @@ func readAsync(r io.Reader, max int, total time.Duration) []byte {
 	}
 }
 
-func postEvent(rt protocol.Runtime, body []byte) error {
-	ctx, cancel := context.WithTimeout(context.Background(), emitTimeout)
-	defer cancel()
+// localClient 回傳連到常駐實例的 HTTP client 與 base URL（TCP loopback 或 UDS）。
+// Bearer Token 只送原始本機端點，重新導向一律不跟隨。
+func localClient(rt protocol.Runtime, timeout time.Duration) (*http.Client, string) {
 	client := &http.Client{
-		Timeout: emitTimeout,
-		// 事件與 Bearer Token 只送原始本機端點；重新導向一律不跟隨。
+		Timeout:       timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	url := "http://" + rt.Addr + protocol.EventsPath
-	if len(rt.Addr) > len("unix:") && rt.Addr[:len("unix:")] == "unix:" {
-		sock := rt.Addr[len("unix:"):]
+	if sock, ok := strings.CutPrefix(rt.Addr, "unix:"); ok && sock != "" {
 		client.Transport = &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				return (&net.Dialer{}).DialContext(ctx, "unix", sock)
 			},
 		}
-		url = "http://sideeye" + protocol.EventsPath
+		return client, "http://sideeye"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	return client, "http://" + rt.Addr
+}
+
+// localCall 對常駐實例發一次帶 token 的請求，回傳狀態碼。
+func localCall(rt protocol.Runtime, method, path string, body []byte, timeout time.Duration) (int, error) {
+	client, base := localClient(rt, timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, base+path, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	req.Header.Set("Authorization", "Bearer "+rt.Token)
-	req.Header.Set("Content-Type", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-	return nil
+	return resp.StatusCode, nil
+}
+
+func postEvent(rt protocol.Runtime, body []byte) error {
+	_, err := localCall(rt, http.MethodPost, protocol.EventsPath, body, emitTimeout)
+	return err
 }

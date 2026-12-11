@@ -48,7 +48,7 @@ func readFile(t *testing.T, path string) []byte {
 
 func TestClaudeInstallPreservesEverythingAndIsIdempotent(t *testing.T) {
 	home, path := writeSettings(t, claudeFixture)
-	first, err := SideEyeClaudeHooks(home, false)
+	first, err := SideEyeClaudeHooks(home, false, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,15 +91,15 @@ func TestClaudeInstallPreservesEverythingAndIsIdempotent(t *testing.T) {
 	if !strings.HasPrefix(string(installed), "{\n  \"") || !strings.HasSuffix(string(installed), "}\n") {
 		t.Errorf("settings.json 應為縮排格式並以換行結尾：%.40q", installed)
 	}
-	second, err := SideEyeClaudeHooks(home, false)
+	second, err := SideEyeClaudeHooks(home, false, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if second.Changed || string(readFile(t, path)) != string(installed) {
 		t.Fatalf("重複 setup 必須冪等：%+v", second)
 	}
-	if n := strings.Count(string(readFile(t, path)), HookFormPrefix); n != len(claudeHooks) {
-		t.Fatalf("SideEye 認領項目 = %d，預期 %d", n, len(claudeHooks))
+	if n := strings.Count(string(readFile(t, path)), HookFormPrefix); n != len(Options{}.claudeHooks()) {
+		t.Fatalf("SideEye 認領項目 = %d，預期 %d", n, len(Options{}.claudeHooks()))
 	}
 }
 
@@ -118,7 +118,7 @@ func eventFlag(event string) string {
 }
 
 func TestClaudeCommandsAreZeroBlocking(t *testing.T) {
-	for _, h := range claudeHooks {
+	for _, h := range (Options{}).claudeHooks() {
 		if !strings.HasPrefix(h.Command, HookFormPrefix) || !strings.HasSuffix(h.Command, " 2>/dev/null || true") {
 			t.Errorf("%s 命令缺少標記或零阻斷尾巴：%s", h.Event, h.Command)
 		}
@@ -130,17 +130,17 @@ func TestClaudeCommandsAreZeroBlocking(t *testing.T) {
 
 func TestClaudeRemoveIsPrecise(t *testing.T) {
 	home, path := writeSettings(t, claudeFixture)
-	if _, err := SideEyeClaudeHooks(home, false); err != nil {
+	if _, err := SideEyeClaudeHooks(home, false, Options{}); err != nil {
 		t.Fatal(err)
 	}
-	res, err := SideEyeClaudeHooks(home, true)
+	res, err := SideEyeClaudeHooks(home, true, Options{})
 	if err != nil || !res.Changed {
 		t.Fatalf("remove = %+v, %v", res, err)
 	}
 	if !reflect.DeepEqual(decode(t, readFile(t, path)), decode(t, []byte(claudeFixture))) {
 		t.Fatalf("移除後語意必須等於原檔：%s", readFile(t, path))
 	}
-	again, err := SideEyeClaudeHooks(home, true)
+	again, err := SideEyeClaudeHooks(home, true, Options{})
 	if err != nil || again.Changed {
 		t.Fatalf("重複移除 = %+v, %v", again, err)
 	}
@@ -149,9 +149,9 @@ func TestClaudeRemoveIsPrecise(t *testing.T) {
 func TestClaudeRemoveKeepsForeignHookInSameGroup(t *testing.T) {
 	mixed := `{"hooks":{"Stop":[{"matcher":"x","hooks":[
 		{"type":"command","command":"keep-me"},
-		{"type":"command","command":"` + claudeCommand("stop") + `"}]}]},"theme":"dark"}`
+		{"type":"command","command":"` + Options{}.command(hostPOSIX, "emit --source claude --event stop 2>/dev/null || true") + `"}]}]},"theme":"dark"}`
 	home, path := writeSettings(t, mixed)
-	if _, err := SideEyeClaudeHooks(home, true); err != nil {
+	if _, err := SideEyeClaudeHooks(home, true, Options{}); err != nil {
 		t.Fatal(err)
 	}
 	want := `{"hooks":{"Stop":[{"matcher":"x","hooks":[{"type":"command","command":"keep-me"}]}]},"theme":"dark"}`
@@ -163,7 +163,7 @@ func TestClaudeRemoveKeepsForeignHookInSameGroup(t *testing.T) {
 func TestClaudeClaimsOnlyExactPrefix(t *testing.T) {
 	lookalike := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo : sideeye-hook-form=1; later"}]}]}}`
 	home, path := writeSettings(t, lookalike)
-	if _, err := SideEyeClaudeHooks(home, true); err != nil {
+	if _, err := SideEyeClaudeHooks(home, true, Options{}); err != nil {
 		t.Fatal(err)
 	}
 	if string(readFile(t, path)) != lookalike {
@@ -180,7 +180,7 @@ func TestClaudeInvalidJSONAbortsWithoutWrites(t *testing.T) {
 	} {
 		home, path := writeSettings(t, content)
 		for _, remove := range []bool{false, true} {
-			if _, err := SideEyeClaudeHooks(home, remove); err == nil {
+			if _, err := SideEyeClaudeHooks(home, remove, Options{}); err == nil {
 				t.Fatalf("%s remove=%v 應回報錯誤", name, remove)
 			}
 			if string(readFile(t, path)) != content {
@@ -195,25 +195,25 @@ func TestClaudeInvalidJSONAbortsWithoutWrites(t *testing.T) {
 
 func TestClaudeCreatesMissingFileAndRemoveIsNoop(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "claude")
-	res, err := SideEyeClaudeHooks(home, true)
+	res, err := SideEyeClaudeHooks(home, true, Options{})
 	if err != nil || res.Changed {
 		t.Fatalf("缺檔移除 = %+v, %v", res, err)
 	}
 	if _, err := os.Stat(filepath.Join(home, "settings.json")); !os.IsNotExist(err) {
 		t.Fatal("移除不應建立檔案")
 	}
-	res, err = SideEyeClaudeHooks(home, false)
+	res, err = SideEyeClaudeHooks(home, false, Options{})
 	if err != nil || !res.Changed || res.Backup != "" {
 		t.Fatalf("新建 = %+v, %v", res, err)
 	}
 	top := decode(t, readFile(t, res.Path)).(map[string]any)
-	if len(top["hooks"].(map[string]any)) != len(claudeHooks) {
+	if len(top["hooks"].(map[string]any)) != len(Options{}.claudeHooks()) {
 		t.Fatalf("hooks = %v", top["hooks"])
 	}
 }
 
 func TestClaudeRejectsEmptyHomeAndResolvesEnv(t *testing.T) {
-	if _, err := SideEyeClaudeHooks("", false); err == nil {
+	if _, err := SideEyeClaudeHooks("", false, Options{}); err == nil {
 		t.Fatal("空目錄應被拒絕")
 	}
 	custom := t.TempDir()

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -47,6 +46,19 @@ const (
 	jsonOnlyHint      = "\n\n只輸出單一 JSON 物件，不要使用 Markdown 程式碼圍籬，也不要加任何說明文字。\n"
 )
 
+// 本機 CLI 的固定診斷類別。錯誤只回這些值：不帶使用者填的名稱、暫存目錄與執行檔路徑（PathError 會含 TMPDIR）、
+// 結束碼文字，也不帶 CLI 的輸出，診斷輸出才不會把這些東西帶進日誌或終端機。
+var (
+	ErrCLIInvalidName = errors.New("cli_invalid_name")
+	ErrCLIInvalidPath = errors.New("cli_invalid_path")
+	ErrCLITempDir     = errors.New("cli_tempdir_error")
+	ErrCLIStart       = errors.New("cli_start_error")
+	ErrCLITimeout     = errors.New("cli_timeout")
+	ErrCLICanceled    = errors.New("cli_canceled")
+	ErrCLIExec        = errors.New("cli_exec_error")
+	ErrCLIOutput      = errors.New("cli_output_error")
+)
+
 // CLIConfig 設定一個本機 CLI。Model 只有使用者明確指定時才傳給 CLI，空字串代表沿用該 CLI 自己的預設模型。
 type CLIConfig struct {
 	Name           string
@@ -70,10 +82,10 @@ func NewCLI(cfg CLIConfig) (*CLIProvider, error) {
 		known = known || n == cfg.Name
 	}
 	if !known {
-		return nil, fmt.Errorf("不支援的本機 CLI %q，可用：%s", cfg.Name, strings.Join(CLINames, "、"))
+		return nil, ErrCLIInvalidName
 	}
 	if cfg.Path == "" {
-		return nil, errors.New("CLI 執行檔路徑不可為空")
+		return nil, ErrCLIInvalidPath
 	}
 	p := &CLIProvider{name: cfg.Name, path: cfg.Path, model: strings.TrimSpace(cfg.Model), timeout: cfg.Timeout, maxOutput: cfg.MaxOutputBytes}
 	if p.timeout <= 0 {
@@ -85,17 +97,17 @@ func NewCLI(cfg CLIConfig) (*CLIProvider, error) {
 	return p, nil
 }
 
-// Complete 在一次性空暫存目錄中執行 CLI。錯誤只帶 CLI 名稱、結束碼與類別，不帶 stderr 或輸出內容。
+// Complete 在一次性空暫存目錄中執行 CLI。錯誤只回上面的固定類別，不帶名稱、路徑、結束碼、stderr 或輸出內容。
 func (p *CLIProvider) Complete(ctx context.Context, req Request) (Response, error) {
 	if strings.TrimSpace(req.User) == "" {
-		return Response{}, errors.New("User 不可為空")
+		return Response{}, ErrInvalidRequest
 	}
 	if req.Effort != "" && !req.Effort.Valid() {
-		return Response{}, fmt.Errorf("未知的推理檔位 %q", req.Effort)
+		return Response{}, ErrInvalidEffort
 	}
 	dir, err := os.MkdirTemp("", "se-cli-*")
 	if err != nil {
-		return Response{}, fmt.Errorf("建立 CLI 暫存目錄失敗：%w", err)
+		return Response{}, ErrCLITempDir
 	}
 	defer os.RemoveAll(dir)
 
@@ -118,19 +130,19 @@ func (p *CLIProvider) Complete(ctx context.Context, req Request) (Response, erro
 	runErr := cmd.Run()
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		if errors.Is(ctxErr, context.DeadlineExceeded) {
-			return Response{}, fmt.Errorf("本機 %s CLI 超過 %s 未完成，已終止", p.name, p.timeout)
+			return Response{}, ErrCLITimeout
 		}
-		return Response{}, fmt.Errorf("本機 %s CLI 呼叫已取消：%w", p.name, ctxErr)
+		return Response{}, ErrCLICanceled
 	}
 	if runErr != nil {
 		var exit *exec.ExitError
 		if errors.As(runErr, &exit) {
-			return Response{}, fmt.Errorf("本機 %s CLI 執行失敗（結束碼 %d），請先在終端機確認它已登入且能非互動執行", p.name, exit.ExitCode())
+			return Response{}, ErrCLIExec
 		}
-		return Response{}, fmt.Errorf("無法啟動本機 %s CLI，請確認它仍在 PATH 上", p.name)
+		return Response{}, ErrCLIStart
 	}
 	if stdout.overflow {
-		return Response{}, fmt.Errorf("本機 %s CLI 輸出超過上限 %d bytes", p.name, p.maxOutput)
+		return Response{}, ErrCLIOutput
 	}
 
 	raw := stdout.buf.Bytes()
@@ -143,18 +155,33 @@ func (p *CLIProvider) Complete(ctx context.Context, req Request) (Response, erro
 	if req.JSON {
 		obj, err := extractJSONObject(text)
 		if err != nil {
-			return Response{}, fmt.Errorf("本機 %s CLI 的輸出裡找不到 JSON 物件", p.name)
+			return Response{}, ErrCLIOutput
 		}
 		text = obj
 	}
 	if text == "" {
-		return Response{}, fmt.Errorf("本機 %s CLI 沒有輸出內容", p.name)
+		return Response{}, ErrCLIOutput
 	}
 	model := p.model
 	if model == "" {
 		model = "cli:" + p.name
 	}
 	return Response{Text: text, Model: model, FinishReason: "stop"}, nil
+}
+
+// cliEffort 在 fast 時把概念檔位降一級給 omp 與 claude：本機 CLI 沿用使用者預設的大模型，
+// 同一份 3 萬字審查提示在 high 實測有的 27 秒完成、有的超過 90 秒被逾時終止（樣本很小），
+// 而審查是循序進行的，一次逾時就讓整輪提醒落空。low 維持 low；不是 fast 的呼叫（Critic）維持原檔位。
+func cliEffort(e Effort, fast bool) string {
+	if fast {
+		switch e {
+		case EffortHigh:
+			return "medium"
+		case EffortMax:
+			return "high"
+		}
+	}
+	return string(e)
 }
 
 // command 組出該 CLI 的參數與 stdin。提示一律走 stdin，避免命令列過長或被誤判成旗標。
@@ -171,7 +198,7 @@ func (p *CLIProvider) command(req Request, dir, outFile string) (args []string, 
 			args = append(args, "--system-prompt="+req.System)
 		}
 		if req.Effort != "" {
-			args = append(args, "--thinking="+string(req.Effort))
+			args = append(args, "--thinking="+cliEffort(req.Effort, req.Fast))
 		}
 		if p.model != "" {
 			args = append(args, "--model="+p.model)
@@ -184,7 +211,7 @@ func (p *CLIProvider) command(req Request, dir, outFile string) (args []string, 
 			args = append(args, "--system-prompt="+req.System)
 		}
 		if req.Effort != "" {
-			args = append(args, "--effort="+string(req.Effort))
+			args = append(args, "--effort="+cliEffort(req.Effort, req.Fast))
 		}
 		if p.model != "" {
 			args = append(args, "--model="+p.model)

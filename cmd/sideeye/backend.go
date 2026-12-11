@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/TinyYana/SideEye/internal/config"
+	"github.com/TinyYana/SideEye/internal/pipeline"
 	"github.com/TinyYana/SideEye/internal/provider"
 )
 
@@ -80,5 +81,20 @@ func setupBackendLine(stderr io.Writer) string {
 	case errors.Is(err, provider.ErrNoBackend):
 		return "推理後端：尚未偵測到本機 Agent CLI，可先登入 omp、claude 或 codex，或在 ~/.sideeye/env 設定 LLM_API_KEY。"
 	}
-	return fmt.Sprintf("推理後端：設定不可用：%v", err)
+	return fmt.Sprintf("推理後端：設定不可用：%s", causeText("provider", err))
+}
+
+// causeText 把審查失敗原因轉成可印出的一句話，只認固定診斷碼白名單：Stage 1 解析、Stage 2 解析與 Critic 的類別，
+// 以及 provider 套件的固定類別。其餘任何錯誤（包括含路徑、使用者輸入或模型輸出的）一律落到 provider_error，
+// 不直接印出 err.Error()。
+func causeText(dropped string, err error) string {
+	switch {
+	case errors.Is(err, pipeline.ErrStage1Parse):
+		return pipeline.ErrStage1Parse.Error()
+	case dropped == "parse":
+		return "stage2_parse_failed"
+	case dropped == "critic":
+		return "critic_failed"
+	}
+	return provider.SafeCause(err)
 }

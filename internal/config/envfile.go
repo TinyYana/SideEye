@@ -13,6 +13,12 @@ import (
 // EnvFileName 是資料目錄下放模型設定的檔名。只有原生 `sideeye` 會讀它；公開 Web 殼絕不讀家目錄檔案。
 const EnvFileName = "env"
 
+// 診斷訊息用的固定標籤，不回顯實際路徑。
+const (
+	envDirLabel  = "~/.sideeye"
+	envFileLabel = "~/.sideeye/env"
+)
+
 // maxEnvFileBytes 限制 env 檔大小，避免誤讀巨大檔案。
 const maxEnvFileBytes = 64 << 10
 
@@ -29,7 +35,8 @@ var envFileKeys = map[string]bool{
 // 行程環境永遠優先；回傳值由呼叫端併入查詢函式，不寫回 os.Environ，因此不會洩給子程序。
 //
 // 檔案或資料目錄不存在時靜默略過。符號連結、非一般檔案、群組或其他人可存取的權限（非 Windows）
-// 一律拒絕並在 warn 說明原因與修法。所有訊息只含路徑、權限與鍵名，不含任何值。
+// 一律拒絕並在 warn 說明原因與修法。所有訊息都是固定文字加固定標籤（envDirLabel、envFileLabel）、權限與鍵名，
+// 不含任何值、原始 err 或實際磁碟路徑：PathError 與 SIDEEYE_HOME 都可能夾帶使用者填的路徑。
 func LoadEnvFile(dir string, getenv func(string) string, warn io.Writer) map[string]string {
 	if dir == "" {
 		return nil
@@ -40,53 +47,53 @@ func LoadEnvFile(dir string, getenv func(string) string, warn io.Writer) map[str
 	dirInfo, err := os.Lstat(dir)
 	if err != nil {
 		if !os.IsNotExist(err) {
-			fmt.Fprintf(warn, "sideeye: 無法檢查 %s，略過 env 檔：%v\n", dir, err)
+			fmt.Fprintf(warn, "sideeye: 已忽略 %s：無法檢查資料目錄狀態\n", envDirLabel)
 		}
 		return nil
 	}
 	if dirInfo.Mode()&os.ModeSymlink != 0 {
-		fmt.Fprintf(warn, "sideeye: %s 是符號連結，基於安全不讀取其中的 env 檔\n", dir)
+		fmt.Fprintf(warn, "sideeye: %s 是符號連結，基於安全不讀取其中的 env 檔\n", envDirLabel)
 		return nil
 	}
 	path := filepath.Join(dir, EnvFileName)
 	info, err := os.Lstat(path)
 	if err != nil {
 		if !os.IsNotExist(err) {
-			fmt.Fprintf(warn, "sideeye: 無法檢查 %s，略過：%v\n", path, err)
+			fmt.Fprintf(warn, "sideeye: 已忽略 %s：無法檢查檔案狀態\n", envFileLabel)
 		}
 		return nil
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		fmt.Fprintf(warn, "sideeye: %s 是符號連結，基於安全不讀取\n", path)
+		fmt.Fprintf(warn, "sideeye: %s 是符號連結，基於安全不讀取\n", envFileLabel)
 		return nil
 	}
 	if !info.Mode().IsRegular() {
-		fmt.Fprintf(warn, "sideeye: %s 不是一般檔案，不讀取\n", path)
+		fmt.Fprintf(warn, "sideeye: %s 不是一般檔案，不讀取\n", envFileLabel)
 		return nil
 	}
 	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
 		fmt.Fprintf(warn, "sideeye: %s 的權限是 %04o，群組或其他人可存取，不讀取；請執行 chmod 600 %s\n",
-			path, info.Mode().Perm(), path)
+			envFileLabel, info.Mode().Perm(), envFileLabel)
 		return nil
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		fmt.Fprintf(warn, "sideeye: 無法開啟 %s：%v\n", path, err)
+		fmt.Fprintf(warn, "sideeye: 已忽略 %s：無法開啟檔案\n", envFileLabel)
 		return nil
 	}
 	defer f.Close()
 	// 開啟後再確認是剛才檢查的那個檔案，避免檢查與開啟之間被換成符號連結。
 	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
-		fmt.Fprintf(warn, "sideeye: %s 在讀取前被替換，不讀取\n", path)
+		fmt.Fprintf(warn, "sideeye: %s 在讀取前被替換，不讀取\n", envFileLabel)
 		return nil
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxEnvFileBytes+1))
 	if err != nil {
-		fmt.Fprintf(warn, "sideeye: 讀取 %s 失敗：%v\n", path, err)
+		fmt.Fprintf(warn, "sideeye: 已忽略 %s：無法讀取檔案\n", envFileLabel)
 		return nil
 	}
 	if len(data) > maxEnvFileBytes {
-		fmt.Fprintf(warn, "sideeye: %s 超過上限 %d bytes，不讀取\n", path, maxEnvFileBytes)
+		fmt.Fprintf(warn, "sideeye: %s 超過上限 %d bytes，不讀取\n", envFileLabel, maxEnvFileBytes)
 		return nil
 	}
 
@@ -99,7 +106,7 @@ func LoadEnvFile(dir string, getenv func(string) string, warn io.Writer) map[str
 		}
 		key, value, ok := parseEnvLine(line)
 		if !ok {
-			fmt.Fprintf(warn, "sideeye: %s 第 %d 行不是 KEY=VALUE，已略過\n", path, n)
+			fmt.Fprintf(warn, "sideeye: %s 第 %d 行不是 KEY=VALUE，已略過\n", envFileLabel, n)
 			continue
 		}
 		if envFileKeys[key] && value != "" {

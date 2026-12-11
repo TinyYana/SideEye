@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -38,13 +39,49 @@ type Client struct {
 	openCodeSessionID string
 }
 
+// 診斷類別：錯誤訊息只含這些固定字串，不含端點網址、狀態行或任何對方回的內容。
+var (
+	ErrInvalidURL = errors.New("http_invalid_url")
+	ErrTimeout    = errors.New("http_timeout")
+	ErrTransport  = errors.New("http_transport_error")
+	// ErrInvalidEffort 表示推理檔位不合法或沒有對應值；ErrEncode 表示請求本文無法編碼成 JSON。
+	// 兩者都不回顯呼叫端或設定給的任何值。
+	ErrInvalidEffort = errors.New("http_invalid_effort")
+	ErrEncode        = errors.New("http_encode_error")
+	// ErrInvalidConfig 與 ErrInvalidRequest 是兩種後端共用的輸入錯誤，同樣只回固定類別。
+	ErrInvalidConfig  = errors.New("provider_invalid_config")
+	ErrInvalidRequest = errors.New("provider_invalid_request")
+)
+
+// classifyTransport 把 http.Client.Do 的錯誤歸到固定類別。
+func classifyTransport(err error) error {
+	var ne net.Error
+	switch {
+	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()):
+		return ErrTimeout
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	}
+	// 網址本身有問題（例如少了 scheme 或 host）時，http.Client 會在送出前就失敗。
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		if msg := ue.Err.Error(); strings.Contains(msg, "unsupported protocol scheme") || strings.Contains(msg, "no Host in request URL") {
+			return ErrInvalidURL
+		}
+	}
+	return ErrTransport
+}
+
+// ErrInvalidResponse 表示模型服務回了 HTTP 200，但內容不是合法 JSON。訊息是固定的診斷類別，不含任何回覆內容。
+var ErrInvalidResponse = errors.New("http_invalid_response")
+
 // DefaultMaxResponseBytes 限制模型回應大小；超過視為失敗而不是截斷後硬解析。
 const DefaultMaxResponseBytes = 1 << 20
 
 // NewOpenAI 建立 client。金鑰為空直接拒絕，避免對外送出不帶認證的請求。
 func NewOpenAI(cfg OpenAIConfig) (*Client, error) {
 	if strings.TrimSpace(cfg.BaseURL) == "" || strings.TrimSpace(cfg.Model) == "" || cfg.APIKey == "" {
-		return nil, errors.New("BaseURL、Model 與 APIKey 皆不可為空")
+		return nil, ErrInvalidConfig
 	}
 	endpoint := strings.TrimRight(cfg.BaseURL, "/")
 	if !strings.HasSuffix(endpoint, "/chat/completions") {
@@ -80,7 +117,7 @@ func NewOpenAI(cfg OpenAIConfig) (*Client, error) {
 // Complete 呼叫 chat/completions。錯誤只帶狀態碼與類別，不帶金鑰或回應本文。
 func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 	if strings.TrimSpace(req.User) == "" {
-		return Response{}, errors.New("User 不可為空")
+		return Response{}, ErrInvalidRequest
 	}
 	payload := map[string]any{
 		"model":    c.model,
@@ -92,11 +129,11 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 	}
 	if req.Effort != "" {
 		if !req.Effort.Valid() {
-			return Response{}, fmt.Errorf("未知的推理檔位 %q", req.Effort)
+			return Response{}, ErrInvalidEffort
 		}
 		value, ok := c.efforts.Value(req.Effort)
 		if !ok {
-			return Response{}, fmt.Errorf("推理檔位 %q 沒有對應值", req.Effort)
+			return Response{}, ErrInvalidEffort
 		}
 		payload[c.effortField] = value
 	}
@@ -105,11 +142,11 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return Response{}, err
+		return Response{}, ErrEncode // 編碼錯誤會帶出型別或欄位細節，只報固定類別
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
 	if err != nil {
-		return Response{}, fmt.Errorf("建立模型請求失敗（%s）", safeEndpoint(c.endpoint))
+		return Response{}, fmt.Errorf("建立模型請求失敗（%w）", ErrInvalidURL)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json")
@@ -119,12 +156,14 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 	}
 	resp, err := c.http.Do(httpReq)
 	if err != nil {
-		return Response{}, fmt.Errorf("模型呼叫失敗（%s）：%s", safeEndpoint(c.endpoint), safeCause(err))
+		// 底層錯誤會帶出端點網址或對方回的畸形狀態行，一律只報固定類別。
+		return Response{}, fmt.Errorf("模型呼叫失敗（%w）", classifyTransport(err))
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, c.maxResponse+1))
 	if err != nil {
-		return Response{}, fmt.Errorf("讀取模型回應失敗：%w", err)
+		// 讀本文的錯誤（例如畸形的 chunk 或 trailer）會回顯對方送來的原字串，一律只報固定類別。
+		return Response{}, fmt.Errorf("讀取模型回應失敗（%w）", classifyTransport(err))
 	}
 	if int64(len(data)) > c.maxResponse {
 		return Response{}, fmt.Errorf("模型回應超過上限 %d bytes", c.maxResponse)
@@ -156,7 +195,8 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 		return Response{}, fmt.Errorf("模型服務回傳 HTTP %d", resp.StatusCode)
 	}
 	if jsonErr != nil {
-		return Response{}, fmt.Errorf("模型回應不是合法 JSON：%w", jsonErr)
+		// json 的錯誤訊息會帶出回覆裡的字元，一律只報類別。
+		return Response{}, ErrInvalidResponse
 	}
 	if len(out.Choices) == 0 || out.Choices[0].Message.Content == "" {
 		return Response{Model: out.Model, Usage: usage}, errors.New("模型回應沒有內容")

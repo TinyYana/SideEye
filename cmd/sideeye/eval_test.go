@@ -115,3 +115,37 @@ func TestEvalCommandRejectsBadInput(t *testing.T) {
 		}
 	}
 }
+
+// eval 建立暫存工作目錄失敗時，os.MkdirTemp 的 PathError 帶 TMPDIR；輸出只能是固定診斷。
+func TestEvalTempDirFailureNeverEchoesPath(t *testing.T) {
+	const sentinel = "SENTINEL-EVAL-TMPDIR"
+	bad := filepath.Join(t.TempDir(), sentinel, "missing")
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, bad)
+	}
+	if _, probe := os.MkdirTemp("", "x-*"); probe == nil || !strings.Contains(probe.Error(), sentinel) {
+		t.Skipf("這個平台的 MkdirTemp 不使用 TMPDIR：%v", probe)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"eval"}, strings.NewReader(""), &out, &errb); code != 1 {
+		t.Fatalf("exit = %d, stderr = %s", code, errb.String())
+	}
+	if !strings.Contains(errb.String(), "eval_tempdir_error") || strings.Contains(errb.String()+out.String(), sentinel) {
+		t.Fatalf("stderr = %q", errb.String())
+	}
+}
+
+// SIDEEYE_HOME 是一般檔案時，啟動路徑載入 env 檔的警告不得帶出實際路徑；doctor 與 eval --live 共用同一個載入點。
+func TestBackendEnvStatFailureNeverEchoesHomePath(t *testing.T) {
+	const sentinel = "SENTINEL-HOME-FILE-CMD"
+	file := filepath.Join(t.TempDir(), sentinel)
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SIDEEYE_HOME", file)
+	var errb bytes.Buffer
+	backendEnv(&errb)
+	if !strings.Contains(errb.String(), "~/.sideeye/env") || strings.Contains(errb.String(), sentinel) {
+		t.Fatalf("stderr = %q", errb.String())
+	}
+}
