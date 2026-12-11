@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -529,5 +530,45 @@ func TestOpenAIBodyReadErrorsAreFixedCategories(t *testing.T) {
 	_, err = client.Complete(testContext(t), Request{User: "u"})
 	if !errors.Is(err, ErrTimeout) || strings.Contains(err.Error(), "Client.Timeout") {
 		t.Fatalf("本文讀取逾時應報 http_timeout：%v", err)
+	}
+}
+
+// 請求準備階段的錯誤（無效檔位、無法編碼的自訂檔位值）：只報固定類別，不回顯呼叫端或設定給的值。
+func TestOpenAIRequestPrepErrorsNeverEchoValues(t *testing.T) {
+	const sentinel = "SENTINEL-effort-4d2b"
+	var hits atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits.Add(1) }))
+	t.Cleanup(server.Close)
+
+	client, err := NewOpenAI(OpenAIConfig{BaseURL: server.URL, Model: "m", APIKey: "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Complete(testContext(t), Request{User: "u", Effort: Effort(sentinel)})
+	if !errors.Is(err, ErrInvalidEffort) || err.Error() != "http_invalid_effort" {
+		t.Fatalf("無效檔位應只報 http_invalid_effort：%v", err)
+	}
+
+	// 檔位合法但自訂映射值不可 JSON 編碼：chan、NaN 都會讓 json.Marshal 失敗，錯誤文字帶型別或數值細節。
+	for name, bad := range map[string]any{"chan": make(chan int), "NaN": math.NaN(), "func": func() {}} {
+		client, err := NewOpenAI(OpenAIConfig{
+			BaseURL: server.URL, Model: "m", APIKey: "k",
+			EffortValues: EffortValues{EffortLow: bad, Effort(sentinel): sentinel},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = client.Complete(testContext(t), Request{User: "u", Effort: EffortLow})
+		if !errors.Is(err, ErrEncode) || err.Error() != "http_encode_error" || strings.Contains(err.Error(), "json") {
+			t.Fatalf("%s：應只報 http_encode_error：%v", name, err)
+		}
+	}
+	// 檔位合法但映射沒有該值。
+	client, _ = NewOpenAI(OpenAIConfig{BaseURL: server.URL, Model: "m", APIKey: "k", EffortValues: EffortValues{Effort(sentinel): sentinel}})
+	if _, err = client.Complete(testContext(t), Request{User: "u", Effort: EffortHigh}); !errors.Is(err, ErrInvalidEffort) || strings.Contains(err.Error(), sentinel) {
+		t.Fatalf("缺映射值：%v", err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("請求準備失敗不該送出請求：%d", hits.Load())
 	}
 }

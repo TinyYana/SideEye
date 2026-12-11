@@ -96,7 +96,7 @@ func causeText(dropped string, err error) string {
 		return "critic_failed"
 	}
 	// provider 的錯誤只可能是固定類別或本機 CLI 的結束碼與名稱，不信任其他任何文字。
-	for _, known := range []error{provider.ErrInvalidResponse, provider.ErrInvalidURL, provider.ErrTimeout, provider.ErrTransport} {
+	for _, known := range []error{provider.ErrInvalidResponse, provider.ErrInvalidURL, provider.ErrTimeout, provider.ErrTransport, provider.ErrInvalidEffort, provider.ErrEncode} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}

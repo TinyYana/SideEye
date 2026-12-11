@@ -385,3 +385,23 @@ func TestParseHookRejectsUnquotedShellMetacharacters(t *testing.T) {
 		}
 	}
 }
+
+// NUL 無論在引號內外都拒絕，POSIX 與 PowerShell 兩種形式一樣，而且先於引號解析。
+func TestParseHookRejectsNULEvenInsideQuotes(t *testing.T) {
+	posix := HookFormPrefix + " '/opt/dev/side\x00eye' emit --source codex --event stop"
+	posixArg := HookFormPrefix + " /opt/dev/sideeye emit --source codex --event 'st\x00op'"
+	ps := HookFormPrefixPS + " & 'C:\\dev\\side\x00eye.exe' emit --source codex --event stop"
+	psArg := HookFormPrefixPS + " & 'C:\\dev\\sideeye.exe' emit --source codex --event 'st\x00op'"
+	dq := HookFormPrefix + ` /opt/dev/sideeye emit --source codex --event "st` + "\x00" + `op"`
+	for name, c := range map[string]string{"POSIX 單引號內": posix, "POSIX 參數單引號內": posixArg, "PowerShell 單引號內": ps, "PowerShell 參數單引號內": psArg, "雙引號內": dq} {
+		if _, err := ParseHook(c); !errors.Is(err, ErrHookSyntax) {
+			t.Errorf("%s：含 NUL 應為語法錯誤，得到 %v", name, err)
+		}
+		if _, ok := ExecutableOf(c); ok {
+			t.Errorf("%s：ExecutableOf 不該接受含 NUL 的命令", name)
+		}
+		if _, _, ok := HookEmit(c); ok {
+			t.Errorf("%s：HookEmit 不該接受含 NUL 的命令", name)
+		}
+	}
+}

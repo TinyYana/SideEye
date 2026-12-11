@@ -44,6 +44,10 @@ var (
 	ErrInvalidURL = errors.New("http_invalid_url")
 	ErrTimeout    = errors.New("http_timeout")
 	ErrTransport  = errors.New("http_transport_error")
+	// ErrInvalidEffort 表示推理檔位不合法或沒有對應值；ErrEncode 表示請求本文無法編碼成 JSON。
+	// 兩者都不回顯呼叫端或設定給的任何值。
+	ErrInvalidEffort = errors.New("http_invalid_effort")
+	ErrEncode        = errors.New("http_encode_error")
 )
 
 // classifyTransport 把 http.Client.Do 的錯誤歸到固定類別。
@@ -122,11 +126,11 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 	}
 	if req.Effort != "" {
 		if !req.Effort.Valid() {
-			return Response{}, fmt.Errorf("未知的推理檔位 %q", req.Effort)
+			return Response{}, ErrInvalidEffort
 		}
 		value, ok := c.efforts.Value(req.Effort)
 		if !ok {
-			return Response{}, fmt.Errorf("推理檔位 %q 沒有對應值", req.Effort)
+			return Response{}, ErrInvalidEffort
 		}
 		payload[c.effortField] = value
 	}
@@ -135,7 +139,7 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return Response{}, err
+		return Response{}, ErrEncode // 編碼錯誤會帶出型別或欄位細節，只報固定類別
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
 	if err != nil {

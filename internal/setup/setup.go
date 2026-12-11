@@ -160,6 +160,9 @@ func HookEmit(command string) (source, event string, ok bool) {
 // hookArgv 去掉標記前綴後把整條命令切成 argv。ps 表示這是 PowerShell 形式。
 // 整條字串任何位置的引號沒有閉合都回傳 ErrHookSyntax；不是 SideEye 的命令回傳 ErrHookStructure。
 func hookArgv(command string) (argv []string, ps bool, err error) {
+	if strings.ContainsRune(command, 0) {
+		return nil, false, ErrHookSyntax // NUL 無論在引號內外都拒絕，先於任何引號解析
+	}
 	if rest, isPS := strings.CutPrefix(command, HookFormPrefixPS); isPS {
 		// 只放行最開頭的呼叫運算子 & 與安裝時附的固定尾段；其餘位置的未引用 & ; | < > $ 一律拒絕。
 		call, ok := strings.CutPrefix(strings.TrimLeft(rest, " "), "& ")

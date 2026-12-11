@@ -91,7 +91,7 @@ func (p *CLIProvider) Complete(ctx context.Context, req Request) (Response, erro
 		return Response{}, errors.New("User 不可為空")
 	}
 	if req.Effort != "" && !req.Effort.Valid() {
-		return Response{}, fmt.Errorf("未知的推理檔位 %q", req.Effort)
+		return Response{}, ErrInvalidEffort
 	}
 	dir, err := os.MkdirTemp("", "se-cli-*")
 	if err != nil {
