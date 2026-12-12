@@ -41,6 +41,7 @@ const (
 // Bubble 是短氣泡與點擊後開卡所需的最少資訊。完整卡片內容由 gui 持有。
 type Bubble struct {
 	FindingID string
+	AlertGen  uint64
 	SessionID string
 	Text      string // hook_line
 	Mood      Mood
@@ -83,8 +84,9 @@ type View struct {
 
 // Hooks 是控制器對外的出口。
 type Hooks struct {
-	OpenCard func(b Bubble) int   // 設定卡片內容並回傳內容所需高度，在 card.Show 之前呼叫；0 表示用上限高度
-	Ack      func(session string) // 使用者看過：通知審查管線回到 Lv.0
+	OpenCard func(b Bubble) int               // 設定卡片內容並回傳內容所需高度，在 card.Show 之前呼叫；0 表示用上限高度
+	Ack      func(session string)             // 使用者看過：通知審查管線回到 Lv.0
+	AckAlert func(session string, gen uint64) // 若提供且 Bubble 帶世代編號，優先依世代確認，避免誤清同 session 更新的告警
 }
 
 // ControllerConfig 是控制器依賴。Renderer、Pet、Card、Env 必填。

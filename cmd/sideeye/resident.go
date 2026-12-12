@@ -156,7 +156,7 @@ func (c *core) feedback(ctx context.Context, card ledger.Card, act ledger.Action
 	if err != nil {
 		return err
 	}
-	c.p.Ack(card.SessionID)
+	c.p.AckAlert(card.SessionID, card.AlertGen)
 	switch act {
 	case ledger.KnewThis:
 		c.p.Suppress(card.Signal.TopicKey)
@@ -171,7 +171,7 @@ func (c *core) feedback(ctx context.Context, card ledger.Card, act ledger.Action
 func dispatch(res pipeline.Result, pres presenter) {
 	pres.Observe(res.SessionID, res.Mood)
 	if res.Signal != nil {
-		pres.Present(ledger.Card{SessionID: res.SessionID, CWD: res.CWD, Signal: *res.Signal})
+		pres.Present(ledger.Card{SessionID: res.SessionID, CWD: res.CWD, AlertGen: res.AlertGen, Signal: *res.Signal})
 		return
 	}
 	if res.Murmur != "" {
@@ -330,14 +330,14 @@ func residentRun(ctx context.Context, o residentOpts, stderr io.Writer) int {
 	}
 	guiFeedbackFn := func(ctx context.Context, card ledger.Card, act ledger.Action) error {
 		err := submitFeedback(ctx, card.FindingID, act)
-		if errors.Is(err, errFindingAlreadyHandled) || errors.Is(err, errFindingNotFound) {
+		if errors.Is(err, errFindingAlreadyHandled) {
 			return nil
 		}
 		return err
 	}
 	if o.gui {
 		loaded := pet.LoadRenderer(o.character, uint64(time.Now().UnixNano()))
-		app = newGUI(gui.Options{Loaded: loaded, Feedback: guiFeedbackFn, Ack: p.Ack, Log: stderr})
+		app = newGUI(gui.Options{Loaded: loaded, Feedback: guiFeedbackFn, Ack: p.Ack, AckAlert: p.AckAlert, Log: stderr})
 		inner = app
 	}
 

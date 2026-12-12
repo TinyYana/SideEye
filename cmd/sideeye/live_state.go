@@ -56,6 +56,16 @@ func (m multiPresenter) Murmur(text string) {
 	}
 }
 
+const (
+	maxClaimableFindings = 64
+	maxConsumedFindings  = 256
+)
+
+type claimableEntry struct {
+	card ledger.Card
+	seq  uint64
+}
+
 // liveState 是桌面 GUI、無頭 serve、OMP Widget 與 sideeye tui 共用的單一即時桌寵狀態源。
 // 所有讀寫都受 mu 保護，確保 go test -race 零資料競態。
 type liveState struct {
@@ -79,8 +89,11 @@ type liveState struct {
 	talkUntil      time.Time
 	findingID      string
 	findingCard    *ledger.Card
+	claimableSeq   uint64
+	claimable      map[string]claimableEntry
 	claiming       map[string]struct{}
-	consumed       map[string]struct{}
+	consumedSeq    uint64
+	consumed       map[string]uint64
 }
 
 func newBootID() string {
@@ -102,15 +115,16 @@ func newLiveState(charDir string) *liveState {
 		pack, _ = tui.Parse(assets.DefaultTUI)
 	}
 	return &liveState{
-		now:      time.Now,
-		pack:     pack,
-		m:        pet.DefaultMachine(),
-		bootID:   newBootID(),
-		lastMood: pet.Calm,
-		busy:     map[string]time.Time{},
-		claiming: map[string]struct{}{},
-		consumed: map[string]struct{}{},
-		rev:      1,
+		now:       time.Now,
+		pack:      pack,
+		m:         pet.DefaultMachine(),
+		bootID:    newBootID(),
+		lastMood:  pet.Calm,
+		busy:      map[string]time.Time{},
+		claimable: map[string]claimableEntry{},
+		claiming:  map[string]struct{}{},
+		consumed:  map[string]uint64{},
+		rev:       1,
 	}
 }
 
@@ -221,6 +235,11 @@ func (l *liveState) Present(c ledger.Card) {
 	defer l.mu.Unlock()
 	now := l.now()
 	cur, _ := l.pruneLocked(now)
+	if c.FindingID == "" {
+		c.FindingID = l.nextFindingIDLocked()
+	}
+	cp := c
+	l.rememberClaimableLocked(cp)
 	if c.SessionID != l.session && c.Signal.Mood.Level() < cur.Level() {
 		return
 	}
@@ -228,11 +247,7 @@ func (l *liveState) Present(c ledger.Card) {
 	l.m.Ack(now)
 	l.m.Set(c.Signal.Mood, now)
 	l.lastMood = l.m.Tick(now)
-	if c.FindingID == "" {
-		c.FindingID = l.nextFindingIDLocked()
-	}
-	l.findingID = c.FindingID
-	cp := c
+	l.findingID = cp.FindingID
 	l.findingCard = &cp
 	l.bubbleKind = "alert"
 	l.bubbleText = strings.TrimSpace(c.Signal.HookLine)
@@ -252,28 +267,73 @@ func (l *liveState) Present(c ledger.Card) {
 	l.rev++
 }
 
-// DismissFinding 僅當目前待決告警的 FindingID 相符時才標記消費並清除，絕不依 session_id 誤殺新卡。
+// DismissFinding 僅當對應 FindingID 仍待認領或為目前顯示告警時才標記消費，絕不依 session_id 誤殺新卡。
 func (l *liveState) DismissFinding(findingID string) {
 	if findingID == "" {
 		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.findingCard == nil || l.findingID != findingID {
+	_, inClaimable := l.claimable[findingID]
+	isActive := l.findingCard != nil && l.findingID == findingID
+	if !inClaimable && !isActive {
 		return
 	}
+	delete(l.claimable, findingID)
 	l.markConsumedLocked(findingID)
-	l.clearFindingLocked(l.now())
+	if isActive {
+		l.clearFindingLocked(l.now())
+	}
+}
+
+func (l *liveState) rememberClaimableLocked(c ledger.Card) {
+	if c.FindingID == "" {
+		return
+	}
+	l.claimableSeq++
+	l.claimable[c.FindingID] = claimableEntry{card: c, seq: l.claimableSeq}
+	for len(l.claimable) > maxClaimableFindings {
+		var oldestID string
+		var oldestSeq uint64
+		for id, entry := range l.claimable {
+			if _, busy := l.claiming[id]; busy {
+				continue
+			}
+			if id == l.findingID && len(l.claimable) > 1 {
+				continue
+			}
+			if oldestID == "" || entry.seq < oldestSeq {
+				oldestID = id
+				oldestSeq = entry.seq
+			}
+		}
+		if oldestID == "" {
+			break
+		}
+		delete(l.claimable, oldestID)
+	}
 }
 
 func (l *liveState) markConsumedLocked(id string) {
 	if id == "" {
 		return
 	}
-	if len(l.consumed) >= 256 {
-		clear(l.consumed)
+	l.consumedSeq++
+	l.consumed[id] = l.consumedSeq
+	for len(l.consumed) > maxConsumedFindings {
+		var oldestID string
+		var oldestSeq uint64
+		for cid, seq := range l.consumed {
+			if oldestID == "" || seq < oldestSeq {
+				oldestID = cid
+				oldestSeq = seq
+			}
+		}
+		if oldestID == "" {
+			break
+		}
+		delete(l.consumed, oldestID)
 	}
-	l.consumed[id] = struct{}{}
 }
 
 func (l *liveState) clearFindingFieldsLocked() {
@@ -445,7 +505,8 @@ var (
 )
 
 // ClaimFeedback 在鎖內原子認領 finding_id、執行帳本回饋，成功後消費該 ID 並條件式收起當前告警氣泡。
-// GUI 點擊與 HTTP /v1/feedback 共用此入口；併發重複或已消費的同一 finding_id 會回傳 errFindingAlreadyHandled，不重複寫入帳本。
+// 待認領卡片（claimable）與視覺氣泡的 4 秒自動淡出解耦，即使 curious 視覺氣泡已降回 calm 或被新卡覆蓋，
+// 只要該 finding_id 尚未被消費且仍在有界佇列內，第一次回饋仍可成功寫入帳本，併發或重送則回傳 errFindingAlreadyHandled。
 func (l *liveState) ClaimFeedback(ctx context.Context, findingID string, act ledger.Action, apply func(context.Context, ledger.Card, ledger.Action) error) error {
 	if findingID == "" {
 		return errFindingNotFound
@@ -460,12 +521,13 @@ func (l *liveState) ClaimFeedback(ctx context.Context, findingID string, act led
 		l.mu.Unlock()
 		return errFindingAlreadyHandled
 	}
-	if l.findingCard == nil || l.findingID != findingID {
+	entry, ok := l.claimable[findingID]
+	if !ok {
 		l.mu.Unlock()
 		return errFindingNotFound
 	}
 	l.claiming[findingID] = struct{}{}
-	card := *l.findingCard
+	card := entry.card
 	l.mu.Unlock()
 
 	err := apply(ctx, card, act)
@@ -476,6 +538,7 @@ func (l *liveState) ClaimFeedback(ctx context.Context, findingID string, act led
 		l.mu.Unlock()
 		return err
 	}
+	delete(l.claimable, findingID)
 	l.markConsumedLocked(findingID)
 	if l.findingID == findingID {
 		l.clearFindingLocked(l.now())

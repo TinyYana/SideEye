@@ -1,8 +1,12 @@
 package tui
 
 import (
+	"context"
+	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRenderWidgetWidthsAndCompactFallback(t *testing.T) {
@@ -190,6 +194,11 @@ func TestDisplayWidthAndClipANSIWithWideEmojisAndZeroWidth(t *testing.T) {
 		{"❌", 2},
 		{"⚠️", 2},
 		{"1️⃣", 2},
+		{"☰", 2},
+		{"☰☰", 4},
+		{"\u00ad", 1},
+		{"\u3099", 2},
+		{"\U0001d160", 3},
 		{"e\u0301", 1},
 		{"\u200B\uFE0F", 0},
 		{"▀▄█", 3},
@@ -198,6 +207,26 @@ func TestDisplayWidthAndClipANSIWithWideEmojisAndZeroWidth(t *testing.T) {
 	for _, tc := range widthCases {
 		if got := DisplayWidth(tc.s); got != tc.want {
 			t.Errorf("DisplayWidth(%q) = %d, want %d", tc.s, got, tc.want)
+		}
+	}
+
+	// 審查重現字串：含八卦符號 ☰☰ 與 SGR 色彩碼，ClipANSI(..., 40) 後可見寬度與 Node 26 getStringWidth 皆須 <= 40 且正確重設 SGR。
+	repro := "\x1b[38;2;229;77;46m✅✨⚠️全形" + strings.Repeat("a", 28) + "☰☰\x1b[0m"
+	clippedRepro := ClipANSI(repro, 40)
+	if w := DisplayWidth(clippedRepro); w > 40 {
+		t.Fatalf("repro ClipANSI DisplayWidth=%d exceeds 40: %q", w, clippedRepro)
+	}
+	if !strings.HasSuffix(clippedRepro, ansiReset) {
+		t.Fatalf("repro ClipANSI missing ANSI reset: %q", clippedRepro)
+	}
+	if node, err := exec.LookPath("node"); err == nil {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		t.Cleanup(cancel)
+		cmd := exec.CommandContext(ctx, node, "--expose-internals", "-e", `const { getStringWidth } = require("internal/util/inspect"); process.stdout.write(String(getStringWidth(process.argv[1])));`, clippedRepro)
+		if out, err := cmd.Output(); err == nil {
+			if nodeW, parseErr := strconv.Atoi(strings.TrimSpace(string(out))); parseErr == nil && nodeW > 40 {
+				t.Fatalf("repro ClipANSI Node getStringWidth=%d exceeds 40: %q", nodeW, clippedRepro)
+			}
 		}
 	}
 

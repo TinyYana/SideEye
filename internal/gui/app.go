@@ -24,7 +24,9 @@ type Options struct {
 	Feedback func(ctx context.Context, card ledger.Card, act ledger.Action) error
 	// Ack 通知審查管線使用者看過這個 session 的提示。
 	Ack func(sessionID string)
-	Log io.Writer
+	// AckAlert 依告警世代通知審查管線；若提供，可避免舊卡片的 Ack 誤清同 session 更新的未讀告警。
+	AckAlert func(sessionID string, gen uint64)
+	Log      io.Writer
 }
 
 // App 是原生桌寵：一個透明桌寵視窗（角色加短氣泡）與一個 Detail Card 視窗。
@@ -239,7 +241,7 @@ func (a *App) build() {
 	a.ctrl = pet.NewController(pet.ControllerConfig{
 		Renderer: a.opts.Loaded.Renderer, Character: a.opts.Loaded.Character,
 		Pet: winAdapter{a.petWin}, Card: winAdapter{a.cardWin}, Env: env{}, Work: wa,
-		Hooks: pet.Hooks{OpenCard: a.openCard, Ack: a.opts.Ack},
+		Hooks: pet.Hooks{OpenCard: a.openCard, Ack: a.opts.Ack, AckAlert: a.opts.AckAlert},
 	})
 	a.petWin.OnFocus(a.ctrl.PetFocused)
 	a.petWin.OnBlur(a.ctrl.PetBlurred)

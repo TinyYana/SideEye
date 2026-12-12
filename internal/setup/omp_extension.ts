@@ -448,70 +448,68 @@ function isControlCodePoint(cp: number): boolean {
   return cp < 0x20 || cp === 0x7f || (cp >= 0x80 && cp <= 0x9f)
 }
 
+const ZERO_WIDTH_RE = /^[\p{Mn}\p{Me}\p{Cf}]$/u
+
+// 依 Node 26 getStringWidth 全 Unicode（0x0020..0x10FFFF）校準後的 2 欄碼位區間（已排序供二分搜尋）。
+const WIDE_CODEPOINT_RANGES: readonly [number, number][] = [
+  [0x1100, 0x115f], [0x231a, 0x231b], [0x2329, 0x232a], [0x23e9, 0x23ec],
+  [0x23f0, 0x23f0], [0x23f3, 0x23f3], [0x25fd, 0x25fe], [0x2614, 0x2615],
+  [0x2630, 0x2637], [0x2648, 0x2653], [0x267f, 0x267f], [0x268a, 0x268f],
+  [0x2693, 0x2693], [0x26a1, 0x26a1], [0x26aa, 0x26ab], [0x26bd, 0x26be],
+  [0x26c4, 0x26c5], [0x26ce, 0x26ce], [0x26d4, 0x26d4], [0x26ea, 0x26ea],
+  [0x26f2, 0x26f3], [0x26f5, 0x26f5], [0x26fa, 0x26fa], [0x26fd, 0x26fd],
+  [0x2705, 0x2705], [0x270a, 0x270b], [0x2728, 0x2728], [0x274c, 0x274c],
+  [0x274e, 0x274e], [0x2753, 0x2755], [0x2757, 0x2757], [0x2795, 0x2797],
+  [0x27b0, 0x27b0], [0x27bf, 0x27bf], [0x2b1b, 0x2b1c], [0x2b50, 0x2b50],
+  [0x2b55, 0x2b55], [0x2e80, 0x2e99], [0x2e9b, 0x2ef3], [0x2f00, 0x2fd5],
+  [0x2ff0, 0x303e], [0x3041, 0x3096], [0x3099, 0x30ff], [0x3105, 0x312f],
+  [0x3131, 0x318e], [0x3190, 0x31e5], [0x31ef, 0x321e], [0x3220, 0x3247],
+  [0x3250, 0xa48c], [0xa490, 0xa4c6], [0xa960, 0xa97c], [0xac00, 0xd7a3],
+  [0xf900, 0xfaff], [0xfe10, 0xfe19], [0xfe30, 0xfe52], [0xfe54, 0xfe66],
+  [0xfe68, 0xfe6b], [0xff01, 0xff60], [0xffe0, 0xffe6], [0x16fe0, 0x16fe4],
+  [0x16ff0, 0x16ff6], [0x17000, 0x18cd5], [0x18cff, 0x18d1e], [0x18d80, 0x18df2],
+  [0x1aff0, 0x1aff3], [0x1aff5, 0x1affb], [0x1affd, 0x1affe], [0x1b000, 0x1b122],
+  [0x1b132, 0x1b132], [0x1b150, 0x1b152], [0x1b155, 0x1b155], [0x1b164, 0x1b167],
+  [0x1b170, 0x1b2fb], [0x1d15e, 0x1d15f], [0x1d1bb, 0x1d1bc], [0x1d300, 0x1d356],
+  [0x1d360, 0x1d376], [0x1f004, 0x1f004], [0x1f0cf, 0x1f0cf], [0x1f18e, 0x1f18e],
+  [0x1f191, 0x1f19a], [0x1f1e6, 0x1f202], [0x1f210, 0x1f23b], [0x1f240, 0x1f248],
+  [0x1f250, 0x1f251], [0x1f260, 0x1f265], [0x1f300, 0x1f320], [0x1f32d, 0x1f335],
+  [0x1f337, 0x1f37c], [0x1f37e, 0x1f393], [0x1f3a0, 0x1f3ca], [0x1f3cf, 0x1f3d3],
+  [0x1f3e0, 0x1f3f0], [0x1f3f4, 0x1f3f4], [0x1f3f8, 0x1f43e], [0x1f440, 0x1f440],
+  [0x1f442, 0x1f4fc], [0x1f4ff, 0x1f53d], [0x1f54b, 0x1f54e], [0x1f550, 0x1f567],
+  [0x1f57a, 0x1f57a], [0x1f595, 0x1f596], [0x1f5a4, 0x1f5a4], [0x1f5fb, 0x1f64f],
+  [0x1f680, 0x1f6c5], [0x1f6cc, 0x1f6cc], [0x1f6d0, 0x1f6d2], [0x1f6d5, 0x1f6d8],
+  [0x1f6dc, 0x1f6df], [0x1f6eb, 0x1f6ec], [0x1f6f4, 0x1f6fc], [0x1f7e0, 0x1f7eb],
+  [0x1f7f0, 0x1f7f0], [0x1f90c, 0x1f93a], [0x1f93c, 0x1f945], [0x1f947, 0x1f9ff],
+  [0x1fa70, 0x1fa7c], [0x1fa80, 0x1fa8a], [0x1fa8e, 0x1fac6], [0x1fac8, 0x1fac8],
+  [0x1facd, 0x1fadc], [0x1fadf, 0x1faea], [0x1faef, 0x1faf8], [0x20000, 0x2fffd],
+  [0x30000, 0x3fffd],
+]
+
 function isZeroWidthCodePoint(cp: number): boolean {
   if (isControlCodePoint(cp)) return true
-  return (
-    (cp >= 0x0300 && cp <= 0x036f) ||
-    (cp >= 0x1ab0 && cp <= 0x1aff) ||
-    (cp >= 0x1dc0 && cp <= 0x1dff) ||
-    (cp >= 0x200b && cp <= 0x200f) ||
-    (cp >= 0x202a && cp <= 0x202e) ||
-    (cp >= 0x2060 && cp <= 0x206f) ||
-    (cp >= 0x20d0 && cp <= 0x20ff) ||
-    (cp >= 0xfe00 && cp <= 0xfe0f) ||
-    (cp >= 0xfe20 && cp <= 0xfe2f) ||
-    cp === 0xfeff ||
-    (cp >= 0xe0100 && cp <= 0xe01ef)
-  )
+  if (cp < 0x0300) return false
+  // 與 Node 26 getStringWidth 對齊：這些 Mn 碼位在終端計為 2 欄，不得吞成零寬。
+  if ((cp >= 0x302a && cp <= 0x302d) || (cp >= 0x3099 && cp <= 0x309a) || cp === 0x16fe4) return false
+  return ZERO_WIDTH_RE.test(String.fromCodePoint(cp))
+}
+
+function isTripleWidthCodePoint(cp: number): boolean {
+  return (cp >= 0x1d160 && cp <= 0x1d164) || (cp >= 0x1d1bd && cp <= 0x1d1c0)
 }
 
 function isWideCodePoint(cp: number): boolean {
-  return (
-    (cp >= 0x1100 && cp <= 0x115f) ||
-    (cp >= 0x231a && cp <= 0x231b) ||
-    (cp >= 0x23e9 && cp <= 0x23fa) ||
-    (cp >= 0x25fd && cp <= 0x25fe) ||
-    (cp >= 0x2614 && cp <= 0x2615) ||
-    (cp >= 0x2648 && cp <= 0x2653) ||
-    cp === 0x267f ||
-    cp === 0x2693 ||
-    cp === 0x26a1 ||
-    (cp >= 0x26aa && cp <= 0x26ab) ||
-    (cp >= 0x26bd && cp <= 0x26be) ||
-    (cp >= 0x26c4 && cp <= 0x26c5) ||
-    cp === 0x26ce ||
-    cp === 0x26d4 ||
-    cp === 0x26ea ||
-    (cp >= 0x26f2 && cp <= 0x26f3) ||
-    cp === 0x26f5 ||
-    cp === 0x26fa ||
-    cp === 0x26fd ||
-    cp === 0x2705 ||
-    (cp >= 0x270a && cp <= 0x270b) ||
-    cp === 0x2728 ||
-    cp === 0x274c ||
-    cp === 0x274e ||
-    (cp >= 0x2753 && cp <= 0x2755) ||
-    cp === 0x2757 ||
-    (cp >= 0x2795 && cp <= 0x2797) ||
-    cp === 0x27b0 ||
-    cp === 0x27bf ||
-    (cp >= 0x2b1b && cp <= 0x2b1c) ||
-    cp === 0x2b50 ||
-    cp === 0x2b55 ||
-    (cp >= 0x2e80 && cp <= 0x303e) ||
-    (cp >= 0x3040 && cp <= 0x33ff) ||
-    (cp >= 0x3400 && cp <= 0x4dbf) ||
-    (cp >= 0x4e00 && cp <= 0xa4cf) ||
-    (cp >= 0xac00 && cp <= 0xd7a3) ||
-    (cp >= 0xf900 && cp <= 0xfaff) ||
-    (cp >= 0xfe10 && cp <= 0xfe6f) ||
-    (cp >= 0xff01 && cp <= 0xff60) ||
-    (cp >= 0xffe0 && cp <= 0xffe6) ||
-    (cp >= 0x1f000 && cp <= 0x1faff) ||
-    (cp >= 0x20000 && cp <= 0x2fffd) ||
-    (cp >= 0x30000 && cp <= 0x3fffd)
-  )
+  if (cp < 0x1100 || cp > 0x3fffd) return false
+  let lo = 0
+  let hi = WIDE_CODEPOINT_RANGES.length - 1
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1
+    const range = WIDE_CODEPOINT_RANGES[mid]
+    if (cp < range[0]) hi = mid - 1
+    else if (cp > range[1]) lo = mid + 1
+    else return true
+  }
+  return false
 }
 
 function nextDisplayCluster(s: string, start: number): { next: number; width: number } {
@@ -520,7 +518,7 @@ function nextDisplayCluster(s: string, start: number): { next: number; width: nu
   if (isZeroWidthCodePoint(cp)) {
     return { next: start + step, width: 0 }
   }
-  let w = isWideCodePoint(cp) ? 2 : 1
+  let w = isTripleWidthCodePoint(cp) ? 3 : isWideCodePoint(cp) ? 2 : 1
   let j = start + step
   while (j < s.length) {
     const nextCp = s.codePointAt(j) ?? s.charCodeAt(j)
@@ -757,7 +755,6 @@ export default function (pi: ExtensionApi): void {
   let quickTimer: ReturnType<typeof setTimeout> | null = null
   let postTurnStartedAt = 0
   let postTurnWatchUntil = 0
-  let postTurnBaselineRev = 0
   let transientExpiresAt = 0
   let consecutiveFailures = 0
   const waitCancels = new Set<() => void>()
@@ -778,10 +775,11 @@ export default function (pi: ExtensionApi): void {
   }
 
   const clearStaleCache = (rerender: boolean): void => {
-    const hadState = currentLines.length > 0 || lastFinding !== null || transientExpiresAt > 0
+    const hadState = currentLines.length > 0 || lastFinding !== null || transientExpiresAt > 0 || lastRev !== 0
     currentLines = []
     lastFinding = null
     lastRev = 0
+    lastFetchedCols = 0
     transientExpiresAt = 0
     if (expiryTimer !== null) {
       clearTimeout(expiryTimer)
@@ -869,11 +867,11 @@ export default function (pi: ExtensionApi): void {
 
   const startPostTurnWatch = (): void => {
     if (disposed || mode === "hidden" || !widgetMounted) return
-    // turn_stop 後在 25 秒觀察窗內維持 <= 1.5s 高頻輪詢，確保慢速 Stage 2 產出的 4.5s murmur 必定被接住。
+    // turn_stop 後在完整 25 秒觀察窗內維持 <= 1.5s 高頻輪詢（僅 disposed、mode === "hidden" 或新回合開始時結束），
+    // 絕不因舊氣泡過期或 working 狀態切換造成 rev 變動而提早退回慢輪詢。
     const now = Date.now()
     postTurnStartedAt = now
     postTurnWatchUntil = now + TURN_STOP_WATCH_MS
-    postTurnBaselineRev = lastRev
     schedulePoll(TURN_STOP_INITIAL_DELAY_MS)
   }
 
@@ -913,9 +911,6 @@ export default function (pi: ExtensionApi): void {
       const bubbleKind = text(bubble?.kind)
       lastFinding = fields(data.finding)
       const changed = force || rev !== lastRev || cols !== lastFetchedCols || compact !== lastFetchedCompact
-      if (postTurnWatchUntil > 0 && rev !== postTurnBaselineRev && (bubbleKind === "murmur" || bubbleKind === "alert" || lastFinding !== null)) {
-        postTurnWatchUntil = 0
-      }
       lastRev = rev
       lastFetchedCols = cols
       lastFetchedCompact = compact
@@ -943,6 +938,9 @@ export default function (pi: ExtensionApi): void {
         const wait = Math.max(80, localExp - now)
         expiryTimer = setTimeout(() => {
           expiryTimer = null
+          if (transientExpiresAt > 0 && Date.now() >= transientExpiresAt) {
+            clearStaleCache(true)
+          }
           void refreshState(true)
         }, wait)
         expiryTimer.unref?.()
@@ -979,8 +977,12 @@ export default function (pi: ExtensionApi): void {
     activeCtx = c
     if (mode === "hidden") {
       widgetMounted = false
+      clearStaleCache(false)
       try { setWidget.call(ui, "sideeye", undefined) } catch {}
       return
+    }
+    if (transientExpiresAt > 0 && Date.now() >= transientExpiresAt) {
+      clearStaleCache(false)
     }
     widgetMounted = true
     try {
@@ -1058,6 +1060,7 @@ export default function (pi: ExtensionApi): void {
         return
       }
       if (disposed || seq !== bootstrapSeq) return
+      clearStaleCache(true)
       if (!spawnServeIfMissing()) return
       for (let i = 0; i < 18 && !disposed && seq === bootstrapSeq; i++) {
         if (!(await waitCancelable(100, seq))) return
@@ -1104,6 +1107,7 @@ export default function (pi: ExtensionApi): void {
     if (tool) post("tool_step", event, ctx, { tool: tool })
     if (widgetMounted && mode !== "hidden") {
       turnActive = true
+      postTurnWatchUntil = 0
       scheduleQuickFetch(150)
     }
   })
@@ -1121,9 +1125,9 @@ export default function (pi: ExtensionApi): void {
     bootstrapSeq++
     turnActive = false
     postTurnWatchUntil = 0
-    transientExpiresAt = 0
     consecutiveFailures = 0
     clearAllTimers()
+    clearStaleCache(false)
     post("session_end", event, ctx, {})
     if (widgetMounted) {
       const ui = fields(fields(ctx)?.ui) ?? fields(activeCtx?.ui)
@@ -1145,9 +1149,9 @@ export default function (pi: ExtensionApi): void {
           case "hide":
             mode = "hidden"
             postTurnWatchUntil = 0
-            transientExpiresAt = 0
             consecutiveFailures = 0
             clearAllTimers()
+            clearStaleCache(false)
             mountWidget(ctx)
             notify(ctx, "SideEye 桌寵已隱藏（輸入 /sideeye show 重新顯示）")
             return

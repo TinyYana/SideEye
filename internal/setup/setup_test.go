@@ -716,7 +716,7 @@ func TestOMPExtensionRuntimeGuardsCooldownClippingAndSanitize(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		t.Cleanup(cancel)
-		cmd := exec.CommandContext(ctx, node, "--experimental-strip-types", runner)
+		cmd := exec.CommandContext(ctx, node, "--experimental-strip-types", "--expose-internals", runner)
 		cmd.Dir = dir
 		for _, entry := range os.Environ() {
 			if strings.HasPrefix(entry, "SIDEEYE_") {
@@ -936,36 +936,30 @@ process.stdout.write(JSON.stringify({ shrunkWidths, allReset, caughtMurmur: afte
 		}
 	})
 
-	// 4. 含 ✅、✨、❌、⚠️、全形中文與 SGR 色彩碼經 render(40) 裁切後，顯示寬度嚴格 <= 40。
+	// 4. 含 ✅、✨、❌、⚠️、☰☰、全形中文與 SGR 色彩碼經 render(40) 裁切後，
+	// 以 Node 26 internal/util/inspect getStringWidth 實測嚴格 <= 40，且全碼位寬度不低估。
 	t.Run("wide emoji clipping strictly within 40 cols", func(t *testing.T) {
 		out := runNode(t, `
 import http from "node:http";
 import { writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { stripVTControlCharacters } from "node:util";
 import ext, { __ansiDisplayWidth, __clipAnsiLine } from "./extension.ts";
 
-// 獨立寬度驗證：以 stripVTControlCharacters 剝除 SGR 後逐字簇量測終端欄寬。
-function refWidth(raw) {
-  const plain = stripVTControlCharacters(raw);
-  const segs = [...new Intl.Segmenter("en", { granularity: "grapheme" }).segment(plain)].map((s) => s.segment);
-  let total = 0;
-  for (const g of segs) {
-    const cps = [...g].map((c) => c.codePointAt(0));
-    const first = cps[0];
-    if (first < 0x20 || first === 0x7f || (first >= 0x80 && first <= 0x9f)) continue;
-    if (cps.length === 1 && ((first >= 0x0300 && first <= 0x036f) || (first >= 0x200b && first <= 0x200f) || (first >= 0xfe00 && first <= 0xfe0f) || first === 0x20e3)) continue;
-    if (
-      /\p{Extended_Pictographic}/u.test(g) ||
-      cps.includes(0xfe0f) ||
-      (first >= 0x4e00 && first <= 0x9fff) ||
-      (first >= 0xff01 && first <= 0xff60)
-    ) {
-      total += 2;
-    } else {
-      total += 1;
-    }
-  }
-  return total;
+const require = createRequire(import.meta.url);
+const { getStringWidth } = require("internal/util/inspect");
+
+// 全碼位校準檢查：確保 0x0020..0x3FFFF（與 0xE0000..0xE01EF）絕無低估 Node 26 getStringWidth。
+let underestimates = 0;
+for (let cp = 0x0020; cp <= 0x3ffff; cp++) {
+  if (cp >= 0xd800 && cp <= 0xdfff) continue;
+  if (cp >= 0x7f && cp <= 0x9f) continue;
+  const ch = String.fromCodePoint(cp);
+  if (__ansiDisplayWidth(ch) < getStringWidth(ch)) underestimates++;
+}
+for (let cp = 0xe0000; cp <= 0xe01ef; cp++) {
+  const ch = String.fromCodePoint(cp);
+  if (__ansiDisplayWidth(ch) < getStringWidth(ch)) underestimates++;
 }
 
 const sampleLines = [
@@ -974,6 +968,7 @@ const sampleLines = [
   "\x1b[1m" + "a".repeat(39) + "⚠️overflow\x1b[0m",
   "\x1b[38;2;56;189;248m" + "a".repeat(39) + "✅overflow\x1b[0m",
   "\x1b[38;2;229;77;46mcafe\u0301 ✅ ✨ ❌ ⚠️ 1\ufe0f\u20e3 全形中文測試文字再長一點點\x1b[0m",
+  "\x1b[38;2;229;77;46m✅✨⚠️全形" + "a".repeat(28) + "☰☰\x1b[0m",
 ];
 
 const token = "t".repeat(40);
@@ -1011,7 +1006,7 @@ await new Promise((r) => setTimeout(r, 120));
 
 const rendered = widget.render(40);
 const extWidths = rendered.map((l) => __ansiDisplayWidth(l));
-const refWidths = rendered.map((l) => refWidth(l));
+const nodeWidths = rendered.map((l) => getStringWidth(l));
 const allReset = rendered.every((l) => l.endsWith("\x1b[0m"));
 const edgeNoOrphanWarn = !stripVTControlCharacters(rendered[2]).includes("\u26a0");
 const directWidthCheck = {
@@ -1019,16 +1014,19 @@ const directWidthCheck = {
   sparkle: __ansiDisplayWidth("✨"),
   cross: __ansiDisplayWidth("❌"),
   warn: __ansiDisplayWidth("⚠️"),
-  clippedCheck: refWidth(__clipAnsiLine("✅".repeat(25), 40)),
+  trigram: __ansiDisplayWidth("☰"),
+  clippedCheck: getStringWidth(__clipAnsiLine("✅".repeat(25), 40)),
+  clippedRepro: getStringWidth(rendered[5]),
 };
 
 handlers.session_shutdown({}, ctx);
 server.close();
-process.stdout.write(JSON.stringify({ extWidths, refWidths, allReset, edgeNoOrphanWarn, directWidthCheck }));
+process.stdout.write(JSON.stringify({ underestimates, extWidths, nodeWidths, allReset, edgeNoOrphanWarn, directWidthCheck }));
 `)
 		var got struct {
+			Underestimates   int   `json:"underestimates"`
 			ExtWidths        []int `json:"extWidths"`
-			RefWidths        []int `json:"refWidths"`
+			NodeWidths       []int `json:"nodeWidths"`
 			AllReset         bool  `json:"allReset"`
 			EdgeNoOrphanWarn bool  `json:"edgeNoOrphanWarn"`
 			DirectWidthCheck struct {
@@ -1036,22 +1034,27 @@ process.stdout.write(JSON.stringify({ extWidths, refWidths, allReset, edgeNoOrph
 				Sparkle      int `json:"sparkle"`
 				Cross        int `json:"cross"`
 				Warn         int `json:"warn"`
+				Trigram      int `json:"trigram"`
 				ClippedCheck int `json:"clippedCheck"`
+				ClippedRepro int `json:"clippedRepro"`
 			} `json:"directWidthCheck"`
 		}
 		if err := json.Unmarshal([]byte(out), &got); err != nil {
 			t.Fatalf("parse output %q: %v", out, err)
 		}
-		if len(got.ExtWidths) != 5 || len(got.RefWidths) != 5 || !got.AllReset || !got.EdgeNoOrphanWarn {
+		if got.Underestimates != 0 {
+			t.Fatalf("Unicode width scan found %d underestimates vs Node 26 getStringWidth", got.Underestimates)
+		}
+		if len(got.ExtWidths) != 6 || len(got.NodeWidths) != 6 || !got.AllReset || !got.EdgeNoOrphanWarn {
 			t.Fatalf("unexpected render result: %+v", got)
 		}
 		for i := range got.ExtWidths {
-			if got.ExtWidths[i] > 40 || got.RefWidths[i] > 40 {
-				t.Errorf("line %d exceeded 40 cols: ext=%d ref=%d", i, got.ExtWidths[i], got.RefWidths[i])
+			if got.ExtWidths[i] > 40 || got.NodeWidths[i] > 40 {
+				t.Errorf("line %d exceeded 40 cols: ext=%d node=%d", i, got.ExtWidths[i], got.NodeWidths[i])
 			}
 		}
-		if got.DirectWidthCheck.Check != 2 || got.DirectWidthCheck.Sparkle != 2 || got.DirectWidthCheck.Cross != 2 || got.DirectWidthCheck.Warn != 2 || got.DirectWidthCheck.ClippedCheck > 40 {
-			t.Fatalf("direct emoji width check failed: %+v", got.DirectWidthCheck)
+		if got.DirectWidthCheck.Check != 2 || got.DirectWidthCheck.Sparkle != 2 || got.DirectWidthCheck.Cross != 2 || got.DirectWidthCheck.Warn != 2 || got.DirectWidthCheck.Trigram != 2 || got.DirectWidthCheck.ClippedCheck > 40 || got.DirectWidthCheck.ClippedRepro > 40 {
+			t.Fatalf("direct emoji/trigram width check failed: %+v", got.DirectWidthCheck)
 		}
 	})
 
@@ -1150,7 +1153,136 @@ process.stdout.write(JSON.stringify({ caughtAtMs, pollCountAfterMurmur }));
 		}
 	})
 
-	// 6. 收到 murmur 後服務斷線（無論 runtime.json 移除或僅 HTTP 失敗），20 秒後 render(80) 不再顯示過期 murmur。
+	// 5b. 帶著舊 murmur 進入 turn_stop：+0.8s working 切換與 +2.2s 舊 murmur 過期導致 rev++，
+	// 絕不得提早結束 25 秒觀察窗，必須抓到 +8.0s 出現、+12.0s 消失的新 murmur。
+	t.Run("turn_stop keeps watch window across old murmur expiry and catches +8.0s new murmur", func(t *testing.T) {
+		out := runNode(t, `
+import http from "node:http";
+import { writeFileSync } from "node:fs";
+import { mock } from "node:test";
+import ext from "./extension.ts";
+
+const realSetTimeout = globalThis.setTimeout;
+const settleIO = () => new Promise((r) => realSetTimeout(r, 8));
+
+let turnStopAt = 0;
+const token = "t".repeat(40);
+const server = http.createServer((req, res) => {
+  if (req.url === "/v1/health") {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+    return;
+  }
+  if (req.url?.startsWith("/v1/tui-state")) {
+    const now = Date.now();
+    const dt = turnStopAt > 0 ? now - turnStopAt : -1;
+    res.writeHead(200, { "content-type": "application/json" });
+    if (dt < 0) {
+      res.end(JSON.stringify({
+        rev: 1,
+        mood: "calm",
+        working: true,
+        lines: ["\x1b[38;2;125;211;182m上一輪舊碎念\x1b[0m"],
+        bubble: { kind: "murmur", text: "上一輪舊碎念" },
+      }));
+      return;
+    }
+    if (dt < 800) {
+      res.end(JSON.stringify({
+        rev: 1,
+        mood: "calm",
+        working: true,
+        lines: ["\x1b[38;2;125;211;182m上一輪舊碎念\x1b[0m"],
+        bubble: { kind: "murmur", text: "上一輪舊碎念", expires_at: new Date(turnStopAt + 2200).toISOString() },
+      }));
+      return;
+    }
+    if (dt < 2200) {
+      // +0.8s working 結束讓 rev++，此時舊 murmur 仍在畫面上。
+      res.end(JSON.stringify({
+        rev: 2,
+        mood: "calm",
+        working: false,
+        lines: ["\x1b[38;2;125;211;182m上一輪舊碎念\x1b[0m"],
+        bubble: { kind: "murmur", text: "上一輪舊碎念", expires_at: new Date(turnStopAt + 2200).toISOString() },
+      }));
+      return;
+    }
+    if (dt < 8000) {
+      // +2.2s 舊 murmur 過期消失，rev 再次遞增。
+      res.end(JSON.stringify({ rev: 3, mood: "calm", lines: ["\x1b[0m待機\x1b[0m"], bubble: { kind: "" } }));
+      return;
+    }
+    if (dt < 12000) {
+      // +8.0s 新 murmur 出現，+12.0s 消失。
+      res.end(JSON.stringify({
+        rev: 4,
+        mood: "calm",
+        lines: ["\x1b[38;2;125;211;182m本輪新碎念精準捕獲\x1b[0m"],
+        bubble: { kind: "murmur", text: "本輪新碎念精準捕獲", expires_at: new Date(turnStopAt + 12000).toISOString() },
+      }));
+      return;
+    }
+    res.end(JSON.stringify({ rev: 5, mood: "calm", lines: ["\x1b[0m待機\x1b[0m"], bubble: { kind: "" } }));
+    return;
+  }
+  res.writeHead(204);
+  res.end();
+});
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const addr = server.address();
+writeFileSync(process.env.SIDEEYE_RUNTIME, JSON.stringify({ version: 1, addr: "127.0.0.1:" + addr.port, token }), { mode: 0o600 });
+
+mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_700_000_000_000 });
+const handlers = {};
+let widget = null;
+ext({ on(name, fn) { handlers[name] = fn; }, registerCommand() {} });
+const ctx = {
+  mode: "tui",
+  hasUI: true,
+  ui: {
+    setWidget(_id, factory) { if (factory) widget = factory({ requestRender() {} }); },
+    notify() {},
+  },
+};
+
+handlers.session_start({}, ctx);
+await settleIO();
+const hadOldMurmur = widget.render(80).join("\n").includes("上一輪舊碎念");
+
+turnStopAt = Date.now();
+handlers.agent_end({}, ctx);
+await settleIO();
+
+let caughtAtMs = -1;
+for (let elapsed = 0; elapsed < 12000; elapsed += 100) {
+  mock.timers.tick(100);
+  await settleIO();
+  if (widget.render(80).join("\n").includes("本輪新碎念精準捕獲")) {
+    caughtAtMs = Date.now() - turnStopAt;
+    break;
+  }
+}
+
+handlers.session_shutdown({}, ctx);
+mock.timers.reset();
+server.close();
+process.stdout.write(JSON.stringify({ hadOldMurmur, caughtAtMs }));
+`)
+		var got struct {
+			HadOldMurmur bool `json:"hadOldMurmur"`
+			CaughtAtMs   int  `json:"caughtAtMs"`
+		}
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("parse output %q: %v", out, err)
+		}
+		if !got.HadOldMurmur || got.CaughtAtMs < 8000 || got.CaughtAtMs >= 12000 {
+			t.Fatalf("turn_stop after old murmur expiry failed to catch +8.0s new murmur: %+v", got)
+		}
+	})
+
+	// 6. 收到 murmur 後服務斷線（直接 render、hide->show 且首次 HTTP 失敗、以及 session_shutdown->session_start 重掛），
+	// 20 秒後皆絕不得再吐出過期氣泡。
 	t.Run("disconnect clears expired transient murmur cache after 20s", func(t *testing.T) {
 		out := runNode(t, `
 import http from "node:http";
@@ -1161,7 +1293,7 @@ import ext from "./extension.ts";
 const realSetTimeout = globalThis.setTimeout;
 const settleIO = () => new Promise((r) => realSetTimeout(r, 15));
 
-async function runDisconnectCase(removeRuntime) {
+async function runDisconnectCase(modeKind) {
   const token = "t".repeat(40);
   const server = http.createServer((req, res) => {
     if (req.url === "/v1/health") {
@@ -1188,14 +1320,18 @@ async function runDisconnectCase(removeRuntime) {
 
   mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_700_000_000_000 });
   const handlers = {};
+  const commands = {};
   let widget = null;
   let renderRequests = 0;
-  ext({ on(name, fn) { handlers[name] = fn; }, registerCommand() {} });
+  ext({
+    on(name, fn) { handlers[name] = fn; },
+    registerCommand(name, spec) { commands[name] = spec; },
+  });
   const ctx = {
     mode: "tui",
     hasUI: true,
     ui: {
-      setWidget(_id, factory) { if (factory) widget = factory({ requestRender() { renderRequests++; } }); },
+      setWidget(_id, factory) { widget = factory ? factory({ requestRender() { renderRequests++; } }) : null; },
       notify() {},
     },
   };
@@ -1204,9 +1340,15 @@ async function runDisconnectCase(removeRuntime) {
   await settleIO();
   const initialHasMurmur = widget.render(80).join("\n").includes("斷線前碎念");
 
+  if (modeKind === "hide_show") {
+    await commands.sideeye.handler("hide", ctx);
+  } else if (modeKind === "remount") {
+    handlers.session_shutdown({}, ctx);
+  }
+
   // 模擬 sideeye serve 停止。
   await new Promise((r) => server.close(r));
-  if (removeRuntime) {
+  if (modeKind === "unlink") {
     try { unlinkSync(process.env.SIDEEYE_RUNTIME); } catch {}
   }
 
@@ -1214,16 +1356,32 @@ async function runDisconnectCase(removeRuntime) {
     mock.timers.tick(5000);
     await settleIO();
   }
-  const after20s = widget.render(80).join("\n");
+
+  if (modeKind === "hide_show") {
+    const showPromise = commands.sideeye.handler("show", ctx);
+    await settleIO();
+    mock.timers.tick(200);
+    await settleIO();
+    await showPromise;
+  } else if (modeKind === "remount") {
+    handlers.session_start({}, ctx);
+    await settleIO();
+    mock.timers.tick(200);
+    await settleIO();
+  }
+
+  const after20s = widget ? widget.render(80).join("\n") : "";
 
   handlers.session_shutdown({}, ctx);
   mock.timers.reset();
   return { initialHasMurmur, after20sHasMurmur: after20s.includes("斷線前碎念"), renderRequests };
 }
 
-const withUnlink = await runDisconnectCase(true);
-const withoutUnlink = await runDisconnectCase(false);
-process.stdout.write(JSON.stringify({ withUnlink, withoutUnlink }));
+const withUnlink = await runDisconnectCase("unlink");
+const withoutUnlink = await runDisconnectCase("http_fail");
+const hideShow = await runDisconnectCase("hide_show");
+const remount = await runDisconnectCase("remount");
+process.stdout.write(JSON.stringify({ withUnlink, withoutUnlink, hideShow, remount }));
 `)
 		var got struct {
 			WithUnlink struct {
@@ -1236,6 +1394,16 @@ process.stdout.write(JSON.stringify({ withUnlink, withoutUnlink }));
 				After20sHasMurmur bool `json:"after20sHasMurmur"`
 				RenderRequests    int  `json:"renderRequests"`
 			} `json:"withoutUnlink"`
+			HideShow struct {
+				InitialHasMurmur  bool `json:"initialHasMurmur"`
+				After20sHasMurmur bool `json:"after20sHasMurmur"`
+				RenderRequests    int  `json:"renderRequests"`
+			} `json:"hideShow"`
+			Remount struct {
+				InitialHasMurmur  bool `json:"initialHasMurmur"`
+				After20sHasMurmur bool `json:"after20sHasMurmur"`
+				RenderRequests    int  `json:"renderRequests"`
+			} `json:"remount"`
 		}
 		if err := json.Unmarshal([]byte(out), &got); err != nil {
 			t.Fatalf("parse output %q: %v", out, err)
@@ -1245,6 +1413,12 @@ process.stdout.write(JSON.stringify({ withUnlink, withoutUnlink }));
 		}
 		if !got.WithoutUnlink.InitialHasMurmur || got.WithoutUnlink.After20sHasMurmur {
 			t.Fatalf("disconnect without runtime removal failed: %+v", got.WithoutUnlink)
+		}
+		if !got.HideShow.InitialHasMurmur || got.HideShow.After20sHasMurmur {
+			t.Fatalf("disconnect hide->show failed: %+v", got.HideShow)
+		}
+		if !got.Remount.InitialHasMurmur || got.Remount.After20sHasMurmur {
+			t.Fatalf("disconnect remount failed: %+v", got.Remount)
 		}
 	})
 }

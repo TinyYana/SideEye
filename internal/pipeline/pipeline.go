@@ -71,15 +71,17 @@ var ErrStage1Parse = errors.New("stage1_parse_failed")
 // Result 是單次事件處理後的可觀察狀態。Signal 只在通過全部防線且 mood 達 Lv.2 以上時非空。
 // Murmur 只在 turn_stop 無真風險、靈敏度允許且目前沒有未讀提醒時非空，屬於第 1 層輕量存在感，不進風險帳本。
 type Result struct {
-	SessionID  string
-	CWD        string
-	Steps      int64
-	Mood       pet.Mood
-	Signal     *observer.Stage2
-	Murmur     string
-	MurmurMood pet.Mood
-	Downgraded bool
-	Dropped    string
+	SessionID    string
+	CWD          string
+	Steps        int64
+	Mood         pet.Mood
+	AlertGen     uint64
+	UnreadAlerts int
+	Signal       *observer.Stage2
+	Murmur       string
+	MurmurMood   pet.Mood
+	Downgraded   bool
+	Dropped      string
 	// Cause 是模型呼叫失敗或回覆無法解析的原因（Dropped 為 provider、parse、critic 時才有）。
 	// 常駐實例把它寫進 stderr；沒有它，逾時與登入失效都只會表現成「桌寵從來不說話」。
 	Cause error
@@ -109,14 +111,21 @@ type session struct {
 	stopFailedAt int64     // 回合結束補審失敗時的步數；同一段步數上重送的 Stop 不再補審，有新步數才重試。
 	retryAt      time.Time // 模型呼叫失敗後，這個時間點之前不再以步數觸發審查（回合結束的最後一次審查不受限）
 
-	// stateMu 只保護記憶體內快速狀態（mood、退避步距、偏好、忽略旗標、watchlist），絕不跨 I/O 持有，
+	// stateMu 只保護記憶體內快速狀態（mood、未讀告警世代、退避步距、偏好、忽略旗標、watchlist），絕不跨 I/O 持有，
 	// 讓 /v1/feedback 的 Ack 與 SetReviewEvery 在慢速 LLM 呼叫期間也能毫秒級完成。
-	stateMu   sync.Mutex
-	machine   *pet.Machine
-	ignored   bool
-	watchlist []observer.WatchItem
-	every     int64 // 使用者按「忽略」後的動態退避間隔；0 表示用 Config.ReviewEvery
-	prefs     observer.Preferences
+	stateMu      sync.Mutex
+	machine      *pet.Machine
+	alertGen     uint64
+	unreadAlerts map[uint64]unreadAlert
+	ignored      bool
+	watchlist    []observer.WatchItem
+	every        int64 // 使用者按「忽略」後的動態退避間隔；0 表示用 Config.ReviewEvery
+	prefs        observer.Preferences
+}
+
+type unreadAlert struct {
+	mood      pet.Mood
+	expiresAt time.Time
 }
 
 func (s *session) isIgnored() bool {
@@ -155,17 +164,68 @@ func (s *session) setWatchlist(wl []observer.WatchItem) {
 	s.stateMu.Unlock()
 }
 
+func (s *session) pruneUnreadLocked(now time.Time, mood pet.Mood) {
+	if len(s.unreadAlerts) == 0 {
+		return
+	}
+	if mood.Level() < pet.Curious.Level() {
+		clear(s.unreadAlerts)
+		return
+	}
+	for gen, entry := range s.unreadAlerts {
+		if !entry.expiresAt.IsZero() && !now.Before(entry.expiresAt) {
+			delete(s.unreadAlerts, gen)
+		}
+	}
+}
+
 func (s *session) moodAt(now time.Time) pet.Mood {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
-	return s.machine.Tick(now)
+	mood := s.machine.Tick(now)
+	s.pruneUnreadLocked(now, mood)
+	return mood
+}
+
+func (s *session) moodAndUnread(now time.Time) (pet.Mood, int) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	mood := s.machine.Tick(now)
+	s.pruneUnreadLocked(now, mood)
+	return mood, len(s.unreadAlerts)
 }
 
 func (s *session) setMood(next pet.Mood, now time.Time) (bool, pet.Mood) {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
 	shown := s.machine.Set(next, now)
-	return shown, s.machine.Tick(now)
+	mood := s.machine.Tick(now)
+	s.pruneUnreadLocked(now, mood)
+	return shown, mood
+}
+
+func (s *session) recordSignal(next pet.Mood, now time.Time) (bool, pet.Mood, uint64, int) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	shown := s.machine.Set(next, now)
+	mood := s.machine.Tick(now)
+	var gen uint64
+	if shown && next.Level() >= pet.Curious.Level() {
+		s.alertGen++
+		gen = s.alertGen
+		if s.unreadAlerts == nil {
+			s.unreadAlerts = map[uint64]unreadAlert{}
+		}
+		var exp time.Time
+		if next == pet.Curious {
+			if at, ok := s.machine.NextChange(); ok {
+				exp = at
+			}
+		}
+		s.unreadAlerts[gen] = unreadAlert{mood: next, expiresAt: exp}
+	}
+	s.pruneUnreadLocked(now, mood)
+	return shown, mood, gen, len(s.unreadAlerts)
 }
 
 // New 建立 pipeline，補上預設值。store 為必填。
@@ -438,21 +498,21 @@ func (p *Pipeline) stage2(ctx context.Context, s *session, reason string) (Resul
 		// 沒審成就不能算審過：把這一段步數還回去，等退避時間過後或回合結束再審。
 		s.lastReview, s.retryAt = prev, p.cfg.Now().Add(ProviderRetryBackoff)
 		res.Dropped, res.Cause = "provider", err
-		res.Mood = s.moodAt(p.cfg.Now())
+		res.Mood, res.UnreadAlerts = s.moodAndUnread(p.cfg.Now())
 		return res, nil
 	}
 	sig, err := observer.ParseStage2([]byte(resp.Text))
 	if err != nil {
 		s.lastReview, s.retryAt = prev, p.cfg.Now().Add(ProviderRetryBackoff)
 		res.Dropped, res.Cause = "parse", err
-		res.Mood = s.moodAt(p.cfg.Now())
+		res.Mood, res.UnreadAlerts = s.moodAndUnread(p.cfg.Now())
 		return res, nil
 	}
 	if sig.Status == observer.StatusSilent {
 		res.Dropped = "silent"
 		now := p.cfg.Now()
-		curMood := s.moodAt(now)
-		res.Mood = curMood
+		curMood, unread := s.moodAndUnread(now)
+		res.Mood, res.UnreadAlerts = curMood, unread
 		// 第 1 層輕量存在感：只在回合結束、無未讀提醒、且靈敏度非克制時吐出角色點評；
 		// 不改變 Dropped（仍為 silent）、不設 Signal、不改 mood，確保 sideeye eval 精準度不退化。
 		if reason == "turn_stop" && sig.Murmur != "" && s.getPrefs().AllowsMurmur() && curMood.Level() < pet.Curious.Level() {
@@ -470,13 +530,13 @@ func (p *Pipeline) stage2(ctx context.Context, s *session, reason string) (Resul
 	prefs = s.getPrefs()
 	if err := p.cfg.Gate.CheckWithCooldown(s.id, sig, src, prefs.CooldownFor(p.cfg.Gate.Cooldown)); err != nil {
 		res.Dropped = dropReason(err)
-		res.Mood = s.moodAt(p.cfg.Now())
+		res.Mood, res.UnreadAlerts = s.moodAndUnread(p.cfg.Now())
 		return res, nil
 	}
 	// 靈敏度只在確定性閘門之後收斂，不繞過逐字證據、過期與 Critic
 	if !prefs.AllowsSignal(sig) {
 		res.Dropped = "sensitivity"
-		res.Mood = s.moodAt(p.cfg.Now())
+		res.Mood, res.UnreadAlerts = s.moodAndUnread(p.cfg.Now())
 		return res, nil
 	}
 	criticCtx, criticCancel := context.WithTimeout(ctx, p.cfg.CriticTimeout)
@@ -484,24 +544,27 @@ func (p *Pipeline) stage2(ctx context.Context, s *session, reason string) (Resul
 	criticCancel()
 	if err != nil {
 		res.Dropped, res.Cause = "critic", err
-		res.Mood = s.moodAt(p.cfg.Now())
+		res.Mood, res.UnreadAlerts = s.moodAndUnread(p.cfg.Now())
 		return res, nil
 	}
 	now := p.cfg.Now()
 	switch verdict.Decide() {
 	case observer.CriticDrop:
 		res.Dropped = "critic"
-		res.Mood = s.moodAt(now)
+		res.Mood, res.UnreadAlerts = s.moodAndUnread(now)
 	case observer.CriticDowngrade:
-		_, res.Mood = s.setMood(pet.SideEye, now)
+		_, _ = s.setMood(pet.SideEye, now)
+		res.Mood, res.UnreadAlerts = s.moodAndUnread(now)
 		p.cfg.Gate.Mark(s.id, sig)
 		res.Downgraded = true
 	case observer.CriticPass:
-		shown, mood := s.setMood(sig.Mood, now)
+		shown, mood, gen, unread := s.recordSignal(sig.Mood, now)
 		res.Mood = mood
+		res.UnreadAlerts = unread
 		p.cfg.Gate.Mark(s.id, sig)
 		if shown && sig.Mood.Level() >= pet.Curious.Level() {
 			res.Signal = sig
+			res.AlertGen = gen
 		}
 	}
 	return res, nil
@@ -547,16 +610,20 @@ func (p *Pipeline) shouldReviewOnStop(s *session) bool {
 }
 
 func (p *Pipeline) result(s *session) Result {
+	now := p.cfg.Now()
 	s.stateMu.Lock()
-	mood := s.machine.Tick(p.cfg.Now())
+	mood := s.machine.Tick(now)
+	s.pruneUnreadLocked(now, mood)
+	unread := len(s.unreadAlerts)
 	ignored := s.ignored
 	s.stateMu.Unlock()
 	return Result{
-		SessionID: s.id,
-		CWD:       s.cwd,
-		Steps:     int64(len(s.steps)),
-		Mood:      mood,
-		Ignored:   ignored,
+		SessionID:    s.id,
+		CWD:          s.cwd,
+		Steps:        int64(len(s.steps)),
+		Mood:         mood,
+		UnreadAlerts: unread,
+		Ignored:      ignored,
 	}
 }
 
@@ -610,6 +677,18 @@ func removeResolved(watchlist []observer.WatchItem, ids []string) []observer.Wat
 	return out
 }
 
+// UnreadAlerts 回傳某個 session 目前尚未被確認且仍活躍的告警數；session 不存在時為 0。
+func (p *Pipeline) UnreadAlerts(sessionID string) int {
+	p.mu.Lock()
+	s := p.sessions[sessionID]
+	p.mu.Unlock()
+	if s == nil {
+		return 0
+	}
+	_, unread := s.moodAndUnread(p.cfg.Now())
+	return unread
+}
+
 // Ack 表示使用者看過這個 session 的提示（點開卡片或按任一回饋），mood 回到 Lv.0。
 // 只取得輕量 stateMu，在慢速 LLM 審查進行中也能立即完成，不造成 /v1/feedback 逾時。
 func (p *Pipeline) Ack(sessionID string) {
@@ -621,7 +700,36 @@ func (p *Pipeline) Ack(sessionID string) {
 	}
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
+	clear(s.unreadAlerts)
 	s.machine.Ack(p.cfg.Now())
+}
+
+// AckAlert 依告警世代確認已讀：只清除世代 <= gen 的未讀告警，若同 session 已有更新世代的未讀告警，
+// 保持目前 mood 與 UnreadAlerts > 0，絕不讓舊卡遲到的回饋透過後續 tool_step 誤清剛冒出的新告警。
+func (p *Pipeline) AckAlert(sessionID string, gen uint64) {
+	if gen == 0 {
+		p.Ack(sessionID)
+		return
+	}
+	p.mu.Lock()
+	s := p.sessions[sessionID]
+	p.mu.Unlock()
+	if s == nil {
+		return
+	}
+	now := p.cfg.Now()
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	mood := s.machine.Tick(now)
+	s.pruneUnreadLocked(now, mood)
+	for g := range s.unreadAlerts {
+		if g <= gen {
+			delete(s.unreadAlerts, g)
+		}
+	}
+	if len(s.unreadAlerts) == 0 {
+		s.machine.Ack(now)
+	}
 }
 
 // SetReviewEvery 設定某個 session 的 Stage 2 步數間隔（使用者按「忽略」後的 6、10、16 步退避）。

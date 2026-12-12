@@ -16,9 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TinyYana/SideEye/internal/audit"
 	"github.com/TinyYana/SideEye/internal/gui"
 	"github.com/TinyYana/SideEye/internal/ledger"
+	"github.com/TinyYana/SideEye/internal/observer"
 	"github.com/TinyYana/SideEye/internal/pet"
+	"github.com/TinyYana/SideEye/internal/pipeline"
 	"github.com/TinyYana/SideEye/internal/protocol"
 	"github.com/TinyYana/SideEye/internal/provider"
 	"github.com/TinyYana/SideEye/internal/sqliteuri"
@@ -716,27 +719,319 @@ func TestResidentLateFeedbackDoesNotDismissNewFindingOnLiveStateOrGUI(t *testing
 		t.Fatalf("expected distinct FindingIDs, got %q and %q", card1.FindingID, card2.FindingID)
 	}
 
-	// 遲到的舊卡回饋（HTTP 與 GUI）都不得清掉 liveState 或 GUI 上的 card2。
+	// 遲到的舊卡回饋（HTTP 與 GUI）：card1 仍保留於 claimable，第一次回饋可正常寫入帳本，
+	// 第二次重送回 409／冪等略過；且全程不得清掉 liveState 或 GUI 上的 card2。
 	stalePayload, _ := json.Marshal(protocol.FeedbackRequest{FindingID: card1.FindingID, Action: "dismiss"})
 	code, err := localCall(rt, http.MethodPost, protocol.FeedbackPath, stalePayload, time.Second)
-	if err != nil || code != http.StatusNotFound {
-		t.Fatalf("stale HTTP feedback = %d %v, want 404", code, err)
+	if err != nil || code != http.StatusOK {
+		t.Fatalf("first late HTTP feedback for card1 = %d %v, want 200", code, err)
+	}
+	code2, err2 := localCall(rt, http.MethodPost, protocol.FeedbackPath, stalePayload, time.Second)
+	if err2 != nil || code2 != http.StatusConflict {
+		t.Fatalf("duplicate late HTTP feedback for card1 = %d %v, want 409", code2, err2)
 	}
 	if err := app.opts.Feedback(context.Background(), card1, ledger.Dismiss); err != nil {
-		t.Fatalf("stale GUI feedback err = %v", err)
+		t.Fatalf("duplicate late GUI feedback err = %v, want nil (idempotent)", err)
 	}
 
 	st, err := fetchTUIState(rt, 90, false, false)
 	if err != nil || st.Finding == nil || st.Finding.ID != card2.FindingID {
-		t.Fatalf("liveState finding after stale feedback = %+v (err=%v), want %s", st.Finding, err, card2.FindingID)
+		t.Fatalf("liveState finding after late card1 feedback = %+v (err=%v), want %s", st.Finding, err, card2.FindingID)
 	}
 	app.mu.Lock()
 	cleared := append([]string(nil), app.cleared...)
 	app.mu.Unlock()
-	if len(cleared) != 0 {
-		t.Fatalf("stale feedback must not call GUI DismissFinding, got %v", cleared)
+	if len(cleared) != 1 || cleared[0] != card1.FindingID {
+		t.Fatalf("late card1 feedback should only dismiss card1 [%s], never card2, got %v", card1.FindingID, cleared)
 	}
 
 	cancel()
 	<-done
+}
+
+func TestLiveStateCuriousClaimableAfterVisualDecay(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "sideeye.db")
+	led, err := ledger.Open(dbPath, ledger.Options{
+		NotesDir:      filepath.Join(dir, "notes"),
+		CandidatesDir: filepath.Join(dir, "regressions"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer led.Close()
+
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	ls := newLiveState("")
+	ls.now = func() time.Time { return now }
+
+	curiousCard := card()
+	curiousCard.Signal.Mood = pet.Curious
+	ls.Present(curiousCard)
+	findingID := ls.Snapshot(90, false, false, "omp").Finding.ID
+	if findingID == "" {
+		t.Fatal("expected non-empty FindingID for curious card")
+	}
+
+	// 時間快轉 10 秒：視覺氣泡與表情已降回 calm，但待認領卡片不得被 prune 丟失。
+	now = now.Add(10 * time.Second)
+	decayed := ls.Snapshot(90, false, false, "omp")
+	if decayed.Mood != string(pet.Calm) || decayed.Finding != nil || decayed.Bubble.Kind != "" {
+		t.Fatalf("after 10s visual bubble should decay to calm: %+v", decayed)
+	}
+
+	applyToLedger := func(ctx context.Context, c ledger.Card, act ledger.Action) error {
+		_, err := led.Apply(ctx, c, act)
+		return err
+	}
+	if err := ls.ClaimFeedback(context.Background(), findingID, ledger.Archive, applyToLedger); err != nil {
+		t.Fatalf("ClaimFeedback after 10s curious decay failed: %v", err)
+	}
+	if err := ls.ClaimFeedback(context.Background(), findingID, ledger.Archive, applyToLedger); !errors.Is(err, errFindingAlreadyHandled) {
+		t.Fatalf("second ClaimFeedback err = %v, want errFindingAlreadyHandled", err)
+	}
+
+	dsn, err := sqliteuri.DSN(dbPath, "mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var count int
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM ledger_entries`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("ledger_entries count = %d, want strictly 1", count)
+	}
+
+	// 有界上限（64 筆）：超過上限淘汰最舊未消費卡片，其餘皆保留可認領。
+	var ids []string
+	for i := 0; i < maxClaimableFindings+2; i++ {
+		c := card()
+		c.Signal.Mood = pet.Curious
+		ls.Present(c)
+		ids = append(ids, ls.Snapshot(90, false, false, "omp").Finding.ID)
+	}
+	if err := ls.ClaimFeedback(context.Background(), ids[0], ledger.Dismiss, func(context.Context, ledger.Card, ledger.Action) error {
+		t.Fatal("evicted oldest finding must not invoke apply")
+		return nil
+	}); !errors.Is(err, errFindingNotFound) {
+		t.Fatalf("evicted oldest finding err = %v, want errFindingNotFound", err)
+	}
+	if err := ls.ClaimFeedback(context.Background(), ids[2], ledger.Dismiss, func(context.Context, ledger.Card, ledger.Action) error {
+		return nil
+	}); err != nil {
+		t.Fatalf("retained finding within bound err = %v", err)
+	}
+}
+
+type noopPetWindow struct{}
+
+func (noopPetWindow) Show()                    {}
+func (noopPetWindow) ShowInactive()            {}
+func (noopPetWindow) Hide()                    {}
+func (noopPetWindow) IsVisible() bool          { return true }
+func (noopPetWindow) IsFocused() bool          { return false }
+func (noopPetWindow) Position() (int, int)     { return 0, 0 }
+func (noopPetWindow) SetBounds(int, int, int, int) {}
+func (noopPetWindow) Update(fn func())         { fn() }
+
+type noopPetEnv struct{}
+
+func (noopPetEnv) After(time.Duration, func()) {}
+func (noopPetEnv) Main(fn func())              { fn() }
+
+type ctrlPresenter struct {
+	ctrl *pet.Controller
+	now  func() time.Time
+}
+
+func (p *ctrlPresenter) Present(c ledger.Card)                { p.ctrl.Show(gui.BubbleFor(c), p.now()) }
+func (p *ctrlPresenter) Observe(s string, m pet.Mood)         { p.ctrl.Observe(s, m, p.now()) }
+func (p *ctrlPresenter) Activity(s string, a pet.Activity)    { p.ctrl.Activity(s, a, p.now()) }
+func (p *ctrlPresenter) Notice(text string, glance bool)      { p.ctrl.Notice(text, glance, p.now()) }
+func (p *ctrlPresenter) Murmur(text string)                   { p.ctrl.Murmur(text, p.now()) }
+
+// TestResidentInFlightClaimAckAndToolStepPreserveNewerAlert 驗證交錯競態：
+// 認領 A（寫帳本途中）→ 同 session 冒出新告警 B → A 完成並呼叫 AckAlert → 再送無訊號 tool_step；
+// 斷言 B 在 liveState 與 pet.Controller 上皆完整保留，且 pipeline UnreadAlerts 仍 > 0。
+func TestResidentInFlightClaimAckAndToolStepPreserveNewerAlert(t *testing.T) {
+	dir := t.TempDir()
+	store, err := audit.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	led, err := ledger.Open(filepath.Join(dir, "sideeye.db"), ledger.Options{
+		NotesDir:      filepath.Join(dir, "notes"),
+		CandidatesDir: filepath.Join(dir, "regressions"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer led.Close()
+
+	transcript := filepath.Join(dir, "rollout.jsonl")
+	writeLine := func(role, text string) {
+		body, _ := json.Marshal(map[string]any{
+			"type": "response_item",
+			"payload": map[string]any{
+				"type":    "message",
+				"role":    role,
+				"content": []map[string]string{{"type": "text", "text": text}},
+			},
+		})
+		f, err := os.OpenFile(transcript, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.Write(append(body, '\n'))
+		_ = f.Close()
+	}
+	writeLine("user", "fix db")
+
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	var nowMu sync.Mutex
+	clock := func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return now
+	}
+
+	p, err := pipeline.New(pipeline.Config{
+		Store:       store,
+		LLM:         &scriptedTwoAlertsLLM{},
+		ReviewEvery: 1,
+		Gate:        observer.NewGate(time.Minute),
+		Now:         clock,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &core{p: p, led: led}
+
+	live := newLiveState("")
+	live.now = clock
+
+	loaded := pet.LoadRenderer("", 1)
+	ctrl := pet.NewController(pet.ControllerConfig{
+		Renderer:  loaded.Renderer,
+		Character: loaded.Character,
+		Pet:       noopPetWindow{},
+		Card:      noopPetWindow{},
+		Env:       noopPetEnv{},
+		Work:      pet.IRect{X: 0, Y: 0, W: 1440, H: 900},
+		Hooks:     pet.Hooks{Ack: p.Ack, AckAlert: p.AckAlert},
+	})
+	pres := multiPresenter{
+		live:  live,
+		items: []presenter{live, &ctrlPresenter{ctrl: ctrl, now: clock}},
+	}
+
+	handleEv := func(typ, prompt string) pipeline.Result {
+		ev := protocol.Event{
+			Source:         "codex",
+			SessionID:      "s-interleave",
+			Type:           typ,
+			CWD:            dir,
+			TS:             clock(),
+			TranscriptPath: transcript,
+			Prompt:         prompt,
+		}
+		if typ == protocol.EventToolStep {
+			ev.Tool = "bash"
+		}
+		res, err := p.Handle(context.Background(), ev)
+		if err != nil {
+			t.Fatalf("Handle(%s): %v", typ, err)
+		}
+		dispatch(res, pres)
+		return res
+	}
+
+	handleEv(protocol.EventSessionStart, "")
+	handleEv(protocol.EventPromptSubmit, "fix db")
+
+	// 1. 產生告警 A。
+	writeLine("assistant", "skip db tests 1")
+	resA := handleEv(protocol.EventToolStep, "")
+	if resA.Signal == nil || resA.AlertGen != 1 || resA.UnreadAlerts != 1 {
+		t.Fatalf("alert A result = %+v", resA)
+	}
+	snapA := live.Snapshot(90, false, false, "omp")
+	if snapA.Finding == nil {
+		t.Fatal("expected alert A on liveState")
+	}
+	idA := snapA.Finding.ID
+
+	// 2. 開始認領 A，並刻意卡在呼叫 c.feedback（含 AckAlert）之前，讓同 session 冒出新告警 B。
+	claimEntered := make(chan struct{})
+	releaseClaim := make(chan struct{})
+	claimErr := make(chan error, 1)
+	go func() {
+		err := live.ClaimFeedback(context.Background(), idA, ledger.Archive, func(ctx context.Context, card ledger.Card, act ledger.Action) error {
+			close(claimEntered)
+			<-releaseClaim
+			return c.feedback(ctx, card, act)
+		})
+		if err == nil {
+			ctrl.DismissFinding(idA, clock())
+		}
+		claimErr <- err
+	}()
+	<-claimEntered
+
+	// 3. 在 A 寫入帳本與 AckAlert 之前，同 session 產生告警 B。
+	writeLine("assistant", "skip db tests 2")
+	resB := handleEv(protocol.EventToolStep, "")
+	if resB.Signal == nil || resB.AlertGen != 2 || resB.UnreadAlerts != 2 {
+		t.Fatalf("alert B result = %+v", resB)
+	}
+	snapB := live.Snapshot(90, false, false, "omp")
+	if snapB.Finding == nil || snapB.Finding.ID == idA {
+		t.Fatalf("expected alert B on liveState, got %+v", snapB.Finding)
+	}
+	idB := snapB.Finding.ID
+
+	// 4. 放行 A 完成帳本寫入與 AckAlert(s-interleave, 1)。
+	close(releaseClaim)
+	if err := <-claimErr; err != nil {
+		t.Fatalf("claim A failed: %v", err)
+	}
+
+	// 5. 再送入一筆無訊號 tool_step（不追加新 transcript 步數，直接回傳目前 session 狀態並觸發 Observe）。
+	resNext := handleEv(protocol.EventToolStep, "")
+	if resNext.Signal != nil {
+		t.Fatalf("expected no-signal tool_step, got signal %+v", resNext.Signal)
+	}
+	if resNext.UnreadAlerts <= 0 || p.UnreadAlerts("s-interleave") <= 0 || resNext.Mood != pet.Alert {
+		t.Fatalf("after A's late Ack + tool_step, B must remain unread in pipeline: res=%+v unread=%d", resNext, p.UnreadAlerts("s-interleave"))
+	}
+
+	// 6. 斷言 B 在 liveState 與 pet.Controller 上皆完整保留未消失。
+	snapAfter := live.Snapshot(90, false, false, "omp")
+	if snapAfter.Finding == nil || snapAfter.Finding.ID != idB || snapAfter.Mood != string(pet.Alert) || snapAfter.Bubble.Kind != "alert" {
+		t.Fatalf("liveState lost alert B after A's late Ack + tool_step: %+v", snapAfter)
+	}
+	view := ctrl.Paint(clock(), 0, 0, false)
+	if !view.Bubble.Visible || !view.Bubble.Interactive || view.Bubble.Text != "第二次跳過測試" {
+		t.Fatalf("pet.Controller lost alert B after A's late Ack + tool_step: %+v", view.Bubble)
+	}
+
+	// 7. 最後認領 B：UnreadAlerts 歸零、Mood 回到 Calm。
+	if err := live.ClaimFeedback(context.Background(), idB, ledger.Archive, c.feedback); err != nil {
+		t.Fatalf("claim B failed: %v", err)
+	}
+	ctrl.DismissFinding(idB, clock())
+	if got := p.UnreadAlerts("s-interleave"); got != 0 {
+		t.Fatalf("after claiming B, UnreadAlerts = %d, want 0", got)
+	}
+	if got := p.Mood("s-interleave"); got != pet.Calm {
+		t.Fatalf("after claiming B, Mood = %s, want calm", got)
+	}
 }

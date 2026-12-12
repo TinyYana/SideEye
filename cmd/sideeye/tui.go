@@ -267,6 +267,13 @@ func runTUI(ctx context.Context, o tuiOpts, stdin io.Reader, stdout, stderr io.W
 	}
 
 	var cur protocol.TUIState
+	var openFinding *protocol.FindingSummary
+	activeFinding := func() *protocol.FindingSummary {
+		if screen.expanded && openFinding != nil {
+			return openFinding
+		}
+		return cur.Finding
+	}
 	lastRendered := ""
 	cols, rows := readSize()
 	blinkUntil := time.Time{}
@@ -301,15 +308,20 @@ func runTUI(ctx context.Context, o tuiOpts, stdin io.Reader, stdout, stderr io.W
 		if err == nil {
 			screen.disconnected = false
 			cur = st
-			if cur.Finding == nil {
+			if cur.Finding == nil && openFinding == nil {
 				screen.expanded = false
 			}
 		} else {
 			screen.disconnected = true
 			screen.expanded = false
+			openFinding = nil
 			cur = protocol.TUIState{}
 		}
-		frame := renderTUIScreen(cur, cols, rows, screen)
+		viewState := cur
+		if screen.expanded && openFinding != nil {
+			viewState.Finding = openFinding
+		}
+		frame := renderTUIScreen(viewState, cols, rows, screen)
 		if force || frame != lastRendered {
 			lastRendered = frame
 			_, _ = io.WriteString(stdout, frame)
@@ -337,13 +349,20 @@ func runTUI(ctx context.Context, o tuiOpts, stdin io.Reader, stdout, stderr io.W
 			case 'q', 'Q', 0x03:
 				return 0
 			case '\r', '\n', ' ':
-				if cur.Finding != nil {
-					screen.expanded = !screen.expanded
+				if screen.expanded {
+					screen.expanded = false
+					openFinding = nil
+					refresh(true)
+				} else if cur.Finding != nil {
+					cp := *cur.Finding
+					openFinding = &cp
+					screen.expanded = true
 					refresh(true)
 				}
 			case 0x1b:
 				if screen.expanded {
 					screen.expanded = false
+					openFinding = nil
 					refresh(true)
 				}
 			case 'c', 'C':
@@ -362,37 +381,46 @@ func runTUI(ctx context.Context, o tuiOpts, stdin io.Reader, stdout, stderr io.W
 				}
 				refresh(true)
 			case '1', 'a', 'A':
-				handleTUIFeedback(rt, cur.Finding, "archive", "已歸檔並匯出筆記", &screen, setToast)
+				if handleTUIFeedback(rt, activeFinding(), "archive", "已歸檔並匯出筆記", &screen, setToast) {
+					openFinding = nil
+				}
 				refresh(true)
 			case '2', 'i', 'I':
-				handleTUIFeedback(rt, cur.Finding, "dismiss", "已忽略，之後放寬審查間隔", &screen, setToast)
+				if handleTUIFeedback(rt, activeFinding(), "dismiss", "已忽略，之後放寬審查間隔", &screen, setToast) {
+					openFinding = nil
+				}
 				refresh(true)
 			case '3', 'k', 'K':
-				handleTUIFeedback(rt, cur.Finding, "knew_this", "已加入抑噪名單，之後不再提醒這題", &screen, setToast)
+				if handleTUIFeedback(rt, activeFinding(), "knew_this", "已加入抑噪名單，之後不再提醒這題", &screen, setToast) {
+					openFinding = nil
+				}
 				refresh(true)
 			case '4', 'f', 'F':
-				handleTUIFeedback(rt, cur.Finding, "false_positive", "已記錄為誤報回歸樣本", &screen, setToast)
+				if handleTUIFeedback(rt, activeFinding(), "false_positive", "已記錄為誤報回歸樣本", &screen, setToast) {
+					openFinding = nil
+				}
 				refresh(true)
 			}
 		}
 	}
 }
 
-func handleTUIFeedback(rt protocol.Runtime, finding *protocol.FindingSummary, action, okMsg string, screen *tuiScreenState, setToast func(string, bool)) {
+func handleTUIFeedback(rt protocol.Runtime, finding *protocol.FindingSummary, action, okMsg string, screen *tuiScreenState, setToast func(string, bool)) bool {
 	if finding == nil {
-		return
+		return false
 	}
 	if err := submitTUIFeedback(rt, finding.ID, action); err != nil {
 		if errors.Is(err, errFeedbackStale) {
 			screen.expanded = false
 			setToast("此告警已處理或已過期，已重新同步", false)
-			return
+			return true
 		}
 		setToast("回饋寫入失敗，請稍後再試", true)
-		return
+		return false
 	}
 	screen.expanded = false
 	setToast(okMsg, false)
+	return true
 }
 
 // renderTUIScreen 將狀態快照與展開證據卡排版為無閃爍整頁 ANSI 畫面（嚴格符合 cols × rows，不折行、不捲屏）。
