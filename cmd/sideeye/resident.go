@@ -111,6 +111,7 @@ func sourceName(source string) string {
 // guiApp 是 *gui.App 的最小介面，測試換成假實作，不開任何視窗。
 type guiApp interface {
 	presenter
+	ClearFinding(sessionID, topicKey string)
 	Run() error
 	Quit()
 }
@@ -320,12 +321,28 @@ func residentRun(ctx context.Context, o residentOpts, stderr io.Writer) int {
 		live.ClearFinding(card.SessionID, card.Signal.TopicKey)
 		return nil
 	}
+	var inner presenter = logPresenter{stderr}
+	var app guiApp
+	if o.gui {
+		loaded := pet.LoadRenderer(o.character, uint64(time.Now().UnixNano()))
+		app = newGUI(gui.Options{Loaded: loaded, Feedback: feedbackFn, Ack: p.Ack, Log: stderr})
+		inner = app
+	}
+	httpFeedbackFn := func(ctx context.Context, card ledger.Card, act ledger.Action) error {
+		if err := c.feedback(ctx, card, act); err != nil {
+			return err
+		}
+		if app != nil {
+			app.ClearFinding(card.SessionID, card.Signal.TopicKey)
+		}
+		return nil
+	}
 
 	s, err := server.Start(server.Options{
 		RuntimePath:     o.runtimePath,
 		SocketPath:      o.socket,
 		TUIStateHandler: live.handleTUIState,
-		FeedbackHandler: live.handleFeedback(c.feedback),
+		FeedbackHandler: live.handleFeedback(httpFeedbackFn),
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "sideeye %s: %v\n", name, err)
@@ -336,13 +353,6 @@ func residentRun(ctx context.Context, o residentOpts, stderr io.Writer) int {
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var inner presenter = logPresenter{stderr}
-	var app guiApp
-	if o.gui {
-		loaded := pet.LoadRenderer(o.character, uint64(time.Now().UnixNano()))
-		app = newGUI(gui.Options{Loaded: loaded, Feedback: feedbackFn, Ack: p.Ack, Log: stderr})
-		inner = app
-	}
 	pres := multiPresenter{items: []presenter{live, inner}}
 	if o.gui {
 		pres.Notice(noticeStartup, false)

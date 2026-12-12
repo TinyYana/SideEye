@@ -77,7 +77,7 @@ func (p *Pack) RenderWidget(opts WidgetOptions) (lines []string, usedCompact boo
 	var leftW int
 	var leftTop int
 
-	if opts.Bubble.Kind != "" && strings.TrimSpace(opts.Bubble.Text) != "" {
+	if opts.Bubble.Kind != "" && strings.TrimSpace(SanitizeTerminalText(opts.Bubble.Text)) != "" {
 		if availLeft < 24 {
 			return renderCompactWidget(cols, opts), true
 		}
@@ -251,7 +251,8 @@ func alertBadge(b WidgetBubble) string {
 func buildBubbleBox(b WidgetBubble, hint string, maxBoxW int) ([]string, int) {
 	border := bubbleBorderColor(b)
 	innerMax := max(12, maxBoxW-4) // 2 邊框 + 2 內距
-	bodyLines := wrapText(strings.TrimSpace(b.Text), innerMax)
+	cleanText := strings.TrimSpace(SanitizeTerminalText(b.Text))
+	bodyLines := wrapText(cleanText, innerMax)
 	if len(bodyLines) == 0 {
 		bodyLines = []string{""}
 	}
@@ -260,8 +261,9 @@ func buildBubbleBox(b WidgetBubble, hint string, maxBoxW int) ([]string, int) {
 	}
 
 	var hintLines []string
-	if b.Kind == "alert" && strings.TrimSpace(hint) != "" {
-		hintLines = wrapText(strings.TrimSpace(hint), innerMax)
+	cleanHint := strings.TrimSpace(SanitizeTerminalText(hint))
+	if b.Kind == "alert" && cleanHint != "" {
+		hintLines = wrapText(cleanHint, innerMax)
 		if len(hintLines) > 2 {
 			hintLines = hintLines[:2]
 		}
@@ -353,8 +355,9 @@ func renderCompactWidget(cols int, opts WidgetOptions) []string {
 		msg = "旁聽回合中…"
 		msgStyle = ansiSoftInk
 	}
-	if opts.Bubble.Kind != "" && strings.TrimSpace(opts.Bubble.Text) != "" {
-		msg = strings.TrimSpace(opts.Bubble.Text)
+	cleanBubble := strings.TrimSpace(SanitizeTerminalLine(opts.Bubble.Text))
+	if opts.Bubble.Kind != "" && cleanBubble != "" {
+		msg = cleanBubble
 		if opts.Bubble.Kind == "alert" {
 			msg = alertBadge(opts.Bubble) + " " + msg
 			msgStyle = ansiBold + ansiInk
@@ -362,10 +365,11 @@ func renderCompactWidget(cols int, opts WidgetOptions) []string {
 			msgStyle = ansiInk
 		}
 	}
-	line1 := ansiSlateDark + "SideEye " + ansiReset + faceColor + face + ansiReset + " " + msgStyle + truncateWidth(msg, avail) + ansiReset
-	if opts.Bubble.Kind == "alert" && strings.TrimSpace(opts.AlertHint) != "" {
-		hint := truncateWidth(strings.TrimSpace(opts.AlertHint), max(8, cols-2))
-		line2 := "  " + ansiSlate + hint + ansiReset
+	line1 := ClipANSI(ansiSlateDark+"SideEye "+ansiReset+faceColor+face+ansiReset+" "+msgStyle+truncateWidth(msg, avail)+ansiReset, cols)
+	cleanHint := strings.TrimSpace(SanitizeTerminalLine(opts.AlertHint))
+	if opts.Bubble.Kind == "alert" && cleanHint != "" {
+		hint := truncateWidth(cleanHint, max(8, cols-2))
+		line2 := ClipANSI("  "+ansiSlate+hint+ansiReset, cols)
 		return []string{line1, line2}
 	}
 	return []string{line1}
@@ -399,16 +403,16 @@ func RenderDetailCard(data DetailCardData, cols int) []string {
 		out = append(out, border+"│ "+strings.Repeat(" ", innerW)+" │"+ansiReset)
 	}
 
-	for _, l := range wrapText(strings.TrimSpace(data.Title), innerW) {
+	for _, l := range wrapText(strings.TrimSpace(SanitizeTerminalText(data.Title)), innerW) {
 		writeRow(ansiBold+ansiInk, l)
 	}
-	if exp := strings.TrimSpace(data.Explain); exp != "" {
+	if exp := strings.TrimSpace(SanitizeTerminalText(data.Explain)); exp != "" {
 		writeBlank()
 		for _, l := range wrapText(exp, innerW) {
 			writeRow(ansiSoftInk, l)
 		}
 	}
-	if v := strings.TrimSpace(data.VerifyAction); v != "" {
+	if v := strings.TrimSpace(SanitizeTerminalText(data.VerifyAction)); v != "" {
 		writeBlank()
 		writeRow(ansiCyan+ansiBold, "怎麼查證")
 		for _, l := range wrapText(v, innerW) {
@@ -419,11 +423,11 @@ func RenderDetailCard(data DetailCardData, cols int) []string {
 		writeBlank()
 		writeRow(ansiSlate+ansiBold, "逐字證據")
 		for _, ev := range data.Evidence {
-			ref := strings.TrimSpace(ev.Ref)
+			ref := strings.TrimSpace(SanitizeTerminalLine(ev.Ref))
 			if ref != "" {
 				writeRow(ansiMint, "  ["+truncateWidth(ref, max(4, innerW-4))+"]")
 			}
-			for _, l := range wrapText(strings.TrimSpace(ev.Quote), max(8, innerW-4)) {
+			for _, l := range wrapText(strings.TrimSpace(SanitizeTerminalText(ev.Quote)), max(8, innerW-4)) {
 				writeRow(ansiSoftInk, "  "+l)
 			}
 		}
@@ -446,23 +450,26 @@ func attributionLabel(attr string) string {
 	case "shared":
 		return "雙方共同決定"
 	default:
-		return attr
+		return strings.TrimSpace(SanitizeTerminalLine(attr))
 	}
 }
 
-// DisplayWidth 計算字串在終端中的可見欄寬（略過 ANSI CSI 序列，東亞寬字元計 2 欄）。
+// DisplayWidth 計算字串在終端中的可見欄寬（略過 ANSI 逃逸序列，東亞寬字元計 2 欄）。
 func DisplayWidth(s string) int {
+	rs := []rune(s)
 	w := 0
-	inEsc := false
-	for _, r := range s {
-		if inEsc {
-			if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') {
-				inEsc = false
-			}
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
+		if r == '\x1b' {
+			i = skipEscapeSeq(rs, i)
 			continue
 		}
-		if r == '\x1b' {
-			inEsc = true
+		if r == 0x9b {
+			i = skipCSIBody(rs, i+1)
+			continue
+		}
+		if r == 0x9d || r == 0x90 || r == 0x98 || r == 0x9e || r == 0x9f {
+			i = skipStringSeqBody(rs, i+1, r == 0x9d)
 			continue
 		}
 		w += runeWidth(r)

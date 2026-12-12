@@ -203,3 +203,20 @@ func TestDockArea(t *testing.T) {
 		t.Errorf("darwin 視窗底緣 %d 應等於螢幕底緣 %d", y+pet.WindowH, bounds.Y+bounds.H)
 	}
 }
+
+func TestAppClearFindingClosesOpenCardAndClearsState(t *testing.T) {
+	f := newFakeApp(nil)
+	f.drain()
+	f.open("s1")
+	f.ClearFinding("s1", "t-s1")
+	if got := f.closed.Load(); got != 1 {
+		t.Fatalf("ClearFinding should close open matching card, got closed=%d", got)
+	}
+	f.mu.Lock()
+	hasCur := f.hasCur
+	_, stillCached := f.cards["s1"]
+	f.mu.Unlock()
+	if hasCur || stillCached {
+		t.Fatalf("ClearFinding left stale state: hasCur=%v stillCached=%v", hasCur, stillCached)
+	}
+}

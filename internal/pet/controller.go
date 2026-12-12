@@ -276,6 +276,21 @@ func (c *Controller) Show(b Bubble, now time.Time) {
 	c.wake()
 }
 
+// ClearAlert 在外部通道（例如 TUI 或 OMP /sideeye）消費告警後，同步收起對應 session 的氣泡與紅點並回到 Calm。
+func (c *Controller) ClearAlert(sessionID string, now time.Time) {
+	c.mu.Lock()
+	if sessionID != "" && c.session != sessionID && (c.bubble == nil || c.bubble.SessionID != sessionID) {
+		c.mu.Unlock()
+		return
+	}
+	c.bubble = nil
+	c.hiding = false
+	c.liveRect = IRect{}
+	c.m.Ack(now)
+	c.mu.Unlock()
+	c.wake()
+}
+
 func (c *Controller) wake() {
 	c.cfg.Pet.Update(func() {})
 }

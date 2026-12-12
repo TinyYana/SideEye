@@ -135,6 +135,37 @@ func (a *App) Murmur(text string) {
 	a.do(func() { a.ctrl.Murmur(text, now) })
 }
 
+// ClearFinding 在外部通道（TUI 或 OMP /sideeye）送出回饋後，同步清除桌面氣泡、紅點與開啟中的 Detail Card。
+func (a *App) ClearFinding(sessionID, topicKey string) {
+	now := time.Now()
+	a.do(func() {
+		a.mu.Lock()
+		if existing, ok := a.cards[sessionID]; ok {
+			if topicKey == "" || existing.Signal.TopicKey == topicKey {
+				delete(a.cards, sessionID)
+			}
+		}
+		closeCur := a.hasCur &&
+			(sessionID == "" || a.cur.SessionID == sessionID) &&
+			(topicKey == "" || a.cur.Signal.TopicKey == topicKey)
+		if closeCur {
+			a.hasCur = false
+			a.busy = false
+			a.errMsg = ""
+			a.cardGen++
+		}
+		ctrl := a.ctrl
+		closing := a.closing
+		a.mu.Unlock()
+		if ctrl != nil {
+			ctrl.ClearAlert(sessionID, now)
+		}
+		if closeCur && !closing && a.ctx.Err() == nil {
+			a.runMain(a.closeCard)
+		}
+	})
+}
+
 // do 在視窗就緒後執行 fn；就緒前的呼叫排隊，不丟事件。
 func (a *App) do(fn func()) {
 	a.mu.Lock()

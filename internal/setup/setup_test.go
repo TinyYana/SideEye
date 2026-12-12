@@ -682,3 +682,257 @@ func TestOMPExtensionInjectsExecutableAndHasWidgetGuards(t *testing.T) {
 		t.Fatalf("second install should be idempotent: res=%+v err=%v", again, err)
 	}
 }
+
+func TestOMPExtensionRuntimeGuardsCooldownClippingAndSanitize(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node 不可用")
+	}
+	probeCtx, probeCancel := context.WithTimeout(t.Context(), 10*time.Second)
+	t.Cleanup(probeCancel)
+	if err := exec.CommandContext(probeCtx, node, "--experimental-strip-types", "-e", "").Run(); err != nil {
+		t.Skip("node 不支援 --experimental-strip-types")
+	}
+
+	dir := t.TempDir()
+	extPath := filepath.Join(dir, "extension.ts")
+	if err := os.WriteFile(extPath, []byte(ompExtension), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 建立假的可執行 sideeye 腳本，每次被 spawn 時追加一行紀錄檔。
+	spawnLog := filepath.Join(dir, "spawns.log")
+	fakeBin := filepath.Join(dir, "fake-sideeye.sh")
+	script := "#!/bin/sh\necho \"$@\" >> \"" + spawnLog + "\"\n"
+	if err := os.WriteFile(fakeBin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	runNode := func(t *testing.T, code string, extraEnv ...string) string {
+		t.Helper()
+		runner := filepath.Join(dir, "runner.mjs")
+		if err := os.WriteFile(runner, []byte(code), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		t.Cleanup(cancel)
+		cmd := exec.CommandContext(ctx, node, "--experimental-strip-types", runner)
+		cmd.Dir = dir
+		for _, entry := range os.Environ() {
+			if strings.HasPrefix(entry, "SIDEEYE_") {
+				continue
+			}
+			cmd.Env = append(cmd.Env, entry)
+		}
+		cmd.Env = append(cmd.Env,
+			"SIDEEYE_HOME="+dir,
+			"SIDEEYE_RUNTIME="+filepath.Join(dir, "runtime.json"),
+			"SIDEEYE_BIN="+fakeBin,
+		)
+		cmd.Env = append(cmd.Env, extraEnv...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("node failed: %v\n%s", err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	// 1. 四種非互動／背景／忽略情境：mounted === 0 且 spawned === 0。
+	t.Run("non-interactive and subagent filtering", func(t *testing.T) {
+		_ = os.Remove(spawnLog)
+		out := runNode(t, `
+import ext from "./extension.ts";
+function runCase(ctx, envOverride = {}) {
+  const saved = {};
+  for (const [k, v] of Object.entries(envOverride)) {
+    saved[k] = process.env[k];
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  const handlers = {};
+  let mounted = 0;
+  ext({ on(name, fn) { handlers[name] = fn; }, registerCommand() {} });
+  const wrappedCtx = {
+    ...ctx,
+    ui: {
+      setWidget(_id, factory) { if (factory) mounted++; },
+      notify() {},
+    },
+  };
+  handlers.session_start?.({}, wrappedCtx);
+  for (const [k, v] of Object.entries(saved)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  return mounted;
+}
+const results = {
+  json: runCase({ mode: "json", hasUI: false }),
+  ignoreEnv: runCase({ mode: "tui", hasUI: true }, { SIDEEYE_IGNORE: "1" }),
+  rpcWithUI: runCase({ mode: "rpc", hasUI: true }),
+  rpcUI: runCase({ mode: "rpc-ui", hasUI: true }),
+  subAgentWithUI: runCase({ mode: "tui", hasUI: true, agent: { kind: "sub" } }),
+  bgAgentWithUI: runCase({ mode: "tui", hasUI: true, agent: { kind: "background" } }),
+  internalAgent: runCase({ mode: "tui", hasUI: true, agent: { kind: "internal" } }),
+};
+await new Promise((r) => setTimeout(r, 120));
+process.stdout.write(JSON.stringify(results));
+`)
+		var res map[string]int
+		if err := json.Unmarshal([]byte(out), &res); err != nil {
+			t.Fatalf("parse output %q: %v", out, err)
+		}
+		for k, v := range res {
+			if v != 0 {
+				t.Errorf("case %s mounted=%d, want 0", k, v)
+			}
+		}
+		if data, err := os.ReadFile(spawnLog); err == nil && len(bytes.TrimSpace(data)) > 0 {
+			t.Fatalf("filtered modes must not spawn sideeye serve, got log: %q", string(data))
+		}
+	})
+
+	// 2. 連續 3 次 session_start 只 spawn 1 次；session_start 隨即 session_shutdown 則 spawn 0 次。
+	t.Run("spawn cooldown and shutdown cancellation", func(t *testing.T) {
+		_ = os.Remove(spawnLog)
+		runNode(t, `
+import ext from "./extension.ts";
+const handlers = {};
+ext({ on(name, fn) { handlers[name] = fn; }, registerCommand() {} });
+const ctx = { mode: "tui", hasUI: true, ui: { setWidget() {}, notify() {} } };
+handlers.session_start({}, ctx);
+handlers.session_shutdown({}, ctx);
+await new Promise((r) => setTimeout(r, 200));
+`)
+		if data, err := os.ReadFile(spawnLog); err == nil && len(bytes.TrimSpace(data)) > 0 {
+			t.Fatalf("shutdown right after session_start must cancel spawn, got: %q", string(data))
+		}
+
+		_ = os.Remove(spawnLog)
+		runNode(t, `
+import ext from "./extension.ts";
+const handlers = {};
+ext({ on(name, fn) { handlers[name] = fn; }, registerCommand() {} });
+const ctx = { mode: "tui", hasUI: true, ui: { setWidget() {}, notify() {} } };
+handlers.session_start({}, ctx);
+handlers.session_start({}, ctx);
+handlers.session_start({}, ctx);
+await new Promise((r) => setTimeout(r, 350));
+handlers.session_shutdown({}, ctx);
+`)
+		var data []byte
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			var readErr error
+			data, readErr = os.ReadFile(spawnLog)
+			if readErr == nil && len(bytes.TrimSpace(data)) > 0 {
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		if len(bytes.TrimSpace(data)) == 0 {
+			t.Fatalf("expected 1 spawn in log within 2s")
+		}
+		time.Sleep(150 * time.Millisecond)
+		data, err := os.ReadFile(spawnLog)
+		if err != nil {
+			t.Fatalf("re-read spawn log: %v", err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+		if len(lines) != 1 {
+			t.Fatalf("3 rapid session_start spawned %d times, want 1: %q", len(lines), string(data))
+		}
+	})
+
+	// 3. 動態縮窗 90->40 立即安全裁切、格式清洗與 turn_stop 快速追蹤 murmur。
+	t.Run("shrink clipping, terminal sanitize, and turn_stop murmur burst", func(t *testing.T) {
+		out := runNode(t, `
+import http from "node:http";
+import { writeFileSync } from "node:fs";
+import ext, { __ansiDisplayWidth, __formatFindingBrief } from "./extension.ts";
+
+let phase = 0;
+const token = "t".repeat(40);
+const server = http.createServer((req, res) => {
+  if (req.url === "/v1/health") {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+    return;
+  }
+  if (req.url?.startsWith("/v1/tui-state")) {
+    res.writeHead(200, { "content-type": "application/json" });
+    if (phase === 0) {
+      const longLine = "\x1b[38;2;229;77;46m" + "SideEye 中文超長測試列".repeat(4) + "\x1b[0m";
+      res.end(JSON.stringify({ rev: 1, lines: [longLine] }));
+    } else {
+      res.end(JSON.stringify({ rev: 2, lines: ["\x1b[38;2;125;211;182m回合點評 OK\x1b[0m"], bubble: { kind: "murmur", text: "回合點評 OK" } }));
+    }
+    return;
+  }
+  res.writeHead(204);
+  res.end();
+});
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const addr = server.address();
+writeFileSync(process.env.SIDEEYE_RUNTIME, JSON.stringify({ version: 1, addr: "127.0.0.1:" + addr.port, token }), { mode: 0o600 });
+
+const handlers = {};
+let widget = null;
+ext({ on(name, fn) { handlers[name] = fn; }, registerCommand() {} });
+const ctx = {
+  mode: "tui",
+  hasUI: true,
+  ui: {
+    setWidget(_id, factory) { if (factory) widget = factory({ requestRender() {} }); },
+    notify() {},
+  },
+};
+handlers.session_start({}, ctx);
+await new Promise((r) => setTimeout(r, 120));
+
+// 90 -> 40 縮窗：立即裁切每行可見寬度 <= 40 且尾端重設 ANSI。
+const shrunk = widget.render(40);
+const shrunkWidths = shrunk.map((l) => __ansiDisplayWidth(l));
+const allReset = shrunk.every((l) => l.endsWith("\x1b[0m"));
+
+// turn_stop（agent_end）後 200ms 才出現 murmur，快速追蹤輪詢（+350ms）應在 6 秒待機輪詢前抓到。
+handlers.agent_end({}, ctx);
+setTimeout(() => { phase = 1; }, 150);
+await new Promise((r) => setTimeout(r, 550));
+const afterBurst = widget.render(80).join("\n");
+
+// 終端注入清洗檢查。
+const brief = __formatFindingBrief({
+  tag: "heads_up",
+  title: "標題\x1b]52;c;cHduZWQ=\x07\x1b[2J",
+  explain_md: "說明\r覆寫\x07\x08\u009b31m紅",
+  verify_action: "git diff\x1b[H",
+  evidence: [{ ref: "STEP 1\x1b[31m", quote: "引文\x1b]0;evil\x07安全" }],
+});
+
+handlers.session_shutdown({}, ctx);
+server.close();
+process.stdout.write(JSON.stringify({ shrunkWidths, allReset, caughtMurmur: afterBurst.includes("回合點評 OK"), brief }));
+`)
+		var got struct {
+			ShrunkWidths []int  `json:"shrunkWidths"`
+			AllReset     bool   `json:"allReset"`
+			CaughtMurmur bool   `json:"caughtMurmur"`
+			Brief        string `json:"brief"`
+		}
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("parse output %q: %v", out, err)
+		}
+		if len(got.ShrunkWidths) == 0 || got.ShrunkWidths[0] > 40 || !got.AllReset {
+			t.Fatalf("shrink render failed: widths=%v allReset=%v", got.ShrunkWidths, got.AllReset)
+		}
+		if !got.CaughtMurmur {
+			t.Fatalf("turn_stop burst failed to catch murmur within 550ms")
+		}
+		for _, forbidden := range []string{"\x1b", "\x07", "\x08", "\r", "\u009b", "cHduZWQ", "evil"} {
+			if strings.Contains(got.Brief, forbidden) {
+				t.Fatalf("formatFindingBrief leaked %q in %q", forbidden, got.Brief)
+			}
+		}
+	})
+}

@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/signal"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/TinyYana/SideEye/internal/config"
@@ -32,11 +32,12 @@ type tuiOpts struct {
 }
 
 type tuiScreenState struct {
-	embedded bool
-	compact  bool
-	expanded bool
-	toast    string
-	toastErr bool
+	embedded     bool
+	disconnected bool
+	compact      bool
+	expanded     bool
+	toast        string
+	toastErr     bool
 }
 
 func tuiCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -66,7 +67,7 @@ func tuiCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		o.poll = 50 * time.Millisecond
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), tuiExitSignals()...)
 	defer stop()
 	return runTUI(ctx, o, stdin, stdout, stderr)
 }
@@ -110,6 +111,8 @@ func fetchTUIState(rt protocol.Runtime, cols int, compact, blink bool) (protocol
 	return st, nil
 }
 
+var errFeedbackStale = errors.New("訊號已處理或已過期")
+
 func submitTUIFeedback(rt protocol.Runtime, findingID, action string) error {
 	body, err := json.Marshal(protocol.FeedbackRequest{FindingID: findingID, Action: action})
 	if err != nil {
@@ -118,6 +121,9 @@ func submitTUIFeedback(rt protocol.Runtime, findingID, action string) error {
 	code, err := localCall(rt, http.MethodPost, protocol.FeedbackPath, body, 2*time.Second)
 	if err != nil {
 		return err
+	}
+	if code == http.StatusNotFound || code == http.StatusConflict {
+		return errFeedbackStale
 	}
 	if code < 200 || code >= 300 {
 		return fmt.Errorf("HTTP %d", code)
@@ -214,13 +220,21 @@ func runTUI(ctx context.Context, o tuiOpts, stdin io.Reader, stdout, stderr io.W
 		return 80, 24
 	}
 
-	resizeCh := make(chan os.Signal, 1)
-	notifyResize(resizeCh)
-	defer signal.Stop(resizeCh)
+	outFD := -1
+	if outTTY {
+		outFD = int(outFile.Fd())
+	}
+	resizeCh, stopResize := watchResize(outFD)
+	defer stopResize()
 
-	keys := make(chan byte, 16)
+	loopCtx, loopCancel := context.WithCancel(ctx)
+	defer loopCancel()
+
+	var keys chan byte
 	if stdin != nil {
+		keys = make(chan byte, 16)
 		go func() {
+			defer close(keys)
 			buf := make([]byte, 32)
 			for {
 				n, err := stdin.Read(buf)
@@ -232,7 +246,7 @@ func runTUI(ctx context.Context, o tuiOpts, stdin io.Reader, stdout, stderr io.W
 					for i := 0; i < n; i++ {
 						select {
 						case keys <- buf[i]:
-						case <-ctx.Done():
+						case <-loopCtx.Done():
 							return
 						}
 					}
@@ -285,10 +299,15 @@ func runTUI(ctx context.Context, o tuiOpts, stdin io.Reader, stdout, stderr io.W
 			}
 		}
 		if err == nil {
+			screen.disconnected = false
 			cur = st
 			if cur.Finding == nil {
 				screen.expanded = false
 			}
+		} else {
+			screen.disconnected = true
+			screen.expanded = false
+			cur = protocol.TUIState{}
 		}
 		frame := renderTUIScreen(cur, cols, rows, screen)
 		if force || frame != lastRendered {
@@ -310,7 +329,10 @@ func runTUI(ctx context.Context, o tuiOpts, stdin io.Reader, stdout, stderr io.W
 			refresh(true)
 		case <-ticker.C:
 			refresh(false)
-		case b := <-keys:
+		case b, ok := <-keys:
+			if !ok {
+				return 0
+			}
 			switch b {
 			case 'q', 'Q', 0x03:
 				return 0
@@ -361,6 +383,11 @@ func handleTUIFeedback(rt protocol.Runtime, finding *protocol.FindingSummary, ac
 		return
 	}
 	if err := submitTUIFeedback(rt, finding.ID, action); err != nil {
+		if errors.Is(err, errFeedbackStale) {
+			screen.expanded = false
+			setToast("此告警已處理或已過期，已重新同步", false)
+			return
+		}
 		setToast("回饋寫入失敗，請稍後再試", true)
 		return
 	}
@@ -368,13 +395,13 @@ func handleTUIFeedback(rt protocol.Runtime, finding *protocol.FindingSummary, ac
 	setToast(okMsg, false)
 }
 
-// renderTUIScreen 將狀態快照與展開證據卡排版為無閃爍整頁 ANSI 畫面（嚴格符合 cols × rows）。
+// renderTUIScreen 將狀態快照與展開證據卡排版為無閃爍整頁 ANSI 畫面（嚴格符合 cols × rows，不折行、不捲屏）。
 func renderTUIScreen(st protocol.TUIState, cols, rows int, screen tuiScreenState) string {
-	if cols < 24 {
-		cols = 24
+	if cols <= 0 {
+		cols = 80
 	}
-	if rows < 8 {
-		rows = 8
+	if rows <= 0 {
+		rows = 24
 	}
 	const (
 		reset   = "\x1b[0m"
@@ -393,8 +420,13 @@ func renderTUIScreen(st protocol.TUIState, cols, rows int, screen tuiScreenState
 	if screen.embedded {
 		modeBadge = "內建旁聽"
 	}
+	if screen.disconnected {
+		modeBadge = "連線中斷"
+	}
 	moodText, moodColor := "待命", mint
 	switch {
+	case screen.disconnected:
+		moodText, moodColor = "等待服務重連…", amber
 	case st.Finding != nil:
 		moodText, moodColor = "有告警待確認", tomato
 	case st.Working || st.Mood == "side_eye":
@@ -408,7 +440,9 @@ func renderTUIScreen(st protocol.TUIState, cols, rows int, screen tuiScreenState
 	rule := muted + strings.Repeat("─", cols) + reset
 
 	var footer string
-	if st.Finding != nil {
+	if screen.disconnected {
+		footer = dim + " 連線中斷，等待服務恢復…  [q] 離開" + reset
+	} else if st.Finding != nil {
 		if screen.expanded {
 			footer = dim + " [Enter/Esc] 收合  [1/a] 歸檔  [2/i] 忽略  [3/k] 原本就知道  [4/f] 誤報  [q] 離開" + reset
 		} else {
@@ -422,11 +456,13 @@ func renderTUIScreen(st protocol.TUIState, cols, rows int, screen tuiScreenState
 		if screen.toastErr {
 			toastColor = amber
 		}
-		footer = " " + toastColor + screen.toast + reset
+		footer = " " + toastColor + tui.SanitizeTerminalLine(screen.toast) + reset
 	}
 
 	var body []string
-	if screen.expanded && st.Finding != nil {
+	if screen.disconnected {
+		body = append(body, " "+amber+"● SideEye 服務連線中斷，等待重新連上 sideeye serve…"+reset)
+	} else if screen.expanded && st.Finding != nil {
 		ev := make([]tui.DetailEvidence, 0, len(st.Finding.Evidence))
 		for _, item := range st.Finding.Evidence {
 			ev = append(ev, tui.DetailEvidence{Ref: item.Ref, Quote: item.Quote})
@@ -465,26 +501,41 @@ func renderTUIScreen(st protocol.TUIState, cols, rows int, screen tuiScreenState
 		body = append(body, st.Lines...)
 	}
 
-	// 可用中央內容高度（扣除頂部 2 列與底部 2 列）。
-	availH := max(1, rows-4)
-	if len(body) > availH {
-		body = body[:availH]
-	}
-	topPad := (availH - len(body)) / 2
-	if topPad < 0 {
-		topPad = 0
-	}
-
 	lines := make([]string, 0, rows)
-	lines = append(lines, header, rule)
-	for i := 0; i < topPad; i++ {
-		lines = append(lines, "")
+	if rows >= 5 {
+		availH := rows - 4
+		if len(body) > availH {
+			body = body[:availH]
+		}
+		topPad := (availH - len(body)) / 2
+		if topPad < 0 {
+			topPad = 0
+		}
+		lines = append(lines, header, rule)
+		for i := 0; i < topPad; i++ {
+			lines = append(lines, "")
+		}
+		lines = append(lines, body...)
+		for len(lines) < rows-2 {
+			lines = append(lines, "")
+		}
+		lines = append(lines, rule, footer)
+	} else {
+		lines = append(lines, header)
+		if rows >= 3 && len(body) > 0 {
+			need := rows - 2
+			if len(body) > need {
+				body = body[:need]
+			}
+			lines = append(lines, body...)
+		}
+		for len(lines) < rows-1 {
+			lines = append(lines, "")
+		}
+		if rows >= 2 {
+			lines = append(lines, footer)
+		}
 	}
-	lines = append(lines, body...)
-	for len(lines) < rows-2 {
-		lines = append(lines, "")
-	}
-	lines = append(lines, rule, footer)
 	if len(lines) > rows {
 		lines = lines[:rows]
 	}
@@ -492,7 +543,7 @@ func renderTUIScreen(st protocol.TUIState, cols, rows int, screen tuiScreenState
 	var sb strings.Builder
 	sb.WriteString("\x1b[H")
 	for i, l := range lines {
-		sb.WriteString(l)
+		sb.WriteString(tui.ClipANSI(l, cols))
 		sb.WriteString(reset)
 		sb.WriteString(clearLn)
 		if i < len(lines)-1 {

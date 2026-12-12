@@ -17,9 +17,16 @@ const TUI_STATE_PATH = "/v1/tui-state"
 const FEEDBACK_PATH = "/v1/feedback"
 const NOTIFY_TEST_PATH = "/v1/notify-test"
 const TIMEOUT_MS = 150
-const STATE_TIMEOUT_MS = 300
+const STATE_TIMEOUT_MS = 150
 const FEEDBACK_TIMEOUT_MS = 1500
+const SPAWN_COOLDOWN_MS = 15000
 const MAX_PROMPT = 64000
+
+const SUBAGENT_KINDS = new Set(["sub", "subagent", "internal", "background", "worker"])
+const INTERACTIVE_MODES = new Set(["tui", "interactive"])
+
+let spawnInFlight = false
+let lastSpawnAt = 0
 
 type Fields = Record<string, unknown>
 type RuntimeInfo = { addr: string; token: string }
@@ -242,6 +249,28 @@ function ignoreNames(): string[] {
   }
 }
 
+function isSubagent(event: unknown, ctx: unknown): boolean {
+  const c = fields(ctx)
+  const e = fields(event)
+  const candidates = [
+    text(c?.agentKind),
+    text(e?.agentKind),
+    text(fields(c?.agent)?.kind),
+    text(fields(e?.agent)?.kind),
+  ]
+  for (const raw of candidates) {
+    const kind = raw.trim().toLowerCase()
+    if (kind !== "" && SUBAGENT_KINDS.has(kind)) return true
+  }
+  return false
+}
+
+function isNonInteractiveMode(ctx: unknown): boolean {
+  const raw = text(fields(ctx)?.mode).trim().toLowerCase()
+  if (raw === "") return false
+  return !INTERACTIVE_MODES.has(raw)
+}
+
 function shouldIgnore(event: unknown, ctx: unknown): boolean {
   const flag = process.env.SIDEEYE_IGNORE
   if (flag === "1") return true
@@ -249,14 +278,16 @@ function shouldIgnore(event: unknown, ctx: unknown): boolean {
   for (const name of ignoreNames()) {
     if ((process.env[name] ?? "") !== "") return true
   }
-  const ctxKind = text(fields(ctx)?.agentKind)
-  const eventKind = text(fields(event)?.agentKind)
-  return ctxKind === "sub" || eventKind === "sub"
+  if (isSubagent(event, ctx)) return true
+  if (isNonInteractiveMode(ctx)) return true
+  return false
 }
 
 function uiEnabled(event: unknown, ctx: unknown): boolean {
   if (process.env.SIDEEYE_OMP_WIDGET === "0") return false
   if (shouldIgnore(event, ctx)) return false
+  if (isSubagent(event, ctx)) return false
+  if (isNonInteractiveMode(ctx)) return false
   const c = fields(ctx)
   if (c?.hasUI !== true) return false
   const ui = fields(c?.ui)
@@ -405,11 +436,226 @@ function sleep(ms: number): Promise<void> {
   })
 }
 
+function isWideCodePoint(cp: number): boolean {
+  return (
+    (cp >= 0x1100 && cp <= 0x115f) ||
+    (cp >= 0x2e80 && cp <= 0x303e) ||
+    (cp >= 0x3040 && cp <= 0x33ff) ||
+    (cp >= 0x3400 && cp <= 0x4dbf) ||
+    (cp >= 0x4e00 && cp <= 0xa4cf) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe10 && cp <= 0xfe6f) ||
+    (cp >= 0xff01 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x1f300 && cp <= 0x1faff) ||
+    (cp >= 0x20000 && cp <= 0x2fffd) ||
+    (cp >= 0x30000 && cp <= 0x3fffd)
+  )
+}
+
+function codePointWidth(cp: number): number {
+  if (cp < 0x20 || cp === 0x7f || (cp >= 0x80 && cp <= 0x9f)) return 0
+  if (
+    (cp >= 0x0300 && cp <= 0x036f) ||
+    (cp >= 0x1ab0 && cp <= 0x1aff) ||
+    (cp >= 0x1dc0 && cp <= 0x1dff) ||
+    (cp >= 0x20d0 && cp <= 0x20ff) ||
+    (cp >= 0xfe20 && cp <= 0xfe2f) ||
+    cp === 0x200b || cp === 0x200c || cp === 0x200d || cp === 0xfeff
+  ) {
+    return 0
+  }
+  return isWideCodePoint(cp) ? 2 : 1
+}
+
+function skipCSIBody(s: string, i: number): number {
+  while (i < s.length) {
+    const code = s.charCodeAt(i)
+    if (code >= 0x30 && code <= 0x3f) i++
+    else break
+  }
+  while (i < s.length) {
+    const code = s.charCodeAt(i)
+    if (code >= 0x20 && code <= 0x2f) i++
+    else break
+  }
+  if (i < s.length) {
+    const code = s.charCodeAt(i)
+    if (code >= 0x40 && code <= 0x7e) return i + 1
+  }
+  return i
+}
+
+function skipStringSeqBody(s: string, i: number, allowBEL: boolean): number {
+  while (i < s.length) {
+    const code = s.charCodeAt(i)
+    if (allowBEL && code === 0x07) return i + 1
+    if (code === 0x9c) return i + 1
+    if (code === 0x1b && i + 1 < s.length && s.charCodeAt(i + 1) === 0x5c) return i + 2
+    i++
+  }
+  return s.length
+}
+
+function skipEscapeSeq(s: string, start: number): number {
+  if (start + 1 >= s.length) return start + 1
+  const next = s.charCodeAt(start + 1)
+  if (next === 0x5b) return skipCSIBody(s, start + 2)
+  if (next === 0x5d) return skipStringSeqBody(s, start + 2, true)
+  if (next === 0x50 || next === 0x58 || next === 0x5e || next === 0x5f) {
+    return skipStringSeqBody(s, start + 2, false)
+  }
+  if (next >= 0x20 && next <= 0x2f) {
+    let j = start + 2
+    while (j < s.length && s.charCodeAt(j) >= 0x20 && s.charCodeAt(j) <= 0x2f) j++
+    if (j < s.length && s.charCodeAt(j) >= 0x30 && s.charCodeAt(j) <= 0x7e) return j + 1
+    return j
+  }
+  if (next >= 0x30 && next <= 0x7e) return start + 2
+  return start + 1
+}
+
+function matchSGR(s: string, start: number): number {
+  if (start + 2 >= s.length || s.charCodeAt(start) !== 0x1b || s.charCodeAt(start + 1) !== 0x5b) return -1
+  let j = start + 2
+  while (j < s.length) {
+    const c = s.charCodeAt(j)
+    if ((c >= 0x30 && c <= 0x39) || c === 0x3b) j++
+    else break
+  }
+  if (j < s.length && s.charCodeAt(j) === 0x6d) return j + 1
+  return -1
+}
+
+function sanitizeTerminalText(raw: string, singleLine = false): string {
+  if (!raw) return ""
+  let out = ""
+  let i = 0
+  while (i < raw.length) {
+    const code = raw.charCodeAt(i)
+    if (code === 0x1b) {
+      i = skipEscapeSeq(raw, i)
+      continue
+    }
+    if (code === 0x9b) {
+      i = skipCSIBody(raw, i + 1)
+      continue
+    }
+    if (code === 0x9d || code === 0x90 || code === 0x98 || code === 0x9e || code === 0x9f) {
+      i = skipStringSeqBody(raw, i + 1, code === 0x9d)
+      continue
+    }
+    if (code === 0x0d) {
+      if (i + 1 < raw.length && raw.charCodeAt(i + 1) === 0x0a) {
+        out += singleLine ? " " : "\n"
+        i += 2
+      } else {
+        i++
+      }
+      continue
+    }
+    if (code === 0x0a) {
+      out += singleLine ? " " : "\n"
+      i++
+      continue
+    }
+    if (code === 0x09) {
+      out += " "
+      i++
+      continue
+    }
+    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
+      i++
+      continue
+    }
+    const cp = raw.codePointAt(i) ?? code
+    const step = cp > 0xffff ? 2 : 1
+    out += raw.slice(i, i + step)
+    i += step
+  }
+  return out
+}
+
+function ansiDisplayWidth(line: string): number {
+  let w = 0
+  let i = 0
+  while (i < line.length) {
+    const code = line.charCodeAt(i)
+    if (code === 0x1b) {
+      i = skipEscapeSeq(line, i)
+      continue
+    }
+    if (code === 0x9b) {
+      i = skipCSIBody(line, i + 1)
+      continue
+    }
+    if (code === 0x9d || code === 0x90 || code === 0x98 || code === 0x9e || code === 0x9f) {
+      i = skipStringSeqBody(line, i + 1, code === 0x9d)
+      continue
+    }
+    const cp = line.codePointAt(i) ?? code
+    const step = cp > 0xffff ? 2 : 1
+    w += codePointWidth(cp)
+    i += step
+  }
+  return w
+}
+
+function clipAnsiLine(line: string, maxWidth: number): string {
+  if (maxWidth <= 0 || !line) return ""
+  let out = ""
+  let w = 0
+  let sawSGR = false
+  let truncated = false
+  let i = 0
+  while (i < line.length) {
+    const code = line.charCodeAt(i)
+    if (code === 0x1b) {
+      const sgrEnd = matchSGR(line, i)
+      if (sgrEnd > i) {
+        out += line.slice(i, sgrEnd)
+        sawSGR = true
+        i = sgrEnd
+        continue
+      }
+      i = skipEscapeSeq(line, i)
+      continue
+    }
+    if (code === 0x9b) {
+      i = skipCSIBody(line, i + 1)
+      continue
+    }
+    if (code === 0x9d || code === 0x90 || code === 0x98 || code === 0x9e || code === 0x9f) {
+      i = skipStringSeqBody(line, i + 1, code === 0x9d)
+      continue
+    }
+    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
+      i++
+      continue
+    }
+    const cp = line.codePointAt(i) ?? code
+    const step = cp > 0xffff ? 2 : 1
+    const cw = codePointWidth(cp)
+    if (w + cw > maxWidth) {
+      truncated = true
+      break
+    }
+    out += line.slice(i, i + step)
+    w += cw
+    i += step
+  }
+  if ((sawSGR || truncated) && !out.endsWith("\x1b[0m")) {
+    out += "\x1b[0m"
+  }
+  return out
+}
+
 function formatFindingBrief(finding: Fields): string {
   const tag = text(finding.tag) === "you_should_know" ? "該知道" : "留意"
-  const title = text(finding.title)
-  const explain = text(finding.explain_md)
-  const verify = text(finding.verify_action)
+  const title = sanitizeTerminalText(text(finding.title), true).trim()
+  const explain = sanitizeTerminalText(text(finding.explain_md), false).trim()
+  const verify = sanitizeTerminalText(text(finding.verify_action), false).trim()
   const parts: string[] = ["[" + tag + "] " + title]
   if (explain) parts.push(explain)
   if (verify) parts.push("怎麼查證：" + verify)
@@ -417,8 +663,8 @@ function formatFindingBrief(finding: Fields): string {
   for (const item of evidence.slice(0, 3)) {
     const rec = fields(item)
     if (!rec) continue
-    const ref = text(rec.ref)
-    const quote = text(rec.quote)
+    const ref = sanitizeTerminalText(text(rec.ref), true).trim()
+    const quote = sanitizeTerminalText(text(rec.quote), false).trim()
     if (ref || quote) parts.push("證據 [" + ref + "]：" + quote)
   }
   return parts.join("\n")
@@ -440,10 +686,14 @@ export default function (pi: ExtensionApi): void {
   let lastFetchedCompact = false
   let lastFinding: Fields | null = null
   let fetchInFlight = false
+  let refetchAfterFlight = false
+  let activeBootstrapSeq = -1
+  let bootstrapSeq = 0
   let pollTimer: ReturnType<typeof setTimeout> | null = null
   let expiryTimer: ReturnType<typeof setTimeout> | null = null
   let quickTimer: ReturnType<typeof setTimeout> | null = null
-  const burstTimers: Array<ReturnType<typeof setTimeout>> = []
+  const burstTimers = new Set<ReturnType<typeof setTimeout>>()
+  const waitCancels = new Set<() => void>()
 
   const isCompact = (): boolean => {
     if (mode === "mini") return true
@@ -452,14 +702,43 @@ export default function (pi: ExtensionApi): void {
     return rows < 24 || lastWidth < 52
   }
 
+  const clearBurstTimers = (): void => {
+    for (const t of burstTimers) clearTimeout(t)
+    burstTimers.clear()
+  }
+
   const clearAllTimers = (): void => {
     if (pollTimer !== null) { clearTimeout(pollTimer); pollTimer = null }
     if (expiryTimer !== null) { clearTimeout(expiryTimer); expiryTimer = null }
     if (quickTimer !== null) { clearTimeout(quickTimer); quickTimer = null }
-    while (burstTimers.length > 0) {
-      const t = burstTimers.pop()
-      if (t !== undefined) clearTimeout(t)
-    }
+    clearBurstTimers()
+    for (const cancel of Array.from(waitCancels)) cancel()
+    waitCancels.clear()
+  }
+
+  const waitCancelable = (ms: number, seq: number): Promise<boolean> => {
+    return new Promise((resolve) => {
+      if (disposed || seq !== bootstrapSeq) {
+        resolve(false)
+        return
+      }
+      let settled = false
+      const cancel = (): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(t)
+        waitCancels.delete(cancel)
+        resolve(false)
+      }
+      const t = setTimeout(() => {
+        if (settled) return
+        settled = true
+        waitCancels.delete(cancel)
+        resolve(!disposed && seq === bootstrapSeq)
+      }, ms)
+      t.unref?.()
+      waitCancels.add(cancel)
+    })
   }
 
   const requestRender = (): void => {
@@ -491,19 +770,24 @@ export default function (pi: ExtensionApi): void {
 
   const scheduleBurst = (): void => {
     if (disposed || mode === "hidden" || !widgetMounted) return
-    while (burstTimers.length > 0) {
-      const t = burstTimers.pop()
-      if (t !== undefined) clearTimeout(t)
-    }
-    for (const ms of [250, 750, 1500, 2800, 4800]) {
-      const t = setTimeout(() => { void refreshState(false) }, ms)
+    clearBurstTimers()
+    // turn_stop 後安排快速追蹤輪詢，確保捕捉 4.5 秒自動淡出的回合點評 murmur，待機再回低頻輪詢。
+    for (const ms of [350, 1200, 2500, 4500, 7000]) {
+      const t = setTimeout(() => {
+        burstTimers.delete(t)
+        void refreshState(false)
+      }, ms)
       t.unref?.()
-      burstTimers.push(t)
+      burstTimers.add(t)
     }
   }
 
   const refreshState = async (force: boolean): Promise<Fields | null> => {
-    if (disposed || fetchInFlight) return null
+    if (disposed) return null
+    if (fetchInFlight) {
+      if (force) refetchAfterFlight = true
+      return null
+    }
     const rt = runtime()
     if (!rt) {
       if (widgetMounted && mode !== "hidden") schedulePoll(4000)
@@ -515,6 +799,7 @@ export default function (pi: ExtensionApi): void {
     try {
       const qs = `?cols=${cols}&compact=${compact ? "1" : "0"}&hint=omp`
       const resp = await requestLocal(rt, "GET", TUI_STATE_PATH + qs, null, STATE_TIMEOUT_MS)
+      if (disposed) return null
       if (!resp || resp.status !== 200) {
         schedulePoll(turnActive ? 1500 : 5000)
         return null
@@ -556,6 +841,10 @@ export default function (pi: ExtensionApi): void {
       return null
     } finally {
       fetchInFlight = false
+      if (refetchAfterFlight && !disposed) {
+        refetchAfterFlight = false
+        scheduleQuickFetch(30)
+      }
     }
   }
 
@@ -576,13 +865,17 @@ export default function (pi: ExtensionApi): void {
         activeTui = fields(tui)
         return {
           render(width: number): string[] {
-            const nextW = Math.max(20, Math.floor(width || 80))
-            if (nextW !== lastWidth) lastWidth = nextW
+            const maxW = Math.max(1, Math.floor(width || 80))
+            const fetchW = Math.max(20, maxW)
+            if (fetchW !== lastWidth) {
+              lastWidth = fetchW
+              scheduleQuickFetch(30)
+            }
             if (mode === "hidden") return []
             if (lastFetchedCols !== lastWidth || lastFetchedCompact !== isCompact()) {
               scheduleQuickFetch(30)
             }
-            return currentLines
+            return currentLines.map((line) => clipAnsiLine(line, maxW))
           },
           invalidate(): void {},
         }
@@ -600,8 +893,14 @@ export default function (pi: ExtensionApi): void {
   }
 
   const spawnServeIfMissing = (): boolean => {
+    const now = Date.now()
+    if (spawnInFlight || (lastSpawnAt > 0 && now - lastSpawnAt < SPAWN_COOLDOWN_MS)) {
+      return false
+    }
     const bin = canExecute(SIDEEYE_BIN) ? SIDEEYE_BIN : (SIDEEYE_BIN_DEFAULT === "" ? "sideeye" : "")
     if (!bin) return false
+    spawnInFlight = true
+    lastSpawnAt = now
     try {
       const childEnv: Record<string, string | undefined> = { ...process.env, SIDEEYE_OMP_WIDGET: "0" }
       delete childEnv.SIDEEYE_IGNORE
@@ -615,23 +914,35 @@ export default function (pi: ExtensionApi): void {
       return true
     } catch {
       return false
+    } finally {
+      spawnInFlight = false
     }
   }
 
   const bootstrapWidget = async (event: unknown, ctx: unknown): Promise<void> => {
     mountWidget(ctx)
-    if (await daemonHealthy()) {
-      await refreshState(true)
-      return
-    }
-    if (!spawnServeIfMissing()) return
-    for (let i = 0; i < 18 && !disposed; i++) {
-      await sleep(100)
+    const seq = bootstrapSeq
+    if (activeBootstrapSeq === seq) return
+    activeBootstrapSeq = seq
+    try {
       if (await daemonHealthy()) {
-        post("session_start", event, ctx, {})
+        if (disposed || seq !== bootstrapSeq) return
         await refreshState(true)
         return
       }
+      if (disposed || seq !== bootstrapSeq) return
+      if (!spawnServeIfMissing()) return
+      for (let i = 0; i < 18 && !disposed && seq === bootstrapSeq; i++) {
+        if (!(await waitCancelable(100, seq))) return
+        if (await daemonHealthy()) {
+          if (disposed || seq !== bootstrapSeq) return
+          post("session_start", event, ctx, {})
+          await refreshState(true)
+          return
+        }
+      }
+    } finally {
+      if (activeBootstrapSeq === seq) activeBootstrapSeq = -1
     }
   }
 
@@ -639,7 +950,7 @@ export default function (pi: ExtensionApi): void {
     const ui = fields(fields(ctx)?.ui)
     const fn = ui?.notify
     if (typeof fn === "function") {
-      try { fn.call(ui, msg, kind) } catch {}
+      try { fn.call(ui, sanitizeTerminalText(msg, false), kind) } catch {}
     }
   }
 
@@ -656,6 +967,7 @@ export default function (pi: ExtensionApi): void {
     if (prompt) post("prompt_submit", event, ctx, { prompt: prompt })
     if (widgetMounted && mode !== "hidden") {
       turnActive = true
+      clearBurstTimers()
       scheduleQuickFetch(120)
     }
   })
@@ -679,6 +991,7 @@ export default function (pi: ExtensionApi): void {
 
   pi.on("session_shutdown", (event, ctx) => {
     disposed = true
+    bootstrapSeq++
     turnActive = false
     clearAllTimers()
     post("session_end", event, ctx, {})
@@ -785,6 +1098,12 @@ export default function (pi: ExtensionApi): void {
         const payload = JSON.stringify({ finding_id: text(finding.id), action: spec.action })
         const resp = await requestLocal(rt, "POST", FEEDBACK_PATH, payload, FEEDBACK_TIMEOUT_MS)
         if (!resp || resp.status < 200 || resp.status >= 300) {
+          if (resp && (resp.status === 404 || resp.status === 409)) {
+            lastFinding = null
+            await refreshState(true)
+            notify(ctx, "此告警已處理或已過期，已重新同步狀態", "info")
+            return
+          }
           notify(ctx, "回饋寫入失敗，請稍後再試或執行 sideeye doctor", "error")
           return
         }
@@ -797,4 +1116,12 @@ export default function (pi: ExtensionApi): void {
 }
 
 // 測試用；OMP 只載入 default export。
-export { ignoreNames as __ignoreNames }
+export {
+  ignoreNames as __ignoreNames,
+  shouldIgnore as __shouldIgnore,
+  uiEnabled as __uiEnabled,
+  clipAnsiLine as __clipAnsiLine,
+  ansiDisplayWidth as __ansiDisplayWidth,
+  sanitizeTerminalText as __sanitizeTerminalText,
+  formatFindingBrief as __formatFindingBrief,
+}

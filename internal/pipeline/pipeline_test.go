@@ -610,3 +610,86 @@ func TestPipelineMurmurOnlyOnTurnStopAndRespectsGuards(t *testing.T) {
 		t.Fatalf("未讀 alert 期間不可吐 murmur：%+v", afterAlert)
 	}
 }
+
+type blockingLLM struct {
+	started chan struct{}
+	release chan struct{}
+	reply   string
+}
+
+func (b *blockingLLM) Complete(ctx context.Context, _ provider.Request) (provider.Response, error) {
+	select {
+	case b.started <- struct{}{}:
+	default:
+	}
+	select {
+	case <-b.release:
+		return provider.Response{Text: b.reply}, nil
+	case <-ctx.Done():
+		return provider.Response{}, ctx.Err()
+	}
+}
+
+// 慢速 LLM.Complete 執行期間，Ack 與 SetReviewEvery 必須不阻塞（< 50ms）且 -race 零競態。
+func TestPipelineAckDoesNotBlockDuringSlowLLM(t *testing.T) {
+	store, err := audit.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+
+	llm := &blockingLLM{
+		started: make(chan struct{}, 1),
+		release: make(chan struct{}),
+		reply:   `{"status":"silent"}`,
+	}
+	p, err := New(Config{
+		Store:       store,
+		LLM:         llm,
+		ReviewEvery: 1,
+		Gate:        observer.NewGate(time.Minute),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	path := writeTranscript(t, codexMessage("user", "fix db"))
+	handle(t, p, event("codex", "s1", protocol.EventSessionStart, path, t.TempDir()))
+	// 先讓 session 進入 alert，再觸發慢速 Stage 2 呼叫。
+	s := p.session("s1")
+	s.setMood(pet.Alert, time.Now())
+	appendTranscript(t, path, codexMessage("assistant", "running slow review"))
+
+	handleDone := make(chan error, 1)
+	go func() {
+		_, err := p.Handle(testCtx(t), event("codex", "s1", protocol.EventToolStep, path, ""))
+		handleDone <- err
+	}()
+
+	select {
+	case <-llm.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("blocking LLM was not invoked")
+	}
+
+	// LLM 故意卡住期間，Ack、SetReviewEvery 與 Mood 都必須在 50ms 內完成。
+	start := time.Now()
+	p.Ack("s1")
+	p.SetReviewEvery("s1", 10)
+	gotMood := p.Mood("s1")
+	elapsed := time.Since(start)
+	if elapsed >= 50*time.Millisecond {
+		t.Fatalf("Ack/SetReviewEvery blocked during slow LLM: elapsed=%v", elapsed)
+	}
+	if gotMood != pet.Calm {
+		t.Fatalf("Mood after Ack = %v, want calm", gotMood)
+	}
+	if got := p.ReviewEvery("s1"); got != 10 {
+		t.Fatalf("ReviewEvery = %d, want 10", got)
+	}
+
+	close(llm.release)
+	if err := <-handleDone; err != nil {
+		t.Fatalf("Handle err=%v", err)
+	}
+}

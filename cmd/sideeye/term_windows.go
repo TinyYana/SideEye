@@ -4,6 +4,9 @@ package main
 
 import (
 	"os"
+	"sync"
+	"syscall"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -48,4 +51,41 @@ func termSize(fd int) (int, int) {
 	return cols, rows
 }
 
-func notifyResize(chan<- os.Signal) {}
+func tuiExitSignals() []os.Signal {
+	return []os.Signal{os.Interrupt, syscall.SIGTERM}
+}
+
+func watchResize(fd int) (<-chan struct{}, func()) {
+	if fd < 0 {
+		return nil, func() {}
+	}
+	out := make(chan struct{}, 1)
+	done := make(chan struct{})
+	prevCols, prevRows := termSize(fd)
+	go func() {
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				cols, rows := termSize(fd)
+				if cols != prevCols || rows != prevRows {
+					prevCols, prevRows = cols, rows
+					select {
+					case out <- struct{}{}:
+					default:
+					}
+				}
+			}
+		}
+	}()
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			close(done)
+		})
+	}
+	return out, stop
+}

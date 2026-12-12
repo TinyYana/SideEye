@@ -115,3 +115,67 @@ func TestRenderDetailCardAndDisplayWidth(t *testing.T) {
 		}
 	}
 }
+
+func TestSanitizeTerminalTextAndInjectionDefense(t *testing.T) {
+	malicious := "\x1b]52;c;cHduZWQ=\x07標題\x1b[2J\x1b[H\r覆寫\x07\x08\u009b31m紅字\t正常"
+	clean := SanitizeTerminalText(malicious)
+	for _, forbidden := range []string{"\x1b", "\x07", "\x08", "\r", "\u009b", "cHduZWQ", "2J"} {
+		if strings.Contains(clean, forbidden) {
+			t.Fatalf("SanitizeTerminalText leaked %q in %q", forbidden, clean)
+		}
+	}
+	for _, want := range []string{"標題", "覆寫", "紅字", "正常"} {
+		if !strings.Contains(clean, want) {
+			t.Fatalf("SanitizeTerminalText dropped safe text %q in %q", want, clean)
+		}
+	}
+
+	p := defaultPack(t)
+	lines, _ := p.RenderWidget(WidgetOptions{
+		Cols:  90,
+		Mood:  "alert",
+		Frame: "alert",
+		Bubble: WidgetBubble{
+			Kind:     "alert",
+			Text:     "\x1b]52;c;cHduZWQ=\x07它把驗證關了\x1b[2J\r\x07",
+			Tag:      "heads_up",
+			Severity: "high",
+		},
+		AlertHint: "\x1b[31m提示\x07",
+	})
+	joined := strings.Join(lines, "\n")
+	for _, forbidden := range []string{"\x1b]52", "\x1b[2J", "\x07", "\r", "cHduZWQ"} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("RenderWidget leaked terminal injection %q", forbidden)
+		}
+	}
+
+	cardLines := RenderDetailCard(DetailCardData{
+		Tag:          "heads_up",
+		Attribution:  "main_agent\x1b[2J",
+		Severity:     "high",
+		Title:        "憑證\x1b]52;c;YWJj\x07被略過",
+		Explain:      "說明\x1b[2J\r\x08內容",
+		VerifyAction: "git diff\x07",
+		Evidence:     []DetailEvidence{{Ref: "STEP 1\x1b[31m", Quote: "bad\x1b]0;pwn\x07quote\u009b2J"}},
+	}, 72)
+	cardJoined := strings.Join(cardLines, "\n")
+	for _, forbidden := range []string{"\x1b]52", "\x1b]0;", "\x1b[2J", "\x07", "\x08", "\r", "\u009b", "YWJj"} {
+		if strings.Contains(cardJoined, forbidden) {
+			t.Fatalf("RenderDetailCard leaked terminal injection %q", forbidden)
+		}
+	}
+}
+
+func TestClipANSIPreservesSGRAndBoundsWidth(t *testing.T) {
+	styled := "\x1b[38;2;229;77;46mSideEye 中文測試很長一段文字超出四十欄寬度限制\x1b[0m"
+	for _, limit := range []int{10, 15, 20, 40} {
+		clipped := ClipANSI(styled, limit)
+		if w := DisplayWidth(clipped); w > limit {
+			t.Errorf("limit=%d: DisplayWidth=%d exceeds limit: %q", limit, w, clipped)
+		}
+		if !strings.HasSuffix(clipped, ansiReset) {
+			t.Errorf("limit=%d: missing ANSI reset suffix: %q", limit, clipped)
+		}
+	}
+}

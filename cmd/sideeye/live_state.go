@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,8 +59,10 @@ type liveState struct {
 	now            func() time.Time
 	pack           *tui.Pack
 	m              *pet.Machine
+	bootID         string
 	rev            uint64
 	findingSeq     uint64
+	lastMood       pet.Mood
 	session        string
 	busy           map[string]time.Time
 	working        bool
@@ -71,6 +75,16 @@ type liveState struct {
 	talkUntil      time.Time
 	findingID      string
 	findingCard    *ledger.Card
+	claimingID     string
+	consumed       map[string]struct{}
+}
+
+func newBootID() string {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return hex.EncodeToString(b[:])
+	}
+	return fmt.Sprintf("%08x", uint32(time.Now().UnixNano()))
 }
 
 func newLiveState(charDir string) *liveState {
@@ -84,11 +98,14 @@ func newLiveState(charDir string) *liveState {
 		pack, _ = tui.Parse(assets.DefaultTUI)
 	}
 	return &liveState{
-		now:  time.Now,
-		pack: pack,
-		m:    pet.DefaultMachine(),
-		busy: map[string]time.Time{},
-		rev:  1,
+		now:      time.Now,
+		pack:     pack,
+		m:        pet.DefaultMachine(),
+		bootID:   newBootID(),
+		lastMood: pet.Calm,
+		busy:     map[string]time.Time{},
+		consumed: map[string]struct{}{},
+		rev:      1,
 	}
 }
 
@@ -96,7 +113,7 @@ func (l *liveState) Observe(session string, mood pet.Mood) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	cur := l.m.Tick(now)
+	cur, _ := l.pruneLocked(now)
 	if session != l.session && mood.Level() < cur.Level() {
 		return
 	}
@@ -105,6 +122,10 @@ func (l *liveState) Observe(session string, mood pet.Mood) {
 	if cur != mood {
 		l.m.Ack(now)
 		l.m.Set(mood, now)
+		l.lastMood = l.m.Tick(now)
+		if l.findingCard != nil && l.lastMood.Level() < pet.Curious.Level() {
+			l.clearFindingFieldsLocked()
+		}
 	}
 	if changed {
 		l.rev++
@@ -141,6 +162,7 @@ func (l *liveState) Notice(text string, glance bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
+	l.pruneLocked(now)
 	if l.findingCard != nil {
 		return // 有未處理正式告警時便箋讓路
 	}
@@ -162,7 +184,8 @@ func (l *liveState) Murmur(text string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	if l.findingCard != nil || l.m.Tick(now).Level() >= pet.Curious.Level() {
+	mood, _ := l.pruneLocked(now)
+	if l.findingCard != nil || mood.Level() >= pet.Curious.Level() {
 		return
 	}
 	l.bubbleKind = "murmur"
@@ -180,14 +203,16 @@ func (l *liveState) Present(c ledger.Card) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	if c.SessionID != l.session && c.Signal.Mood.Level() < l.m.Tick(now).Level() {
+	cur, _ := l.pruneLocked(now)
+	if c.SessionID != l.session && c.Signal.Mood.Level() < cur.Level() {
 		return
 	}
 	l.session = c.SessionID
 	l.m.Ack(now)
 	l.m.Set(c.Signal.Mood, now)
+	l.lastMood = l.m.Tick(now)
 	l.findingSeq++
-	l.findingID = fmt.Sprintf("f-%d", l.findingSeq)
+	l.findingID = fmt.Sprintf("%s-%d", l.bootID, l.findingSeq)
 	cp := c
 	l.findingCard = &cp
 	l.bubbleKind = "alert"
@@ -197,7 +222,11 @@ func (l *liveState) Present(c ledger.Card) {
 	}
 	l.bubbleTag = c.Signal.Tag
 	l.bubbleSeverity = c.Signal.Severity
-	l.bubbleExpires = time.Time{}
+	if exp, ok := l.m.NextChange(); ok {
+		l.bubbleExpires = exp
+	} else {
+		l.bubbleExpires = time.Time{}
+	}
 	l.noteGlance = false
 	talk := time.Duration(utf8.RuneCountInString(l.bubbleText)) * 80 * time.Millisecond
 	l.talkUntil = now.Add(min(max(talk, 800*time.Millisecond), 2400*time.Millisecond))
@@ -217,10 +246,23 @@ func (l *liveState) ClearFinding(sessionID, topicKey string) {
 	if topicKey != "" && l.findingCard.Signal.TopicKey != topicKey {
 		return
 	}
+	if l.findingID != "" {
+		l.markConsumedLocked(l.findingID)
+	}
 	l.clearFindingLocked(l.now())
 }
 
-func (l *liveState) clearFindingLocked(now time.Time) {
+func (l *liveState) markConsumedLocked(id string) {
+	if id == "" {
+		return
+	}
+	if len(l.consumed) >= 256 {
+		clear(l.consumed)
+	}
+	l.consumed[id] = struct{}{}
+}
+
+func (l *liveState) clearFindingFieldsLocked() {
 	l.findingID = ""
 	l.findingCard = nil
 	if l.bubbleKind == "alert" {
@@ -230,7 +272,12 @@ func (l *liveState) clearFindingLocked(now time.Time) {
 		l.bubbleSeverity = ""
 		l.bubbleExpires = time.Time{}
 	}
+}
+
+func (l *liveState) clearFindingLocked(now time.Time) {
+	l.clearFindingFieldsLocked()
 	l.m.Ack(now)
+	l.lastMood = l.m.Tick(now)
 	l.rev++
 }
 
@@ -248,6 +295,17 @@ func (l *liveState) workingLocked(now time.Time) bool {
 
 func (l *liveState) pruneLocked(now time.Time) (pet.Mood, bool) {
 	mood := l.m.Tick(now)
+	bumped := false
+	// 對齊 pet.Controller：curious 在 4s 到期降級為 side_eye（1.5s）再降回 calm，
+	// 隨之收起短氣泡與暫時卡片；只有 alert 會持續停留直到使用者回饋或明確清除。
+	if l.findingCard != nil && mood.Level() < pet.Curious.Level() {
+		l.clearFindingFieldsLocked()
+		bumped = true
+	}
+	if mood != l.lastMood {
+		l.lastMood = mood
+		bumped = true
+	}
 	if (l.bubbleKind == "notice" || l.bubbleKind == "murmur") && !l.bubbleExpires.IsZero() && !now.Before(l.bubbleExpires) {
 		l.bubbleKind = ""
 		l.bubbleText = ""
@@ -255,11 +313,14 @@ func (l *liveState) pruneLocked(now time.Time) (pet.Mood, bool) {
 		l.bubbleSeverity = ""
 		l.bubbleExpires = time.Time{}
 		l.noteGlance = false
-		l.rev++
+		bumped = true
 	}
 	working := l.workingLocked(now)
 	if working != l.working {
 		l.working = working
+		bumped = true
+	}
+	if bumped {
 		l.rev++
 	}
 	return mood, working
@@ -273,9 +334,6 @@ func (l *liveState) Snapshot(cols int, compact, blink bool, hintMode string) pro
 	mood, working := l.pruneLocked(now)
 
 	shownMood := mood
-	if l.findingCard != nil && l.findingCard.Signal.Mood.Level() > shownMood.Level() {
-		shownMood = l.findingCard.Signal.Mood
-	}
 	if shownMood == pet.Calm && l.findingCard == nil && (working || l.noteGlance) {
 		shownMood = pet.SideEye
 	}
@@ -367,23 +425,43 @@ func (l *liveState) Snapshot(cols int, compact, blink bool, hintMode string) pro
 	}
 }
 
-var errFindingNotFound = errors.New("找不到對應的待處理訊號")
+var (
+	errFindingNotFound       = errors.New("找不到對應的待處理訊號")
+	errFindingAlreadyHandled = errors.New("訊號已處理或處理中")
+)
 
-// ApplyFeedback 驗證 finding_id、執行帳本回饋，成功後收起當前告警氣泡。
+// ApplyFeedback 在鎖內原子認領 finding_id、執行帳本回饋，成功後消費該 ID 並收起當前告警氣泡。
+// 併發重複或已消費的同一 finding_id 會回傳 errFindingAlreadyHandled，不重複寫入帳本。
 func (l *liveState) ApplyFeedback(ctx context.Context, findingID string, act ledger.Action, apply func(context.Context, ledger.Card, ledger.Action) error) error {
 	l.mu.Lock()
+	l.pruneLocked(l.now())
+	if l.claimingID == findingID {
+		l.mu.Unlock()
+		return errFindingAlreadyHandled
+	}
+	if _, done := l.consumed[findingID]; done {
+		l.mu.Unlock()
+		return errFindingAlreadyHandled
+	}
 	if l.findingCard == nil || l.findingID != findingID {
 		l.mu.Unlock()
 		return errFindingNotFound
 	}
+	l.claimingID = findingID
 	card := *l.findingCard
 	l.mu.Unlock()
 
-	if err := apply(ctx, card, act); err != nil {
-		return err
-	}
+	err := apply(ctx, card, act)
 
 	l.mu.Lock()
+	if l.claimingID == findingID {
+		l.claimingID = ""
+	}
+	if err != nil {
+		l.mu.Unlock()
+		return err
+	}
+	l.markConsumedLocked(findingID)
 	if l.findingID == findingID {
 		l.clearFindingLocked(l.now())
 	}
@@ -420,6 +498,10 @@ func (l *liveState) handleFeedback(apply func(context.Context, ledger.Card, ledg
 			return
 		}
 		err = l.ApplyFeedback(r.Context(), req.FindingID, ledger.Action(req.Action), apply)
+		if errors.Is(err, errFindingAlreadyHandled) {
+			http.Error(w, "訊號已處理", http.StatusConflict)
+			return
+		}
 		if errors.Is(err, errFindingNotFound) {
 			http.Error(w, "訊號已處理或不存在", http.StatusNotFound)
 			return
