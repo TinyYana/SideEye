@@ -40,6 +40,8 @@ const (
 
 // Bubble 是短氣泡與點擊後開卡所需的最少資訊。完整卡片內容由 gui 持有。
 type Bubble struct {
+	FindingID string
+	AlertGen  uint64
 	SessionID string
 	Text      string // hook_line
 	Mood      Mood
@@ -82,8 +84,9 @@ type View struct {
 
 // Hooks 是控制器對外的出口。
 type Hooks struct {
-	OpenCard func(b Bubble) int   // 設定卡片內容並回傳內容所需高度，在 card.Show 之前呼叫；0 表示用上限高度
-	Ack      func(session string) // 使用者看過：通知審查管線回到 Lv.0
+	OpenCard func(b Bubble) int               // 設定卡片內容並回傳內容所需高度，在 card.Show 之前呼叫；0 表示用上限高度
+	Ack      func(session string)             // 使用者看過：通知審查管線回到 Lv.0
+	AckAlert func(session string, gen uint64) // 若提供且 Bubble 帶世代編號，優先依世代確認，避免誤清同 session 更新的告警
 }
 
 // ControllerConfig 是控制器依賴。Renderer、Pet、Card、Env 必填。
@@ -272,6 +275,25 @@ func (c *Controller) Show(b Bubble, now time.Time) {
 	c.note = nil
 	talk := time.Duration(utf8.RuneCountInString(b.Text)) * 80 * time.Millisecond
 	c.talkUntil = now.Add(min(max(talk, 800*time.Millisecond), 2400*time.Millisecond))
+	c.mu.Unlock()
+	c.wake()
+}
+
+// DismissFinding 在回饋完成後，僅當目前氣泡的 FindingID 相符時才收起氣泡並回到 Calm，
+// 避免遲到的舊回饋依 session_id 誤殺同 session 剛冒出的新告警。
+func (c *Controller) DismissFinding(findingID string, now time.Time) {
+	if findingID == "" {
+		return
+	}
+	c.mu.Lock()
+	if c.bubble == nil || c.bubble.FindingID != findingID {
+		c.mu.Unlock()
+		return
+	}
+	c.bubble = nil
+	c.hiding = false
+	c.liveRect = IRect{}
+	c.m.Ack(now)
 	c.mu.Unlock()
 	c.wake()
 }

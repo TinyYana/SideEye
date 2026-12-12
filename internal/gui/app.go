@@ -24,7 +24,9 @@ type Options struct {
 	Feedback func(ctx context.Context, card ledger.Card, act ledger.Action) error
 	// Ack 通知審查管線使用者看過這個 session 的提示。
 	Ack func(sessionID string)
-	Log io.Writer
+	// AckAlert 依告警世代通知審查管線；若提供，可避免舊卡片的 Ack 誤清同 session 更新的未讀告警。
+	AckAlert func(sessionID string, gen uint64)
+	Log      io.Writer
 }
 
 // App 是原生桌寵：一個透明桌寵視窗（角色加短氣泡）與一個 Detail Card 視窗。
@@ -135,6 +137,39 @@ func (a *App) Murmur(text string) {
 	a.do(func() { a.ctrl.Murmur(text, now) })
 }
 
+// DismissFinding 在回饋完成後，僅當目前快取、顯示氣泡或開啟中的卡片 FindingID 相符時才清除，
+// 避免遲到的舊回饋依 session_id 誤殺同 session 剛抵達的新告警。
+func (a *App) DismissFinding(findingID string) {
+	if findingID == "" {
+		return
+	}
+	now := time.Now()
+	a.do(func() {
+		a.mu.Lock()
+		for sid, existing := range a.cards {
+			if existing.FindingID == findingID {
+				delete(a.cards, sid)
+			}
+		}
+		closeCur := a.hasCur && a.cur.FindingID == findingID
+		if closeCur {
+			a.hasCur = false
+			a.busy = false
+			a.errMsg = ""
+			a.cardGen++
+		}
+		ctrl := a.ctrl
+		closing := a.closing
+		a.mu.Unlock()
+		if ctrl != nil {
+			ctrl.DismissFinding(findingID, now)
+		}
+		if closeCur && !closing && a.ctx.Err() == nil {
+			a.runMain(a.closeCard)
+		}
+	})
+}
+
 // do 在視窗就緒後執行 fn；就緒前的呼叫排隊，不丟事件。
 func (a *App) do(fn func()) {
 	a.mu.Lock()
@@ -206,7 +241,7 @@ func (a *App) build() {
 	a.ctrl = pet.NewController(pet.ControllerConfig{
 		Renderer: a.opts.Loaded.Renderer, Character: a.opts.Loaded.Character,
 		Pet: winAdapter{a.petWin}, Card: winAdapter{a.cardWin}, Env: env{}, Work: wa,
-		Hooks: pet.Hooks{OpenCard: a.openCard, Ack: a.opts.Ack},
+		Hooks: pet.Hooks{OpenCard: a.openCard, Ack: a.opts.Ack, AckAlert: a.opts.AckAlert},
 	})
 	a.petWin.OnFocus(a.ctrl.PetFocused)
 	a.petWin.OnBlur(a.ctrl.PetBlurred)

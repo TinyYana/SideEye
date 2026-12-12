@@ -74,7 +74,7 @@
     <section class="native-block" id="after-install" aria-labelledby="after-install-title">
       <h2 id="after-install-title">裝完後三步</h2>
       <ol class="native-steps">
-        <li><span>執行 <code>sideeye</code>，桌寵會停在螢幕右下角</span></li>
+        <li><span>執行 <code>sideeye</code> 啟動桌面桌寵；若只用終端、tmux 或 SSH，可改跑 <code>sideeye tui</code>，或直接開啟 <code>omp</code> 使用內嵌 TUI 桌寵</span></li>
         <li><span>進 Codex 輸入 <code>/hooks</code>，信任 SideEye 的 hook</span></li>
         <li><span>執行 <code>sideeye doctor</code>，一秒確認連線</span></li>
       </ol>
@@ -86,6 +86,7 @@
         <li><span><code>sideeye setup</code> 一鍵非破壞式掛載 Codex、OMP、Claude Code</span></li>
         <li><span>增量讀取 <code>.jsonl</code> 旁聽對話，零阻斷、不搶執行緒</span></li>
         <li><span>原生透明穿透 Go 桌寵餘光提醒，點開 Detail Card 看白話證據並歸還焦點</span></li>
+        <li><span>OMP 內嵌原生 TUI 桌寵（輸入 <code>/sideeye</code> 查看證據）與 <code>sideeye tui</code> 終端分割窗共用同一套本機狀態與帳本</span></li>
       </ol>
     </section>
     <section class="native-block" aria-labelledby="native-bench">

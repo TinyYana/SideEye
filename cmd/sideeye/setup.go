@@ -28,7 +28,7 @@ func runSetup(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "sideeye setup: %v\n", err)
 		return 1
 	}
-	omp, err := setup.SideEyeOMPExtension(*ompHome, *remove)
+	omp, err := setup.SideEyeOMPExtension(*ompHome, *remove, opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "sideeye setup: %v\n", err)
 		return 1

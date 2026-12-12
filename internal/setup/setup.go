@@ -20,9 +20,24 @@ import (
 //go:embed omp_extension.ts
 var ompExtension string
 
-// OMPExtensionSource 回傳 sideeye setup 掛載的同一份 OMP 擴充原始碼，
+// OMPExtensionSource 回傳無硬編碼執行檔路徑的 OMP 擴充原始碼，
 // 供公開 Web 體驗殼把它以 -e 載入隔離的 omp 子程序，避免複製出漂移副本。
-func OMPExtensionSource() []byte { return []byte(ompExtension) }
+func OMPExtensionSource() []byte { return RenderOMPExtension(Options{}) }
+
+const ompBinPlaceholder = `const SIDEEYE_BIN_DEFAULT = ""`
+
+// RenderOMPExtension 依 Options.Executable 產生寫入 ~/.omp/agent/extensions/sideeye-omp.ts 的內容。
+// 注入解析後的 sideeye 絕對路徑後，互動式 omp 找不到 PATH 時也能自動背景拉起 sideeye serve。
+func RenderOMPExtension(opts Options) []byte {
+	if opts.Executable == "" {
+		return []byte(ompExtension)
+	}
+	encoded, err := json.Marshal(opts.Executable)
+	if err != nil {
+		return []byte(ompExtension)
+	}
+	return []byte(strings.Replace(ompExtension, ompBinPlaceholder, "const SIDEEYE_BIN_DEFAULT = "+string(encoded), 1))
+}
 
 // HookFormPrefix 是 SideEye 專屬的穩定識別標記。認領只做前綴完全比對，不做子字串搜尋。
 const HookFormPrefix = ": sideeye-hook-form=1;"
@@ -770,7 +785,13 @@ const OMPMarker = "// @sideeye-managed-extension v1"
 
 // SideEyeOMPExtension 安裝或移除 ~/.omp/agent/extensions/sideeye-omp.ts。
 // 既有同檔名但不是 SideEye 管理的檔案一律拒絕覆寫。
-func SideEyeOMPExtension(ompHome string, remove bool) (Result, error) {
+// 傳入 Options.Executable 時會一併寫入解析後的 sideeye 絕對路徑供互動式 omp 自動拉起無頭 serve。
+func SideEyeOMPExtension(ompHome string, remove bool, opts ...Options) (Result, error) {
+	var opt Options
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+	desired := RenderOMPExtension(opt)
 	path := OMPExtensionPath(ompHome)
 	res := Result{Path: path}
 	if ompHome == "" {
@@ -812,7 +833,7 @@ func SideEyeOMPExtension(ompHome string, remove bool) (Result, error) {
 		res.Changed = true
 		return res, nil
 	}
-	if exists && bytes.Equal(existing, []byte(ompExtension)) {
+	if exists && bytes.Equal(existing, desired) {
 		return res, nil
 	}
 	verify := func() error {
@@ -830,7 +851,7 @@ func SideEyeOMPExtension(ompHome string, remove bool) (Result, error) {
 		}
 		return nil
 	}
-	if err := writeAtomicVerified(target, []byte(ompExtension), 0o644, verify); err != nil {
+	if err := writeAtomicVerified(target, desired, 0o644, verify); err != nil {
 		return res, err
 	}
 	res.Changed = true

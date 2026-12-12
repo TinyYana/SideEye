@@ -30,6 +30,7 @@ type fakeApp struct {
 	mu       sync.Mutex
 	observed []string
 	cards    []ledger.Card
+	cleared  []string
 	quit     chan struct{}
 	quitOnce sync.Once
 	runErr   error
@@ -39,6 +40,11 @@ type fakeApp struct {
 }
 
 func (f *fakeApp) Present(c ledger.Card) { f.mu.Lock(); f.cards = append(f.cards, c); f.mu.Unlock() }
+func (f *fakeApp) DismissFinding(findingID string) {
+	f.mu.Lock()
+	f.cleared = append(f.cleared, findingID)
+	f.mu.Unlock()
+}
 func (f *fakeApp) Observe(s string, _ pet.Mood) {
 	f.mu.Lock()
 	f.observed = append(f.observed, s)

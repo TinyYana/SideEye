@@ -89,7 +89,7 @@ func NewCardModel(c ledger.Card) CardModel {
 // BubbleFor 把訊號轉成氣泡資料。
 func BubbleFor(c ledger.Card) pet.Bubble {
 	s := c.Signal
-	return pet.Bubble{SessionID: c.SessionID, Text: s.HookLine, Mood: s.Mood, Tag: s.Tag, Severity: s.Severity}
+	return pet.Bubble{FindingID: c.FindingID, AlertGen: c.AlertGen, SessionID: c.SessionID, Text: s.HookLine, Mood: s.Mood, Tag: s.Tag, Severity: s.Severity}
 }
 
 // HasDetails 回報是否有可展開的查證與證據。

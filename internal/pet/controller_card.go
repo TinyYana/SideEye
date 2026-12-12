@@ -30,7 +30,9 @@ func (c *Controller) Click(now time.Time) bool {
 		}
 	}
 	c.placeCard(h)
-	if c.cfg.Hooks.Ack != nil {
+	if c.cfg.Hooks.AckAlert != nil && b.AlertGen > 0 {
+		c.cfg.Hooks.AckAlert(b.SessionID, b.AlertGen)
+	} else if c.cfg.Hooks.Ack != nil {
 		c.cfg.Hooks.Ack(b.SessionID)
 	}
 	c.cfg.Card.Show()

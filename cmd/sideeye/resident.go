@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -111,6 +112,7 @@ func sourceName(source string) string {
 // guiApp 是 *gui.App 的最小介面，測試換成假實作，不開任何視窗。
 type guiApp interface {
 	presenter
+	DismissFinding(findingID string)
 	Run() error
 	Quit()
 }
@@ -154,7 +156,7 @@ func (c *core) feedback(ctx context.Context, card ledger.Card, act ledger.Action
 	if err != nil {
 		return err
 	}
-	c.p.Ack(card.SessionID)
+	c.p.AckAlert(card.SessionID, card.AlertGen)
 	switch act {
 	case ledger.KnewThis:
 		c.p.Suppress(card.Signal.TopicKey)
@@ -169,7 +171,7 @@ func (c *core) feedback(ctx context.Context, card ledger.Card, act ledger.Action
 func dispatch(res pipeline.Result, pres presenter) {
 	pres.Observe(res.SessionID, res.Mood)
 	if res.Signal != nil {
-		pres.Present(ledger.Card{SessionID: res.SessionID, CWD: res.CWD, Signal: *res.Signal})
+		pres.Present(ledger.Card{SessionID: res.SessionID, CWD: res.CWD, AlertGen: res.AlertGen, Signal: *res.Signal})
 		return
 	}
 	if res.Murmur != "" {
@@ -254,6 +256,34 @@ func (c *core) eventLoop(ctx context.Context, events <-chan protocol.Event, pres
 	}
 }
 
+// newFeedbackHandlers 建立 HTTP /v1/feedback 與桌面 GUI 共用的單一回饋入口：
+// 由 liveState 原子認領 FindingID 並對併發寫入進行 singleflight 同步，
+// 僅第一個認領者寫入帳本；寫入成功才通知 dismiss 並讓併發 GUI 視為已消費安全關卡，
+// 寫入失敗時雙方皆收到錯誤，GUI 保持卡片開啟可供重試。
+func newFeedbackHandlers(
+	live *liveState,
+	apply func(context.Context, ledger.Card, ledger.Action) error,
+	dismiss func(string),
+) (func(context.Context, string, ledger.Action) error, func(context.Context, ledger.Card, ledger.Action) error) {
+	submitFeedback := func(ctx context.Context, findingID string, act ledger.Action) error {
+		if err := live.ClaimFeedback(ctx, findingID, act, apply); err != nil {
+			return err
+		}
+		if dismiss != nil {
+			dismiss(findingID)
+		}
+		return nil
+	}
+	guiFeedbackFn := func(ctx context.Context, card ledger.Card, act ledger.Action) error {
+		err := submitFeedback(ctx, card.FindingID, act)
+		if errors.Is(err, errFindingAlreadyHandled) {
+			return nil
+		}
+		return err
+	}
+	return submitFeedback, guiFeedbackFn
+}
+
 // residentRun 是常駐實例的主體。無 GUI 時 ctx 結束就關閉；GUI 時 app.Run 佔用呼叫它的 goroutine
 // （main goroutine），Run 返回或 ctx 結束都會收尾。
 func residentRun(ctx context.Context, o residentOpts, stderr io.Writer) int {
@@ -312,8 +342,26 @@ func residentRun(ctx context.Context, o residentOpts, stderr io.Writer) int {
 	}
 	prefs, _ := observer.ParsePreferences(o.sensitivity, "", "")
 	c := &core{p: p, led: led, prefs: prefs}
+	live := newLiveState(o.character)
+	var inner presenter = logPresenter{stderr}
+	var app guiApp
+	submitFeedback, guiFeedbackFn := newFeedbackHandlers(live, c.feedback, func(findingID string) {
+		if app != nil {
+			app.DismissFinding(findingID)
+		}
+	})
+	if o.gui {
+		loaded := pet.LoadRenderer(o.character, uint64(time.Now().UnixNano()))
+		app = newGUI(gui.Options{Loaded: loaded, Feedback: guiFeedbackFn, Ack: p.Ack, AckAlert: p.AckAlert, Log: stderr})
+		inner = app
+	}
 
-	s, err := server.Start(server.Options{RuntimePath: o.runtimePath, SocketPath: o.socket})
+	s, err := server.Start(server.Options{
+		RuntimePath:     o.runtimePath,
+		SocketPath:      o.socket,
+		TUIStateHandler: live.handleTUIState,
+		FeedbackHandler: live.handleFeedback(submitFeedback),
+	})
 	if err != nil {
 		fmt.Fprintf(stderr, "sideeye %s: %v\n", name, err)
 		return 1
@@ -323,13 +371,11 @@ func residentRun(ctx context.Context, o residentOpts, stderr io.Writer) int {
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var pres presenter = logPresenter{stderr}
-	var app guiApp
+	pres := multiPresenter{live: live, items: []presenter{live, inner}}
 	if o.gui {
-		loaded := pet.LoadRenderer(o.character, uint64(time.Now().UnixNano()))
-		app = newGUI(gui.Options{Loaded: loaded, Feedback: c.feedback, Ack: p.Ack, Log: stderr})
-		pres = app
-		app.Notice(noticeStartup, false)
+		pres.Notice(noticeStartup, false)
+	} else {
+		live.Notice(noticeStartup, false)
 	}
 	var loops sync.WaitGroup // 事件迴圈與 ping 迴圈都收尾完才返回，ping 不會在回傳前被丟下
 	loops.Add(2)
