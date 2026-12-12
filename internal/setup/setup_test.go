@@ -650,3 +650,35 @@ func TestOMPExtensionSourceMatchesInstalledAndCarriesTranscriptPath(t *testing.T
 		t.Fatal("extension must report transcript_path from getSessionFile")
 	}
 }
+
+func TestOMPExtensionInjectsExecutableAndHasWidgetGuards(t *testing.T) {
+	home := t.TempDir()
+	res, err := SideEyeOMPExtension(home, false, Options{Executable: "/opt/bin/sideeye"})
+	if err != nil || !res.Changed {
+		t.Fatalf("install with executable: res=%+v err=%v", res, err)
+	}
+	installed, err := os.ReadFile(filepath.Join(home, "agent", "extensions", "sideeye-omp.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(installed)
+	for _, want := range []string{
+		`const SIDEEYE_BIN_DEFAULT = "/opt/bin/sideeye"`,
+		`setWidget`,
+		`registerCommand`,
+		`/v1/tui-state`,
+		`/v1/feedback`,
+		`SIDEEYE_OMP_WIDGET`,
+		`hasUI !== true`,
+		`delete childEnv.SIDEEYE_IGNORE`,
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("installed OMP extension missing %q", want)
+		}
+	}
+	// 同路徑重跑應冪等。
+	again, err := SideEyeOMPExtension(home, false, Options{Executable: "/opt/bin/sideeye"})
+	if err != nil || again.Changed {
+		t.Fatalf("second install should be idempotent: res=%+v err=%v", again, err)
+	}
+}

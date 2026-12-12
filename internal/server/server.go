@@ -22,25 +22,29 @@ import (
 
 // Options 設定常駐實例的監聽方式。SocketPath 非空時改用 UDS，否則綁 127.0.0.1 隨機埠。
 type Options struct {
-	RuntimePath string
-	SocketPath  string
-	QueueSize   int
+	RuntimePath     string
+	SocketPath      string
+	QueueSize       int
+	TUIStateHandler http.HandlerFunc
+	FeedbackHandler http.HandlerFunc
 }
 
 // Server 是執行中的本機事件伺服器。
 type Server struct {
-	ln          net.Listener
-	http        *http.Server
-	runtime     protocol.Runtime
-	runtimePath string
-	runtimeInfo os.FileInfo
-	socketPath  string
-	socketInfo  os.FileInfo
-	locks       []*lockfile.Lock
-	events      chan protocol.Event
-	pings       chan struct{}
-	dropped     atomic.Uint64
-	closeOnce   sync.Once
+	ln              net.Listener
+	http            *http.Server
+	runtime         protocol.Runtime
+	runtimePath     string
+	runtimeInfo     os.FileInfo
+	socketPath      string
+	socketInfo      os.FileInfo
+	locks           []*lockfile.Lock
+	events          chan protocol.Event
+	pings           chan struct{}
+	tuiStateHandler http.HandlerFunc
+	feedbackHandler http.HandlerFunc
+	dropped         atomic.Uint64
+	closeOnce       sync.Once
 }
 
 // Start 取得所有權鎖、監聽、寫入 0600 的 runtime.json，然後開始接收事件。
@@ -72,12 +76,14 @@ func Start(opts Options) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{
-		ln:          ln,
-		runtimePath: opts.RuntimePath,
-		socketPath:  opts.SocketPath,
-		locks:       locks,
-		events:      make(chan protocol.Event, queueSize(opts.QueueSize)),
-		pings:       make(chan struct{}, 1),
+		ln:              ln,
+		runtimePath:     opts.RuntimePath,
+		socketPath:      opts.SocketPath,
+		locks:           locks,
+		events:          make(chan protocol.Event, queueSize(opts.QueueSize)),
+		pings:           make(chan struct{}, 1),
+		tuiStateHandler: opts.TUIStateHandler,
+		feedbackHandler: opts.FeedbackHandler,
 	}
 	if opts.SocketPath != "" {
 		s.socketInfo, err = os.Lstat(opts.SocketPath)
@@ -109,6 +115,8 @@ func Start(opts Options) (*Server, error) {
 	mux.HandleFunc(protocol.EventsPath, s.handleEvent)
 	mux.HandleFunc(protocol.HealthPath, s.handleHealth)
 	mux.HandleFunc(protocol.NotifyTestPath, s.handleNotifyTest)
+	mux.HandleFunc(protocol.TUIStatePath, s.handleTUIState)
+	mux.HandleFunc(protocol.FeedbackPath, s.handleFeedback)
 	s.http = &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: time.Second,
@@ -303,6 +311,43 @@ func (s *Server) handleNotifyTest(w http.ResponseWriter, r *http.Request) {
 	default: // 已有一則待處理，合併
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleTUIState(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "只接受 GET", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.authorized(r) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="sideeye"`)
+		http.Error(w, "缺少或錯誤的 Bearer Token", http.StatusUnauthorized)
+		return
+	}
+	if s.tuiStateHandler == nil {
+		http.Error(w, "目前模式未啟用 TUI 狀態端點", http.StatusNotImplemented)
+		return
+	}
+	s.tuiStateHandler(w, r)
+}
+
+func (s *Server) handleFeedback(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "只接受 POST", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.authorized(r) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="sideeye"`)
+		http.Error(w, "缺少或錯誤的 Bearer Token", http.StatusUnauthorized)
+		return
+	}
+	if s.feedbackHandler == nil {
+		http.Error(w, "目前模式未啟用回饋端點", http.StatusNotImplemented)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, protocol.MaxFeedbackBytes)
+	s.feedbackHandler(w, r)
 }
 
 func (s *Server) authorized(r *http.Request) bool {

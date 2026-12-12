@@ -312,8 +312,21 @@ func residentRun(ctx context.Context, o residentOpts, stderr io.Writer) int {
 	}
 	prefs, _ := observer.ParsePreferences(o.sensitivity, "", "")
 	c := &core{p: p, led: led, prefs: prefs}
+	live := newLiveState(o.character)
+	feedbackFn := func(ctx context.Context, card ledger.Card, act ledger.Action) error {
+		if err := c.feedback(ctx, card, act); err != nil {
+			return err
+		}
+		live.ClearFinding(card.SessionID, card.Signal.TopicKey)
+		return nil
+	}
 
-	s, err := server.Start(server.Options{RuntimePath: o.runtimePath, SocketPath: o.socket})
+	s, err := server.Start(server.Options{
+		RuntimePath:     o.runtimePath,
+		SocketPath:      o.socket,
+		TUIStateHandler: live.handleTUIState,
+		FeedbackHandler: live.handleFeedback(c.feedback),
+	})
 	if err != nil {
 		fmt.Fprintf(stderr, "sideeye %s: %v\n", name, err)
 		return 1
@@ -323,13 +336,18 @@ func residentRun(ctx context.Context, o residentOpts, stderr io.Writer) int {
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var pres presenter = logPresenter{stderr}
+	var inner presenter = logPresenter{stderr}
 	var app guiApp
 	if o.gui {
 		loaded := pet.LoadRenderer(o.character, uint64(time.Now().UnixNano()))
-		app = newGUI(gui.Options{Loaded: loaded, Feedback: c.feedback, Ack: p.Ack, Log: stderr})
-		pres = app
-		app.Notice(noticeStartup, false)
+		app = newGUI(gui.Options{Loaded: loaded, Feedback: feedbackFn, Ack: p.Ack, Log: stderr})
+		inner = app
+	}
+	pres := multiPresenter{items: []presenter{live, inner}}
+	if o.gui {
+		pres.Notice(noticeStartup, false)
+	} else {
+		live.Notice(noticeStartup, false)
 	}
 	var loops sync.WaitGroup // 事件迴圈與 ping 迴圈都收尾完才返回，ping 不會在回傳前被丟下
 	loops.Add(2)
