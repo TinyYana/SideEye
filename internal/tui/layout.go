@@ -454,7 +454,7 @@ func attributionLabel(attr string) string {
 	}
 }
 
-// DisplayWidth 計算字串在終端中的可見欄寬（略過 ANSI 逃逸序列，東亞寬字元計 2 欄）。
+// DisplayWidth 計算字串在終端中的可見欄寬（略過 ANSI 逃逸序列，寬字元與 Emoji 計 2 欄，零寬修飾字元計 0 欄）。
 func DisplayWidth(s string) int {
 	rs := []rune(s)
 	w := 0
@@ -472,22 +472,42 @@ func DisplayWidth(s string) int {
 			i = skipStringSeqBody(rs, i+1, r == 0x9d)
 			continue
 		}
-		w += runeWidth(r)
+		if isControlRune(r) {
+			continue
+		}
+		next, cw := nextDisplayCluster(rs, i)
+		w += cw
+		i = next - 1
 	}
 	return w
 }
 
-func runeWidth(r rune) int {
-	if r < 0x20 || r == 0x7f {
-		return 0
+func isControlRune(r rune) bool {
+	return r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f)
+}
+
+func isZeroWidthRune(r rune) bool {
+	if isControlRune(r) {
+		return true
 	}
 	if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cf, r) {
-		return 0
+		return true
 	}
-	if isWideRune(r) {
-		return 2
+	switch {
+	case r >= 0x0300 && r <= 0x036F,
+		r >= 0x1AB0 && r <= 0x1AFF,
+		r >= 0x1DC0 && r <= 0x1DFF,
+		r >= 0x200B && r <= 0x200F,
+		r >= 0x202A && r <= 0x202E,
+		r >= 0x2060 && r <= 0x206F,
+		r >= 0x20D0 && r <= 0x20FF,
+		r >= 0xFE00 && r <= 0xFE0F,
+		r >= 0xFE20 && r <= 0xFE2F,
+		r == 0xFEFF,
+		r >= 0xE0100 && r <= 0xE01EF:
+		return true
 	}
-	return 1
+	return false
 }
 
 func isWideRune(r rune) bool {
@@ -496,6 +516,37 @@ func isWideRune(r rune) bool {
 	}
 	switch {
 	case r >= 0x1100 && r <= 0x115F,
+		r >= 0x231A && r <= 0x231B,
+		r >= 0x23E9 && r <= 0x23FA,
+		r >= 0x25FD && r <= 0x25FE,
+		r >= 0x2614 && r <= 0x2615,
+		r >= 0x2648 && r <= 0x2653,
+		r == 0x267F,
+		r == 0x2693,
+		r == 0x26A1,
+		r >= 0x26AA && r <= 0x26AB,
+		r >= 0x26BD && r <= 0x26BE,
+		r >= 0x26C4 && r <= 0x26C5,
+		r == 0x26CE,
+		r == 0x26D4,
+		r == 0x26EA,
+		r >= 0x26F2 && r <= 0x26F3,
+		r == 0x26F5,
+		r == 0x26FA,
+		r == 0x26FD,
+		r == 0x2705,
+		r >= 0x270A && r <= 0x270B,
+		r == 0x2728,
+		r == 0x274C,
+		r == 0x274E,
+		r >= 0x2753 && r <= 0x2755,
+		r == 0x2757,
+		r >= 0x2795 && r <= 0x2797,
+		r == 0x27B0,
+		r == 0x27BF,
+		r >= 0x2B1B && r <= 0x2B1C,
+		r == 0x2B50,
+		r == 0x2B55,
 		r >= 0x2E80 && r <= 0x303E,
 		r >= 0x3040 && r <= 0x33FF,
 		r >= 0x3400 && r <= 0x4DBF,
@@ -505,10 +556,33 @@ func isWideRune(r rune) bool {
 		r >= 0xFE10 && r <= 0xFE6F,
 		r >= 0xFF01 && r <= 0xFF60,
 		r >= 0xFFE0 && r <= 0xFFE6,
-		r >= 0x1F300 && r <= 0x1FAFF:
+		r >= 0x1F000 && r <= 0x1FAFF,
+		r >= 0x20000 && r <= 0x2FFFD,
+		r >= 0x30000 && r <= 0x3FFFD:
 		return true
 	}
 	return false
+}
+
+// nextDisplayCluster 讀取從 start 開始的一個可見字簇（基底字元加上緊隨的零寬修飾／變體選擇器），
+// 回傳下一個 rune 索引與該字簇的終端欄寬。後接 U+FE0F（VS16）的符號計為 2 欄。
+func nextDisplayCluster(rs []rune, start int) (next int, width int) {
+	r := rs[start]
+	if isZeroWidthRune(r) {
+		return start + 1, 0
+	}
+	w := 1
+	if isWideRune(r) {
+		w = 2
+	}
+	j := start + 1
+	for j < len(rs) && !isControlRune(rs[j]) && isZeroWidthRune(rs[j]) {
+		if rs[j] == 0xFE0F && w == 1 {
+			w = 2
+		}
+		j++
+	}
+	return j, w
 }
 
 func wrapText(s string, maxW int) []string {
@@ -521,20 +595,29 @@ func wrapText(s string, maxW int) []string {
 			out = append(out, "")
 			continue
 		}
+		rs := []rune(para)
 		var cur strings.Builder
 		curW := 0
-		for _, r := range para {
-			rw := runeWidth(r)
-			if curW+rw > maxW && curW > 0 {
+		for i := 0; i < len(rs); {
+			if isControlRune(rs[i]) {
+				i++
+				continue
+			}
+			next, cw := nextDisplayCluster(rs, i)
+			if curW+cw > maxW && curW > 0 {
 				out = append(out, strings.TrimRight(cur.String(), " "))
 				cur.Reset()
 				curW = 0
-				if r == ' ' {
+				if next == i+1 && rs[i] == ' ' {
+					i = next
 					continue
 				}
 			}
-			cur.WriteRune(r)
-			curW += rw
+			for k := i; k < next; k++ {
+				cur.WriteRune(rs[k])
+			}
+			curW += cw
+			i = next
 		}
 		if cur.Len() > 0 {
 			out = append(out, strings.TrimRight(cur.String(), " "))
@@ -553,15 +636,23 @@ func truncateWidth(s string, maxW int) string {
 	if maxW == 1 {
 		return "…"
 	}
+	rs := []rune(s)
 	var b strings.Builder
 	w := 0
-	for _, r := range s {
-		rw := runeWidth(r)
-		if w+rw > maxW-1 {
+	for i := 0; i < len(rs); {
+		if isControlRune(rs[i]) {
+			i++
+			continue
+		}
+		next, cw := nextDisplayCluster(rs, i)
+		if w+cw > maxW-1 {
 			break
 		}
-		b.WriteRune(r)
-		w += rw
+		for k := i; k < next; k++ {
+			b.WriteRune(rs[k])
+		}
+		w += cw
+		i = next
 	}
 	b.WriteRune('…')
 	return b.String()

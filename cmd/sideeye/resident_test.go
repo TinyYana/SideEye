@@ -40,9 +40,9 @@ type fakeApp struct {
 }
 
 func (f *fakeApp) Present(c ledger.Card) { f.mu.Lock(); f.cards = append(f.cards, c); f.mu.Unlock() }
-func (f *fakeApp) ClearFinding(sessionID, topicKey string) {
+func (f *fakeApp) DismissFinding(findingID string) {
 	f.mu.Lock()
-	f.cleared = append(f.cleared, sessionID+":"+topicKey)
+	f.cleared = append(f.cleared, findingID)
 	f.mu.Unlock()
 }
 func (f *fakeApp) Observe(s string, _ pet.Mood) {

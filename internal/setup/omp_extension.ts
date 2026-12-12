@@ -20,6 +20,14 @@ const TIMEOUT_MS = 150
 const STATE_TIMEOUT_MS = 150
 const FEEDBACK_TIMEOUT_MS = 1500
 const SPAWN_COOLDOWN_MS = 15000
+const TURN_ACTIVE_POLL_MS = 1200
+const TURN_STOP_INITIAL_DELAY_MS = 350
+const TURN_STOP_POLL_MS = 1500
+const TURN_STOP_WATCH_MS = 25000
+const IDLE_POLL_MS = 5000
+const DISCONNECT_POLL_MS = 4000
+const TRANSIENT_BUBBLE_TTL_MS = 6000
+const MAX_STALE_FAILURES = 2
 const MAX_PROMPT = 64000
 
 const SUBAGENT_KINDS = new Set(["sub", "subagent", "internal", "background", "worker"])
@@ -436,9 +444,61 @@ function sleep(ms: number): Promise<void> {
   })
 }
 
+function isControlCodePoint(cp: number): boolean {
+  return cp < 0x20 || cp === 0x7f || (cp >= 0x80 && cp <= 0x9f)
+}
+
+function isZeroWidthCodePoint(cp: number): boolean {
+  if (isControlCodePoint(cp)) return true
+  return (
+    (cp >= 0x0300 && cp <= 0x036f) ||
+    (cp >= 0x1ab0 && cp <= 0x1aff) ||
+    (cp >= 0x1dc0 && cp <= 0x1dff) ||
+    (cp >= 0x200b && cp <= 0x200f) ||
+    (cp >= 0x202a && cp <= 0x202e) ||
+    (cp >= 0x2060 && cp <= 0x206f) ||
+    (cp >= 0x20d0 && cp <= 0x20ff) ||
+    (cp >= 0xfe00 && cp <= 0xfe0f) ||
+    (cp >= 0xfe20 && cp <= 0xfe2f) ||
+    cp === 0xfeff ||
+    (cp >= 0xe0100 && cp <= 0xe01ef)
+  )
+}
+
 function isWideCodePoint(cp: number): boolean {
   return (
     (cp >= 0x1100 && cp <= 0x115f) ||
+    (cp >= 0x231a && cp <= 0x231b) ||
+    (cp >= 0x23e9 && cp <= 0x23fa) ||
+    (cp >= 0x25fd && cp <= 0x25fe) ||
+    (cp >= 0x2614 && cp <= 0x2615) ||
+    (cp >= 0x2648 && cp <= 0x2653) ||
+    cp === 0x267f ||
+    cp === 0x2693 ||
+    cp === 0x26a1 ||
+    (cp >= 0x26aa && cp <= 0x26ab) ||
+    (cp >= 0x26bd && cp <= 0x26be) ||
+    (cp >= 0x26c4 && cp <= 0x26c5) ||
+    cp === 0x26ce ||
+    cp === 0x26d4 ||
+    cp === 0x26ea ||
+    (cp >= 0x26f2 && cp <= 0x26f3) ||
+    cp === 0x26f5 ||
+    cp === 0x26fa ||
+    cp === 0x26fd ||
+    cp === 0x2705 ||
+    (cp >= 0x270a && cp <= 0x270b) ||
+    cp === 0x2728 ||
+    cp === 0x274c ||
+    cp === 0x274e ||
+    (cp >= 0x2753 && cp <= 0x2755) ||
+    cp === 0x2757 ||
+    (cp >= 0x2795 && cp <= 0x2797) ||
+    cp === 0x27b0 ||
+    cp === 0x27bf ||
+    (cp >= 0x2b1b && cp <= 0x2b1c) ||
+    cp === 0x2b50 ||
+    cp === 0x2b55 ||
     (cp >= 0x2e80 && cp <= 0x303e) ||
     (cp >= 0x3040 && cp <= 0x33ff) ||
     (cp >= 0x3400 && cp <= 0x4dbf) ||
@@ -448,25 +508,27 @@ function isWideCodePoint(cp: number): boolean {
     (cp >= 0xfe10 && cp <= 0xfe6f) ||
     (cp >= 0xff01 && cp <= 0xff60) ||
     (cp >= 0xffe0 && cp <= 0xffe6) ||
-    (cp >= 0x1f300 && cp <= 0x1faff) ||
+    (cp >= 0x1f000 && cp <= 0x1faff) ||
     (cp >= 0x20000 && cp <= 0x2fffd) ||
     (cp >= 0x30000 && cp <= 0x3fffd)
   )
 }
 
-function codePointWidth(cp: number): number {
-  if (cp < 0x20 || cp === 0x7f || (cp >= 0x80 && cp <= 0x9f)) return 0
-  if (
-    (cp >= 0x0300 && cp <= 0x036f) ||
-    (cp >= 0x1ab0 && cp <= 0x1aff) ||
-    (cp >= 0x1dc0 && cp <= 0x1dff) ||
-    (cp >= 0x20d0 && cp <= 0x20ff) ||
-    (cp >= 0xfe20 && cp <= 0xfe2f) ||
-    cp === 0x200b || cp === 0x200c || cp === 0x200d || cp === 0xfeff
-  ) {
-    return 0
+function nextDisplayCluster(s: string, start: number): { next: number; width: number } {
+  const cp = s.codePointAt(start) ?? s.charCodeAt(start)
+  const step = cp > 0xffff ? 2 : 1
+  if (isZeroWidthCodePoint(cp)) {
+    return { next: start + step, width: 0 }
   }
-  return isWideCodePoint(cp) ? 2 : 1
+  let w = isWideCodePoint(cp) ? 2 : 1
+  let j = start + step
+  while (j < s.length) {
+    const nextCp = s.codePointAt(j) ?? s.charCodeAt(j)
+    if (isControlCodePoint(nextCp) || !isZeroWidthCodePoint(nextCp)) break
+    if (nextCp === 0xfe0f && w === 1) w = 2
+    j += nextCp > 0xffff ? 2 : 1
+  }
+  return { next: j, width: w }
 }
 
 function skipCSIBody(s: string, i: number): number {
@@ -594,10 +656,13 @@ function ansiDisplayWidth(line: string): number {
       i = skipStringSeqBody(line, i + 1, code === 0x9d)
       continue
     }
-    const cp = line.codePointAt(i) ?? code
-    const step = cp > 0xffff ? 2 : 1
-    w += codePointWidth(cp)
-    i += step
+    if (isControlCodePoint(code)) {
+      i++
+      continue
+    }
+    const cluster = nextDisplayCluster(line, i)
+    w += cluster.width
+    i = cluster.next
   }
   return w
 }
@@ -630,20 +695,18 @@ function clipAnsiLine(line: string, maxWidth: number): string {
       i = skipStringSeqBody(line, i + 1, code === 0x9d)
       continue
     }
-    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
+    if (isControlCodePoint(code)) {
       i++
       continue
     }
-    const cp = line.codePointAt(i) ?? code
-    const step = cp > 0xffff ? 2 : 1
-    const cw = codePointWidth(cp)
-    if (w + cw > maxWidth) {
+    const cluster = nextDisplayCluster(line, i)
+    if (w + cluster.width > maxWidth) {
       truncated = true
       break
     }
-    out += line.slice(i, i + step)
-    w += cw
-    i += step
+    out += line.slice(i, cluster.next)
+    w += cluster.width
+    i = cluster.next
   }
   if ((sawSGR || truncated) && !out.endsWith("\x1b[0m")) {
     out += "\x1b[0m"
@@ -692,7 +755,11 @@ export default function (pi: ExtensionApi): void {
   let pollTimer: ReturnType<typeof setTimeout> | null = null
   let expiryTimer: ReturnType<typeof setTimeout> | null = null
   let quickTimer: ReturnType<typeof setTimeout> | null = null
-  const burstTimers = new Set<ReturnType<typeof setTimeout>>()
+  let postTurnStartedAt = 0
+  let postTurnWatchUntil = 0
+  let postTurnBaselineRev = 0
+  let transientExpiresAt = 0
+  let consecutiveFailures = 0
   const waitCancels = new Set<() => void>()
 
   const isCompact = (): boolean => {
@@ -702,18 +769,50 @@ export default function (pi: ExtensionApi): void {
     return rows < 24 || lastWidth < 52
   }
 
-  const clearBurstTimers = (): void => {
-    for (const t of burstTimers) clearTimeout(t)
-    burstTimers.clear()
-  }
-
   const clearAllTimers = (): void => {
     if (pollTimer !== null) { clearTimeout(pollTimer); pollTimer = null }
     if (expiryTimer !== null) { clearTimeout(expiryTimer); expiryTimer = null }
     if (quickTimer !== null) { clearTimeout(quickTimer); quickTimer = null }
-    clearBurstTimers()
     for (const cancel of Array.from(waitCancels)) cancel()
     waitCancels.clear()
+  }
+
+  const clearStaleCache = (rerender: boolean): void => {
+    const hadState = currentLines.length > 0 || lastFinding !== null || transientExpiresAt > 0
+    currentLines = []
+    lastFinding = null
+    lastRev = 0
+    transientExpiresAt = 0
+    if (expiryTimer !== null) {
+      clearTimeout(expiryTimer)
+      expiryTimer = null
+    }
+    if (hadState && rerender) requestRender()
+  }
+
+  const nextPollDelay = (now: number): number => {
+    if (turnActive) return TURN_ACTIVE_POLL_MS
+    if (postTurnWatchUntil > now) {
+      const initialAt = postTurnStartedAt + TURN_STOP_INITIAL_DELAY_MS
+      if (now < initialAt) {
+        return Math.max(80, initialAt - now)
+      }
+      return Math.min(TURN_STOP_POLL_MS, Math.max(200, postTurnWatchUntil - now))
+    }
+    postTurnWatchUntil = 0
+    return IDLE_POLL_MS
+  }
+
+  const handlePollFailure = (disconnected: boolean): void => {
+    const now = Date.now()
+    consecutiveFailures++
+    const transientExpired = transientExpiresAt > 0 && now >= transientExpiresAt
+    if (disconnected || transientExpired || consecutiveFailures >= MAX_STALE_FAILURES) {
+      clearStaleCache(true)
+    }
+    if (widgetMounted && mode !== "hidden") {
+      schedulePoll(disconnected ? DISCONNECT_POLL_MS : nextPollDelay(now))
+    }
   }
 
   const waitCancelable = (ms: number, seq: number): Promise<boolean> => {
@@ -768,18 +867,14 @@ export default function (pi: ExtensionApi): void {
     quickTimer.unref?.()
   }
 
-  const scheduleBurst = (): void => {
+  const startPostTurnWatch = (): void => {
     if (disposed || mode === "hidden" || !widgetMounted) return
-    clearBurstTimers()
-    // turn_stop 後安排快速追蹤輪詢，確保捕捉 4.5 秒自動淡出的回合點評 murmur，待機再回低頻輪詢。
-    for (const ms of [350, 1200, 2500, 4500, 7000]) {
-      const t = setTimeout(() => {
-        burstTimers.delete(t)
-        void refreshState(false)
-      }, ms)
-      t.unref?.()
-      burstTimers.add(t)
-    }
+    // turn_stop 後在 25 秒觀察窗內維持 <= 1.5s 高頻輪詢，確保慢速 Stage 2 產出的 4.5s murmur 必定被接住。
+    const now = Date.now()
+    postTurnStartedAt = now
+    postTurnWatchUntil = now + TURN_STOP_WATCH_MS
+    postTurnBaselineRev = lastRev
+    schedulePoll(TURN_STOP_INITIAL_DELAY_MS)
   }
 
   const refreshState = async (force: boolean): Promise<Fields | null> => {
@@ -790,7 +885,7 @@ export default function (pi: ExtensionApi): void {
     }
     const rt = runtime()
     if (!rt) {
-      if (widgetMounted && mode !== "hidden") schedulePoll(4000)
+      handlePollFailure(true)
       return null
     }
     fetchInFlight = true
@@ -801,15 +896,26 @@ export default function (pi: ExtensionApi): void {
       const resp = await requestLocal(rt, "GET", TUI_STATE_PATH + qs, null, STATE_TIMEOUT_MS)
       if (disposed) return null
       if (!resp || resp.status !== 200) {
-        schedulePoll(turnActive ? 1500 : 5000)
+        handlePollFailure(false)
         return null
       }
       const data = fields(JSON.parse(resp.body))
-      if (!data) return null
+      if (!data) {
+        handlePollFailure(false)
+        return null
+      }
+      consecutiveFailures = 0
+      const now = Date.now()
       const rev = typeof data.rev === "number" ? data.rev : 0
+      const mood = text(data.mood)
       const lines = Array.isArray(data.lines) ? data.lines.filter((l): l is string => typeof l === "string") : []
+      const bubble = fields(data.bubble)
+      const bubbleKind = text(bubble?.kind)
       lastFinding = fields(data.finding)
       const changed = force || rev !== lastRev || cols !== lastFetchedCols || compact !== lastFetchedCompact
+      if (postTurnWatchUntil > 0 && rev !== postTurnBaselineRev && (bubbleKind === "murmur" || bubbleKind === "alert" || lastFinding !== null)) {
+        postTurnWatchUntil = 0
+      }
       lastRev = rev
       lastFetchedCols = cols
       lastFetchedCompact = compact
@@ -821,12 +927,29 @@ export default function (pi: ExtensionApi): void {
         clearTimeout(expiryTimer)
         expiryTimer = null
       }
-      const bubble = fields(data.bubble)
+      const isTransient =
+        bubbleKind === "murmur" ||
+        bubbleKind === "notice" ||
+        mood === "curious" ||
+        mood === "side_eye"
       const expStr = text(bubble?.expires_at)
-      if (expStr) {
-        const expMs = Date.parse(expStr)
-        if (Number.isFinite(expMs)) {
-          const wait = Math.max(80, expMs - Date.now() + 90)
+      const parsedExp = expStr ? Date.parse(expStr) : Number.NaN
+      if (isTransient) {
+        let localExp = now + TRANSIENT_BUBBLE_TTL_MS
+        if (Number.isFinite(parsedExp)) {
+          localExp = Math.max(now + 80, Math.min(parsedExp + 150, now + TRANSIENT_BUBBLE_TTL_MS))
+        }
+        transientExpiresAt = localExp
+        const wait = Math.max(80, localExp - now)
+        expiryTimer = setTimeout(() => {
+          expiryTimer = null
+          void refreshState(true)
+        }, wait)
+        expiryTimer.unref?.()
+      } else {
+        transientExpiresAt = 0
+        if (Number.isFinite(parsedExp)) {
+          const wait = Math.max(80, parsedExp - now + 90)
           expiryTimer = setTimeout(() => {
             expiryTimer = null
             void refreshState(true)
@@ -834,10 +957,10 @@ export default function (pi: ExtensionApi): void {
           expiryTimer.unref?.()
         }
       }
-      schedulePoll(turnActive ? 1200 : 6000)
+      schedulePoll(nextPollDelay(now))
       return data
     } catch {
-      schedulePoll(turnActive ? 1500 : 6000)
+      handlePollFailure(false)
       return null
     } finally {
       fetchInFlight = false
@@ -872,6 +995,10 @@ export default function (pi: ExtensionApi): void {
               scheduleQuickFetch(30)
             }
             if (mode === "hidden") return []
+            if (transientExpiresAt > 0 && Date.now() >= transientExpiresAt) {
+              clearStaleCache(false)
+              scheduleQuickFetch(30)
+            }
             if (lastFetchedCols !== lastWidth || lastFetchedCompact !== isCompact()) {
               scheduleQuickFetch(30)
             }
@@ -967,7 +1094,7 @@ export default function (pi: ExtensionApi): void {
     if (prompt) post("prompt_submit", event, ctx, { prompt: prompt })
     if (widgetMounted && mode !== "hidden") {
       turnActive = true
-      clearBurstTimers()
+      postTurnWatchUntil = 0
       scheduleQuickFetch(120)
     }
   })
@@ -985,7 +1112,7 @@ export default function (pi: ExtensionApi): void {
     post("turn_stop", event, ctx, {})
     if (widgetMounted && mode !== "hidden") {
       turnActive = false
-      scheduleBurst()
+      startPostTurnWatch()
     }
   })
 
@@ -993,6 +1120,9 @@ export default function (pi: ExtensionApi): void {
     disposed = true
     bootstrapSeq++
     turnActive = false
+    postTurnWatchUntil = 0
+    transientExpiresAt = 0
+    consecutiveFailures = 0
     clearAllTimers()
     post("session_end", event, ctx, {})
     if (widgetMounted) {
@@ -1014,6 +1144,9 @@ export default function (pi: ExtensionApi): void {
         switch (arg) {
           case "hide":
             mode = "hidden"
+            postTurnWatchUntil = 0
+            transientExpiresAt = 0
+            consecutiveFailures = 0
             clearAllTimers()
             mountWidget(ctx)
             notify(ctx, "SideEye 桌寵已隱藏（輸入 /sideeye show 重新顯示）")

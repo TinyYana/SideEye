@@ -935,4 +935,316 @@ process.stdout.write(JSON.stringify({ shrunkWidths, allReset, caughtMurmur: afte
 			}
 		}
 	})
+
+	// 4. 含 ✅、✨、❌、⚠️、全形中文與 SGR 色彩碼經 render(40) 裁切後，顯示寬度嚴格 <= 40。
+	t.Run("wide emoji clipping strictly within 40 cols", func(t *testing.T) {
+		out := runNode(t, `
+import http from "node:http";
+import { writeFileSync } from "node:fs";
+import { stripVTControlCharacters } from "node:util";
+import ext, { __ansiDisplayWidth, __clipAnsiLine } from "./extension.ts";
+
+// 獨立寬度驗證：以 stripVTControlCharacters 剝除 SGR 後逐字簇量測終端欄寬。
+function refWidth(raw) {
+  const plain = stripVTControlCharacters(raw);
+  const segs = [...new Intl.Segmenter("en", { granularity: "grapheme" }).segment(plain)].map((s) => s.segment);
+  let total = 0;
+  for (const g of segs) {
+    const cps = [...g].map((c) => c.codePointAt(0));
+    const first = cps[0];
+    if (first < 0x20 || first === 0x7f || (first >= 0x80 && first <= 0x9f)) continue;
+    if (cps.length === 1 && ((first >= 0x0300 && first <= 0x036f) || (first >= 0x200b && first <= 0x200f) || (first >= 0xfe00 && first <= 0xfe0f) || first === 0x20e3)) continue;
+    if (
+      /\p{Extended_Pictographic}/u.test(g) ||
+      cps.includes(0xfe0f) ||
+      (first >= 0x4e00 && first <= 0x9fff) ||
+      (first >= 0xff01 && first <= 0xff60)
+    ) {
+      total += 2;
+    } else {
+      total += 1;
+    }
+  }
+  return total;
+}
+
+const sampleLines = [
+  "\x1b[38;2;125;211;182m" + "✅".repeat(25) + "\x1b[0m",
+  "\x1b[38;2;245;165;36m✅ 測試 ✨ 通過 ❌ 失敗 ⚠️ 警告 全形中文超長內容超出四十欄寬度\x1b[0m",
+  "\x1b[1m" + "a".repeat(39) + "⚠️overflow\x1b[0m",
+  "\x1b[38;2;56;189;248m" + "a".repeat(39) + "✅overflow\x1b[0m",
+  "\x1b[38;2;229;77;46mcafe\u0301 ✅ ✨ ❌ ⚠️ 1\ufe0f\u20e3 全形中文測試文字再長一點點\x1b[0m",
+];
+
+const token = "t".repeat(40);
+const server = http.createServer((req, res) => {
+  if (req.url === "/v1/health") {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+    return;
+  }
+  if (req.url?.startsWith("/v1/tui-state")) {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ rev: 1, mood: "calm", lines: sampleLines }));
+    return;
+  }
+  res.writeHead(204);
+  res.end();
+});
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const addr = server.address();
+writeFileSync(process.env.SIDEEYE_RUNTIME, JSON.stringify({ version: 1, addr: "127.0.0.1:" + addr.port, token }), { mode: 0o600 });
+
+const handlers = {};
+let widget = null;
+ext({ on(name, fn) { handlers[name] = fn; }, registerCommand() {} });
+const ctx = {
+  mode: "tui",
+  hasUI: true,
+  ui: {
+    setWidget(_id, factory) { if (factory) widget = factory({ requestRender() {} }); },
+    notify() {},
+  },
+};
+handlers.session_start({}, ctx);
+await new Promise((r) => setTimeout(r, 120));
+
+const rendered = widget.render(40);
+const extWidths = rendered.map((l) => __ansiDisplayWidth(l));
+const refWidths = rendered.map((l) => refWidth(l));
+const allReset = rendered.every((l) => l.endsWith("\x1b[0m"));
+const edgeNoOrphanWarn = !stripVTControlCharacters(rendered[2]).includes("\u26a0");
+const directWidthCheck = {
+  check: __ansiDisplayWidth("✅"),
+  sparkle: __ansiDisplayWidth("✨"),
+  cross: __ansiDisplayWidth("❌"),
+  warn: __ansiDisplayWidth("⚠️"),
+  clippedCheck: refWidth(__clipAnsiLine("✅".repeat(25), 40)),
+};
+
+handlers.session_shutdown({}, ctx);
+server.close();
+process.stdout.write(JSON.stringify({ extWidths, refWidths, allReset, edgeNoOrphanWarn, directWidthCheck }));
+`)
+		var got struct {
+			ExtWidths        []int `json:"extWidths"`
+			RefWidths        []int `json:"refWidths"`
+			AllReset         bool  `json:"allReset"`
+			EdgeNoOrphanWarn bool  `json:"edgeNoOrphanWarn"`
+			DirectWidthCheck struct {
+				Check        int `json:"check"`
+				Sparkle      int `json:"sparkle"`
+				Cross        int `json:"cross"`
+				Warn         int `json:"warn"`
+				ClippedCheck int `json:"clippedCheck"`
+			} `json:"directWidthCheck"`
+		}
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("parse output %q: %v", out, err)
+		}
+		if len(got.ExtWidths) != 5 || len(got.RefWidths) != 5 || !got.AllReset || !got.EdgeNoOrphanWarn {
+			t.Fatalf("unexpected render result: %+v", got)
+		}
+		for i := range got.ExtWidths {
+			if got.ExtWidths[i] > 40 || got.RefWidths[i] > 40 {
+				t.Errorf("line %d exceeded 40 cols: ext=%d ref=%d", i, got.ExtWidths[i], got.RefWidths[i])
+			}
+		}
+		if got.DirectWidthCheck.Check != 2 || got.DirectWidthCheck.Sparkle != 2 || got.DirectWidthCheck.Cross != 2 || got.DirectWidthCheck.Warn != 2 || got.DirectWidthCheck.ClippedCheck > 40 {
+			t.Fatalf("direct emoji width check failed: %+v", got.DirectWidthCheck)
+		}
+	})
+
+	// 5. turn_stop 後慢速 LLM 在 +8.5s 才產生的 4.5s murmur 必須在 25s 觀察窗內被接住。
+	t.Run("turn_stop catches slow LLM murmur at +8.5s", func(t *testing.T) {
+		out := runNode(t, `
+import http from "node:http";
+import { writeFileSync } from "node:fs";
+import { mock } from "node:test";
+import ext from "./extension.ts";
+
+const realSetTimeout = globalThis.setTimeout;
+const settleIO = () => new Promise((r) => realSetTimeout(r, 8));
+
+let turnStopAt = 0;
+let pollCountAfterMurmur = 0;
+const token = "t".repeat(40);
+const server = http.createServer((req, res) => {
+  if (req.url === "/v1/health") {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+    return;
+  }
+  if (req.url?.startsWith("/v1/tui-state")) {
+    const now = Date.now();
+    const dt = turnStopAt > 0 ? now - turnStopAt : -1;
+    res.writeHead(200, { "content-type": "application/json" });
+    if (dt >= 8500 && dt < 13000) {
+      pollCountAfterMurmur++;
+      res.end(JSON.stringify({
+        rev: 3,
+        mood: "calm",
+        lines: ["\x1b[38;2;125;211;182m慢速模型點評捕捉成功\x1b[0m"],
+        bubble: { kind: "murmur", text: "慢速模型點評捕捉成功", expires_at: new Date(turnStopAt + 13000).toISOString() },
+      }));
+      return;
+    }
+    // 模擬 +1s 時 working 結束造成 rev 變動，但不應提早終止 25s 觀察窗。
+    const rev = dt >= 1000 && dt < 8500 ? 2 : 1;
+    res.end(JSON.stringify({ rev, mood: "calm", lines: ["\x1b[0m待機\x1b[0m"], bubble: { kind: "" } }));
+    return;
+  }
+  res.writeHead(204);
+  res.end();
+});
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const addr = server.address();
+writeFileSync(process.env.SIDEEYE_RUNTIME, JSON.stringify({ version: 1, addr: "127.0.0.1:" + addr.port, token }), { mode: 0o600 });
+
+mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_700_000_000_000 });
+const handlers = {};
+let widget = null;
+ext({ on(name, fn) { handlers[name] = fn; }, registerCommand() {} });
+const ctx = {
+  mode: "tui",
+  hasUI: true,
+  ui: {
+    setWidget(_id, factory) { if (factory) widget = factory({ requestRender() {} }); },
+    notify() {},
+  },
+};
+
+handlers.session_start({}, ctx);
+await settleIO();
+
+turnStopAt = Date.now();
+handlers.agent_end({}, ctx);
+await settleIO();
+
+let caughtAtMs = -1;
+// 每次步進 100ms（小於 STATE_TIMEOUT_MS=150ms），讓 loopback HTTP 在 timeout 前正常完成。
+for (let elapsed = 0; elapsed < 12500; elapsed += 100) {
+  mock.timers.tick(100);
+  await settleIO();
+  const rendered = widget.render(80).join("\n");
+  if (rendered.includes("慢速模型點評捕捉成功")) {
+    caughtAtMs = Date.now() - turnStopAt;
+    break;
+  }
+}
+
+handlers.session_shutdown({}, ctx);
+mock.timers.reset();
+server.close();
+process.stdout.write(JSON.stringify({ caughtAtMs, pollCountAfterMurmur }));
+`)
+		var got struct {
+			CaughtAtMs           int `json:"caughtAtMs"`
+			PollCountAfterMurmur int `json:"pollCountAfterMurmur"`
+		}
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("parse output %q: %v", out, err)
+		}
+		if got.CaughtAtMs < 8500 || got.CaughtAtMs >= 13000 {
+			t.Fatalf("slow LLM +8.5s murmur was not caught in window: %+v", got)
+		}
+	})
+
+	// 6. 收到 murmur 後服務斷線（無論 runtime.json 移除或僅 HTTP 失敗），20 秒後 render(80) 不再顯示過期 murmur。
+	t.Run("disconnect clears expired transient murmur cache after 20s", func(t *testing.T) {
+		out := runNode(t, `
+import http from "node:http";
+import { unlinkSync, writeFileSync } from "node:fs";
+import { mock } from "node:test";
+import ext from "./extension.ts";
+
+const realSetTimeout = globalThis.setTimeout;
+const settleIO = () => new Promise((r) => realSetTimeout(r, 15));
+
+async function runDisconnectCase(removeRuntime) {
+  const token = "t".repeat(40);
+  const server = http.createServer((req, res) => {
+    if (req.url === "/v1/health") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.url?.startsWith("/v1/tui-state")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        rev: 1,
+        mood: "calm",
+        lines: ["\x1b[38;2;125;211;182m斷線前碎念\x1b[0m"],
+        bubble: { kind: "murmur", text: "斷線前碎念" },
+      }));
+      return;
+    }
+    res.writeHead(204);
+    res.end();
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const addr = server.address();
+  writeFileSync(process.env.SIDEEYE_RUNTIME, JSON.stringify({ version: 1, addr: "127.0.0.1:" + addr.port, token }), { mode: 0o600 });
+
+  mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_700_000_000_000 });
+  const handlers = {};
+  let widget = null;
+  let renderRequests = 0;
+  ext({ on(name, fn) { handlers[name] = fn; }, registerCommand() {} });
+  const ctx = {
+    mode: "tui",
+    hasUI: true,
+    ui: {
+      setWidget(_id, factory) { if (factory) widget = factory({ requestRender() { renderRequests++; } }); },
+      notify() {},
+    },
+  };
+
+  handlers.session_start({}, ctx);
+  await settleIO();
+  const initialHasMurmur = widget.render(80).join("\n").includes("斷線前碎念");
+
+  // 模擬 sideeye serve 停止。
+  await new Promise((r) => server.close(r));
+  if (removeRuntime) {
+    try { unlinkSync(process.env.SIDEEYE_RUNTIME); } catch {}
+  }
+
+  for (let i = 0; i < 4; i++) {
+    mock.timers.tick(5000);
+    await settleIO();
+  }
+  const after20s = widget.render(80).join("\n");
+
+  handlers.session_shutdown({}, ctx);
+  mock.timers.reset();
+  return { initialHasMurmur, after20sHasMurmur: after20s.includes("斷線前碎念"), renderRequests };
+}
+
+const withUnlink = await runDisconnectCase(true);
+const withoutUnlink = await runDisconnectCase(false);
+process.stdout.write(JSON.stringify({ withUnlink, withoutUnlink }));
+`)
+		var got struct {
+			WithUnlink struct {
+				InitialHasMurmur  bool `json:"initialHasMurmur"`
+				After20sHasMurmur bool `json:"after20sHasMurmur"`
+				RenderRequests    int  `json:"renderRequests"`
+			} `json:"withUnlink"`
+			WithoutUnlink struct {
+				InitialHasMurmur  bool `json:"initialHasMurmur"`
+				After20sHasMurmur bool `json:"after20sHasMurmur"`
+				RenderRequests    int  `json:"renderRequests"`
+			} `json:"withoutUnlink"`
+		}
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("parse output %q: %v", out, err)
+		}
+		if !got.WithUnlink.InitialHasMurmur || got.WithUnlink.After20sHasMurmur {
+			t.Fatalf("disconnect with runtime removal failed: %+v", got.WithUnlink)
+		}
+		if !got.WithoutUnlink.InitialHasMurmur || got.WithoutUnlink.After20sHasMurmur {
+			t.Fatalf("disconnect without runtime removal failed: %+v", got.WithoutUnlink)
+		}
+	})
 }

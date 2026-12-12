@@ -204,19 +204,43 @@ func TestDockArea(t *testing.T) {
 	}
 }
 
-func TestAppClearFindingClosesOpenCardAndClearsState(t *testing.T) {
+func TestAppDismissFindingMatchesOnlyExactFindingID(t *testing.T) {
 	f := newFakeApp(nil)
 	f.drain()
-	f.open("s1")
-	f.ClearFinding("s1", "t-s1")
+
+	openWithID := func(session, findingID string) {
+		card := ledger.Card{FindingID: findingID, SessionID: session, Signal: observer.Stage2{TopicKey: "t-" + session}}
+		f.mu.Lock()
+		f.cards[session] = card
+		f.mu.Unlock()
+		f.openCard(BubbleFor(card))
+	}
+
+	openWithID("s1", "boot-1")
+	f.DismissFinding("boot-1")
 	if got := f.closed.Load(); got != 1 {
-		t.Fatalf("ClearFinding should close open matching card, got closed=%d", got)
+		t.Fatalf("DismissFinding should close open matching card, got closed=%d", got)
 	}
 	f.mu.Lock()
 	hasCur := f.hasCur
 	_, stillCached := f.cards["s1"]
 	f.mu.Unlock()
 	if hasCur || stillCached {
-		t.Fatalf("ClearFinding left stale state: hasCur=%v stillCached=%v", hasCur, stillCached)
+		t.Fatalf("DismissFinding left stale state: hasCur=%v stillCached=%v", hasCur, stillCached)
+	}
+
+	// 同 session 換成新卡 boot-2 後，遲到的 boot-1 DismissFinding 不得清掉 boot-2。
+	openWithID("s1", "boot-2")
+	f.DismissFinding("boot-1")
+	if got := f.closed.Load(); got != 1 {
+		t.Fatalf("stale DismissFinding closed newer card: closed=%d, want 1", got)
+	}
+	f.mu.Lock()
+	hasCur = f.hasCur
+	curID := f.cur.FindingID
+	cached, ok := f.cards["s1"]
+	f.mu.Unlock()
+	if !hasCur || curID != "boot-2" || !ok || cached.FindingID != "boot-2" {
+		t.Fatalf("stale DismissFinding corrupted newer card: hasCur=%v curID=%q cached=%+v", hasCur, curID, cached)
 	}
 }

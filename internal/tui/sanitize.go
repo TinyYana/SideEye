@@ -156,16 +156,19 @@ func ClipANSI(s string, maxW int) string {
 			i = skipStringSeqBody(rs, i+1, r == 0x9d)
 			continue
 		}
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+		if isControlRune(r) {
 			continue
 		}
-		rw := runeWidth(r)
-		if w+rw > maxW {
+		next, cw := nextDisplayCluster(rs, i)
+		if w+cw > maxW {
 			truncated = true
 			break
 		}
-		b.WriteRune(r)
-		w += rw
+		for k := i; k < next; k++ {
+			b.WriteRune(rs[k])
+		}
+		w += cw
+		i = next - 1
 	}
 	out := b.String()
 	if (sawSGR || truncated) && !strings.HasSuffix(out, ansiReset) {

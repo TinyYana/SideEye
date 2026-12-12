@@ -179,3 +179,47 @@ func TestClipANSIPreservesSGRAndBoundsWidth(t *testing.T) {
 		}
 	}
 }
+
+func TestDisplayWidthAndClipANSIWithWideEmojisAndZeroWidth(t *testing.T) {
+	widthCases := []struct {
+		s    string
+		want int
+	}{
+		{"✅", 2},
+		{"✨", 2},
+		{"❌", 2},
+		{"⚠️", 2},
+		{"1️⃣", 2},
+		{"e\u0301", 1},
+		{"\u200B\uFE0F", 0},
+		{"▀▄█", 3},
+		{"✅ 測試 ✨ ⚠️ ❌ 中文", 2 + 1 + 4 + 1 + 2 + 1 + 2 + 1 + 2 + 1 + 4},
+	}
+	for _, tc := range widthCases {
+		if got := DisplayWidth(tc.s); got != tc.want {
+			t.Errorf("DisplayWidth(%q) = %d, want %d", tc.s, got, tc.want)
+		}
+	}
+
+	// 含雙欄 Emoji、VS16、組合記號、全形中文與 SGR 色彩碼，裁切至 40 欄時寬度必須嚴格 <= 40 且不截斷字簇。
+	styled := "\x1b[38;2;125;211;182m✅ 完成 ✨ 狀態 ❌ 失敗 ⚠️ 警告 cafe\u0301 全形中文超出四十欄裁切邊界⚠️\x1b[0m"
+	for _, limit := range []int{11, 20, 39, 40} {
+		clipped := ClipANSI(styled, limit)
+		if w := DisplayWidth(clipped); w > limit {
+			t.Errorf("limit=%d: DisplayWidth=%d exceeds limit: %q", limit, w, clipped)
+		}
+		if !strings.HasSuffix(clipped, ansiReset) {
+			t.Errorf("limit=%d: missing ANSI reset suffix: %q", limit, clipped)
+		}
+	}
+
+	// 邊界 39 欄放不下寬 2 欄的 ⚠️（U+26A0 + U+FE0F），不得只留孤立 U+26A0。
+	edge := strings.Repeat("a", 39) + "⚠️tail"
+	clippedEdge := ClipANSI(edge, 40)
+	if w := DisplayWidth(clippedEdge); w != 39 {
+		t.Errorf("edge clipped width = %d, want 39 (%q)", w, clippedEdge)
+	}
+	if strings.ContainsRune(clippedEdge, 0x26A0) {
+		t.Errorf("edge clip split ⚠️ cluster: %q", clippedEdge)
+	}
+}

@@ -40,6 +40,7 @@ const (
 
 // Bubble 是短氣泡與點擊後開卡所需的最少資訊。完整卡片內容由 gui 持有。
 type Bubble struct {
+	FindingID string
 	SessionID string
 	Text      string // hook_line
 	Mood      Mood
@@ -276,10 +277,14 @@ func (c *Controller) Show(b Bubble, now time.Time) {
 	c.wake()
 }
 
-// ClearAlert 在外部通道（例如 TUI 或 OMP /sideeye）消費告警後，同步收起對應 session 的氣泡與紅點並回到 Calm。
-func (c *Controller) ClearAlert(sessionID string, now time.Time) {
+// DismissFinding 在回饋完成後，僅當目前氣泡的 FindingID 相符時才收起氣泡並回到 Calm，
+// 避免遲到的舊回饋依 session_id 誤殺同 session 剛冒出的新告警。
+func (c *Controller) DismissFinding(findingID string, now time.Time) {
+	if findingID == "" {
+		return
+	}
 	c.mu.Lock()
-	if sessionID != "" && c.session != sessionID && (c.bubble == nil || c.bubble.SessionID != sessionID) {
+	if c.bubble == nil || c.bubble.FindingID != findingID {
 		c.mu.Unlock()
 		return
 	}

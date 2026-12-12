@@ -23,10 +23,14 @@ import (
 
 // multiPresenter 把事件與狀態同步廣播給本機 liveState 與實際輸出（桌面 GUI 或日誌記錄器）。
 type multiPresenter struct {
+	live  *liveState
 	items []presenter
 }
 
 func (m multiPresenter) Present(c ledger.Card) {
+	if c.FindingID == "" && m.live != nil {
+		c.FindingID = m.live.NextFindingID()
+	}
 	for _, p := range m.items {
 		p.Present(c)
 	}
@@ -75,7 +79,7 @@ type liveState struct {
 	talkUntil      time.Time
 	findingID      string
 	findingCard    *ledger.Card
-	claimingID     string
+	claiming       map[string]struct{}
 	consumed       map[string]struct{}
 }
 
@@ -104,9 +108,22 @@ func newLiveState(charDir string) *liveState {
 		bootID:   newBootID(),
 		lastMood: pet.Calm,
 		busy:     map[string]time.Time{},
+		claiming: map[string]struct{}{},
 		consumed: map[string]struct{}{},
 		rev:      1,
 	}
+}
+
+// NextFindingID 產生帶 boot 前綴的唯一 FindingID，確保 liveState 與桌面 GUI 持有同一張卡片世代識別。
+func (l *liveState) NextFindingID() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.nextFindingIDLocked()
+}
+
+func (l *liveState) nextFindingIDLocked() string {
+	l.findingSeq++
+	return fmt.Sprintf("%s-%d", l.bootID, l.findingSeq)
 }
 
 func (l *liveState) Observe(session string, mood pet.Mood) {
@@ -211,8 +228,10 @@ func (l *liveState) Present(c ledger.Card) {
 	l.m.Ack(now)
 	l.m.Set(c.Signal.Mood, now)
 	l.lastMood = l.m.Tick(now)
-	l.findingSeq++
-	l.findingID = fmt.Sprintf("%s-%d", l.bootID, l.findingSeq)
+	if c.FindingID == "" {
+		c.FindingID = l.nextFindingIDLocked()
+	}
+	l.findingID = c.FindingID
 	cp := c
 	l.findingCard = &cp
 	l.bubbleKind = "alert"
@@ -233,22 +252,17 @@ func (l *liveState) Present(c ledger.Card) {
 	l.rev++
 }
 
-// ClearFinding 在使用者從桌面 Detail Card 送出回饋後同步清除待決告警。
-func (l *liveState) ClearFinding(sessionID, topicKey string) {
+// DismissFinding 僅當目前待決告警的 FindingID 相符時才標記消費並清除，絕不依 session_id 誤殺新卡。
+func (l *liveState) DismissFinding(findingID string) {
+	if findingID == "" {
+		return
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.findingCard == nil {
+	if l.findingCard == nil || l.findingID != findingID {
 		return
 	}
-	if sessionID != "" && l.findingCard.SessionID != sessionID {
-		return
-	}
-	if topicKey != "" && l.findingCard.Signal.TopicKey != topicKey {
-		return
-	}
-	if l.findingID != "" {
-		l.markConsumedLocked(l.findingID)
-	}
+	l.markConsumedLocked(findingID)
 	l.clearFindingLocked(l.now())
 }
 
@@ -430,12 +444,15 @@ var (
 	errFindingAlreadyHandled = errors.New("訊號已處理或處理中")
 )
 
-// ApplyFeedback 在鎖內原子認領 finding_id、執行帳本回饋，成功後消費該 ID 並收起當前告警氣泡。
-// 併發重複或已消費的同一 finding_id 會回傳 errFindingAlreadyHandled，不重複寫入帳本。
-func (l *liveState) ApplyFeedback(ctx context.Context, findingID string, act ledger.Action, apply func(context.Context, ledger.Card, ledger.Action) error) error {
+// ClaimFeedback 在鎖內原子認領 finding_id、執行帳本回饋，成功後消費該 ID 並條件式收起當前告警氣泡。
+// GUI 點擊與 HTTP /v1/feedback 共用此入口；併發重複或已消費的同一 finding_id 會回傳 errFindingAlreadyHandled，不重複寫入帳本。
+func (l *liveState) ClaimFeedback(ctx context.Context, findingID string, act ledger.Action, apply func(context.Context, ledger.Card, ledger.Action) error) error {
+	if findingID == "" {
+		return errFindingNotFound
+	}
 	l.mu.Lock()
 	l.pruneLocked(l.now())
-	if l.claimingID == findingID {
+	if _, busy := l.claiming[findingID]; busy {
 		l.mu.Unlock()
 		return errFindingAlreadyHandled
 	}
@@ -447,16 +464,14 @@ func (l *liveState) ApplyFeedback(ctx context.Context, findingID string, act led
 		l.mu.Unlock()
 		return errFindingNotFound
 	}
-	l.claimingID = findingID
+	l.claiming[findingID] = struct{}{}
 	card := *l.findingCard
 	l.mu.Unlock()
 
 	err := apply(ctx, card, act)
 
 	l.mu.Lock()
-	if l.claimingID == findingID {
-		l.claimingID = ""
-	}
+	delete(l.claiming, findingID)
 	if err != nil {
 		l.mu.Unlock()
 		return err
@@ -485,7 +500,7 @@ func (l *liveState) handleTUIState(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(state)
 }
 
-func (l *liveState) handleFeedback(apply func(context.Context, ledger.Card, ledger.Action) error) http.HandlerFunc {
+func (l *liveState) handleFeedback(submit func(context.Context, string, ledger.Action) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		req, err := protocol.ParseFeedback(r.Body)
 		if err != nil {
@@ -497,7 +512,7 @@ func (l *liveState) handleFeedback(apply func(context.Context, ledger.Card, ledg
 			http.Error(w, "回饋請求不合法", http.StatusBadRequest)
 			return
 		}
-		err = l.ApplyFeedback(r.Context(), req.FindingID, ledger.Action(req.Action), apply)
+		err = submit(r.Context(), req.FindingID, ledger.Action(req.Action))
 		if errors.Is(err, errFindingAlreadyHandled) {
 			http.Error(w, "訊號已處理", http.StatusConflict)
 			return

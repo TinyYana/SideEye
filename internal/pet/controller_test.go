@@ -510,3 +510,30 @@ func TestPetStaysOnScreenBottomThroughBubbleAndCard(t *testing.T) {
 		}
 	}
 }
+
+func TestControllerDismissFindingMatchesOnlyExactFindingID(t *testing.T) {
+	h := newHarness()
+	b1 := bubble(Alert)
+	b1.FindingID = "boot-1"
+	b1.Text = "舊告警"
+	h.c.Show(b1, h.at(0))
+
+	b2 := bubble(Alert)
+	b2.FindingID = "boot-2"
+	b2.Text = "新告警"
+	h.c.Show(b2, h.at(100*time.Millisecond))
+
+	// 遲到的舊卡 boot-1 回饋不可誤殺同 session 的新卡 boot-2。
+	h.c.DismissFinding("boot-1", h.at(200*time.Millisecond))
+	v := h.c.Paint(h.at(300*time.Millisecond), 0, 0, false)
+	if !v.Bubble.Visible || v.Bubble.Text != "新告警" {
+		t.Fatalf("stale DismissFinding cleared newer bubble: %+v", v.Bubble)
+	}
+
+	// 精確符合 boot-2 時才收起氣泡並回到 Calm。
+	h.c.DismissFinding("boot-2", h.at(400*time.Millisecond))
+	v2 := h.c.Paint(h.at(500*time.Millisecond), 0, 0, false)
+	if v2.Bubble.Visible {
+		t.Fatalf("matching DismissFinding left bubble visible: %+v", v2.Bubble)
+	}
+}

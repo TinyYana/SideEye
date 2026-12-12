@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -111,7 +112,7 @@ func sourceName(source string) string {
 // guiApp 是 *gui.App 的最小介面，測試換成假實作，不開任何視窗。
 type guiApp interface {
 	presenter
-	ClearFinding(sessionID, topicKey string)
+	DismissFinding(findingID string)
 	Run() error
 	Quit()
 }
@@ -314,35 +315,37 @@ func residentRun(ctx context.Context, o residentOpts, stderr io.Writer) int {
 	prefs, _ := observer.ParsePreferences(o.sensitivity, "", "")
 	c := &core{p: p, led: led, prefs: prefs}
 	live := newLiveState(o.character)
-	feedbackFn := func(ctx context.Context, card ledger.Card, act ledger.Action) error {
-		if err := c.feedback(ctx, card, act); err != nil {
-			return err
-		}
-		live.ClearFinding(card.SessionID, card.Signal.TopicKey)
-		return nil
-	}
 	var inner presenter = logPresenter{stderr}
 	var app guiApp
-	if o.gui {
-		loaded := pet.LoadRenderer(o.character, uint64(time.Now().UnixNano()))
-		app = newGUI(gui.Options{Loaded: loaded, Feedback: feedbackFn, Ack: p.Ack, Log: stderr})
-		inner = app
-	}
-	httpFeedbackFn := func(ctx context.Context, card ledger.Card, act ledger.Action) error {
-		if err := c.feedback(ctx, card, act); err != nil {
+	// GUI 點擊與 HTTP /v1/feedback 共用單一回饋入口：由 liveState 原子認領 FindingID，
+	// 僅第一個成功認領者寫入帳本、通知管線 Ack 並依 FindingID 條件式清除桌面卡片。
+	submitFeedback := func(ctx context.Context, findingID string, act ledger.Action) error {
+		if err := live.ClaimFeedback(ctx, findingID, act, c.feedback); err != nil {
 			return err
 		}
 		if app != nil {
-			app.ClearFinding(card.SessionID, card.Signal.TopicKey)
+			app.DismissFinding(findingID)
 		}
 		return nil
+	}
+	guiFeedbackFn := func(ctx context.Context, card ledger.Card, act ledger.Action) error {
+		err := submitFeedback(ctx, card.FindingID, act)
+		if errors.Is(err, errFindingAlreadyHandled) || errors.Is(err, errFindingNotFound) {
+			return nil
+		}
+		return err
+	}
+	if o.gui {
+		loaded := pet.LoadRenderer(o.character, uint64(time.Now().UnixNano()))
+		app = newGUI(gui.Options{Loaded: loaded, Feedback: guiFeedbackFn, Ack: p.Ack, Log: stderr})
+		inner = app
 	}
 
 	s, err := server.Start(server.Options{
 		RuntimePath:     o.runtimePath,
 		SocketPath:      o.socket,
 		TUIStateHandler: live.handleTUIState,
-		FeedbackHandler: live.handleFeedback(httpFeedbackFn),
+		FeedbackHandler: live.handleFeedback(submitFeedback),
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "sideeye %s: %v\n", name, err)
@@ -353,7 +356,7 @@ func residentRun(ctx context.Context, o residentOpts, stderr io.Writer) int {
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	pres := multiPresenter{items: []presenter{live, inner}}
+	pres := multiPresenter{live: live, items: []presenter{live, inner}}
 	if o.gui {
 		pres.Notice(noticeStartup, false)
 	} else {

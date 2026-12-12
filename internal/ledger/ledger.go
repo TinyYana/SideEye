@@ -49,6 +49,7 @@ const DefaultTimeout = 5 * time.Second
 
 // Card 是使用者回饋所針對的一則已通過全部防線的訊號。
 type Card struct {
+	FindingID string
 	SessionID string
 	CWD       string
 	Signal    observer.Stage2

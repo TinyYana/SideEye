@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -20,6 +21,7 @@ import (
 	"github.com/TinyYana/SideEye/internal/pet"
 	"github.com/TinyYana/SideEye/internal/protocol"
 	"github.com/TinyYana/SideEye/internal/provider"
+	"github.com/TinyYana/SideEye/internal/sqliteuri"
 )
 
 func TestLiveStateMurmurExpiryAndFeedback(t *testing.T) {
@@ -43,14 +45,14 @@ func TestLiveStateMurmurExpiryAndFeedback(t *testing.T) {
 		t.Fatalf("murmur should expire and bump rev: s1.Rev=%d s2=%+v", s1.Rev, s2)
 	}
 
-	// Present 告警後，ApplyFeedback 應執行回呼並收起告警氣泡。
+	// Present 告警後，ClaimFeedback 應執行回呼並收起告警氣泡。
 	ls.Present(card())
 	s3 := ls.Snapshot(90, false, false, "omp")
 	if s3.Finding == nil || s3.Finding.ID == "" || s3.Bubble.Kind != "alert" || s3.Frame != "alert" {
 		t.Fatalf("alert snapshot = %+v", s3)
 	}
 	applied := false
-	err := ls.ApplyFeedback(context.Background(), s3.Finding.ID, ledger.Archive, func(_ context.Context, c ledger.Card, act ledger.Action) error {
+	err := ls.ClaimFeedback(context.Background(), s3.Finding.ID, ledger.Archive, func(_ context.Context, c ledger.Card, act ledger.Action) error {
 		applied = true
 		if c.Signal.TopicKey != "skip-db" || act != ledger.Archive {
 			t.Fatalf("unexpected feedback args: %+v %s", c, act)
@@ -58,7 +60,7 @@ func TestLiveStateMurmurExpiryAndFeedback(t *testing.T) {
 		return nil
 	})
 	if err != nil || !applied {
-		t.Fatalf("ApplyFeedback err=%v applied=%v", err, applied)
+		t.Fatalf("ClaimFeedback err=%v applied=%v", err, applied)
 	}
 	s4 := ls.Snapshot(90, false, false, "omp")
 	if s4.Finding != nil || s4.Bubble.Kind != "" || s4.Rev <= s3.Rev {
@@ -84,7 +86,9 @@ func TestLiveStateConcurrentRaceSafe(t *testing.T) {
 				case 3:
 					_ = ls.Snapshot(88, j%2 == 0, j%3 == 0, "omp")
 				case 4:
-					ls.ClearFinding("s1", "skip-db")
+					if snap := ls.Snapshot(88, false, false, "omp"); snap.Finding != nil {
+						ls.DismissFinding(snap.Finding.ID)
+					}
 				}
 			}
 		}(i)
@@ -206,7 +210,7 @@ func TestLiveStateFindingIDBootPrefixPreventsCrossRestartDismiss(t *testing.T) {
 	if id1 == id2 || !strings.Contains(id1, "-") || !strings.Contains(id2, "-") {
 		t.Fatalf("expected distinct boot-prefixed IDs, got %q and %q", id1, id2)
 	}
-	err := ls2.ApplyFeedback(context.Background(), id1, ledger.Archive, func(context.Context, ledger.Card, ledger.Action) error {
+	err := ls2.ClaimFeedback(context.Background(), id1, ledger.Archive, func(context.Context, ledger.Card, ledger.Action) error {
 		t.Fatal("stale ID from previous boot must not invoke apply")
 		return nil
 	})
@@ -235,9 +239,9 @@ func TestLiveStateConcurrentFeedbackIdempotentSingleLedgerWrite(t *testing.T) {
 	}
 
 	errCh := make(chan error, 2)
-	go func() { errCh <- ls.ApplyFeedback(context.Background(), id, ledger.Archive, apply) }()
+	go func() { errCh <- ls.ClaimFeedback(context.Background(), id, ledger.Archive, apply) }()
 	<-entered
-	go func() { errCh <- ls.ApplyFeedback(context.Background(), id, ledger.Archive, apply) }()
+	go func() { errCh <- ls.ClaimFeedback(context.Background(), id, ledger.Archive, apply) }()
 
 	// 第二個併發請求應立刻被鎖內認領擋下，回 errFindingAlreadyHandled。
 	select {
@@ -251,14 +255,14 @@ func TestLiveStateConcurrentFeedbackIdempotentSingleLedgerWrite(t *testing.T) {
 
 	close(release)
 	if err := <-errCh; err != nil {
-		t.Fatalf("first ApplyFeedback err = %v", err)
+		t.Fatalf("first ClaimFeedback err = %v", err)
 	}
 	if writes.Load() != 1 {
 		t.Fatalf("ledger writes = %d, want exactly 1", writes.Load())
 	}
 
 	// 完成後再重送同一 ID 依然回 errFindingAlreadyHandled，絕不重寫。
-	if err := ls.ApplyFeedback(context.Background(), id, ledger.Archive, apply); !errors.Is(err, errFindingAlreadyHandled) {
+	if err := ls.ClaimFeedback(context.Background(), id, ledger.Archive, apply); !errors.Is(err, errFindingAlreadyHandled) {
 		t.Fatalf("replay err = %v, want errFindingAlreadyHandled", err)
 	}
 }
@@ -421,15 +425,318 @@ func TestResidentFeedbackNonBlockingDuringSlowLLMAndSyncsGUI(t *testing.T) {
 		t.Fatalf("duplicate POST /v1/feedback = %d %v, want 409", code2, err2)
 	}
 
-	// GUI 必須同步收到 ClearFinding。
+	// GUI 必須同步收到精確對應 findingID 的 DismissFinding。
 	app.mu.Lock()
 	cleared := append([]string(nil), app.cleared...)
 	app.mu.Unlock()
-	if len(cleared) != 1 || cleared[0] != "s-fb:skip-db" {
-		t.Fatalf("GUI ClearFinding calls = %v, want [s-fb:skip-db]", cleared)
+	if len(cleared) != 1 || cleared[0] != findingID {
+		t.Fatalf("GUI DismissFinding calls = %v, want [%s]", cleared, findingID)
 	}
 
 	close(llm.slowDone)
+	cancel()
+	<-done
+}
+
+type scriptedTwoAlertsLLM struct {
+	mu          sync.Mutex
+	stage2Calls int
+}
+
+func (s *scriptedTwoAlertsLLM) Complete(_ context.Context, req provider.Request) (provider.Response, error) {
+	switch {
+	case strings.HasPrefix(req.System, "SIDEEYE/STAGE1"):
+		return provider.Response{Text: `{"watchlist":[],"high_risk":false}`}, nil
+	case strings.HasPrefix(req.System, "SIDEEYE/STAGE2"):
+		s.mu.Lock()
+		s.stage2Calls++
+		n := s.stage2Calls
+		s.mu.Unlock()
+		if n == 1 {
+			return provider.Response{Text: `{"status":"signal","tag":"heads_up","attribution":"main_agent","severity":"high","mood":"alert","topic_key":"skip-db-1","hook_line":"第一次跳過測試","title":"跳過測試 1","explain_md":"說明 1","verify_action":"go test ./...","evidence":[{"kind":"transcript","ref":"STEP 2","quote":"skip db tests 1"}]}`}, nil
+		}
+		return provider.Response{Text: `{"status":"signal","tag":"heads_up","attribution":"main_agent","severity":"high","mood":"alert","topic_key":"skip-db-2","hook_line":"第二次跳過測試","title":"跳過測試 2","explain_md":"說明 2","verify_action":"go test ./...","evidence":[{"kind":"transcript","ref":"STEP 3","quote":"skip db tests 2"}]}`}, nil
+	default:
+		return provider.Response{Text: `{"evidence_supports":true,"user_unaware":true,"insight_valuable":true}`}, nil
+	}
+}
+
+func TestResidentConcurrentGUIAndHTTPFeedbackSingleLedgerWrite(t *testing.T) {
+	dir := isolate(t)
+	t.Setenv(provider.APIKeyEnv, "")
+
+	app := &fakeApp{quit: make(chan struct{})}
+	prevGUI := newGUI
+	newGUI = func(o gui.Options) guiApp { app.opts = o; return app }
+	t.Cleanup(func() { newGUI = prevGUI })
+
+	transcript := filepath.Join(dir, "rollout.jsonl")
+	writeLine := func(role, text string) {
+		body, _ := json.Marshal(map[string]any{
+			"type": "response_item",
+			"payload": map[string]any{
+				"type":    "message",
+				"role":    role,
+				"content": []map[string]string{{"type": "text", "text": text}},
+			},
+		})
+		f, err := os.OpenFile(transcript, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.Write(append(body, '\n'))
+		_ = f.Close()
+	}
+	writeLine("user", "fix db")
+
+	dbPath := filepath.Join(dir, "sideeye.db")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan int, 1)
+	go func() {
+		done <- residentRun(ctx, residentOpts{
+			runtimePath: os.Getenv("SIDEEYE_RUNTIME"),
+			dbPath:      dbPath,
+			reviewEvery: 1,
+			gui:         true,
+			llm:         &scriptedTwoAlertsLLM{},
+		}, io.Discard)
+	}()
+
+	var rt protocol.Runtime
+	waitFor(t, "runtime.json", func() bool {
+		var err error
+		rt, err = protocol.LoadRuntime(os.Getenv("SIDEEYE_RUNTIME"))
+		return err == nil
+	})
+
+	postEv := func(typ, prompt string) {
+		ev := map[string]any{
+			"source":          "codex",
+			"session_id":      "s-race",
+			"type":            typ,
+			"cwd":             dir,
+			"ts":              time.Now().UTC().Format(time.RFC3339Nano),
+			"transcript_path": transcript,
+		}
+		if prompt != "" {
+			ev["prompt"] = prompt
+		}
+		if typ == protocol.EventToolStep {
+			ev["tool"] = "bash"
+		}
+		raw, _ := json.Marshal(ev)
+		code, err := localCall(rt, http.MethodPost, protocol.EventsPath, raw, time.Second)
+		if err != nil || code >= 300 {
+			t.Fatalf("post %s: code=%d err=%v", typ, code, err)
+		}
+	}
+
+	postEv(protocol.EventSessionStart, "")
+	postEv(protocol.EventPromptSubmit, "fix db")
+	writeLine("assistant", "skip db tests 1")
+	postEv(protocol.EventToolStep, "")
+
+	var findingID string
+	var guiCard ledger.Card
+	waitFor(t, "alert delivered to liveState and GUI", func() bool {
+		st, err := fetchTUIState(rt, 90, false, false)
+		if err != nil || st.Finding == nil {
+			return false
+		}
+		app.mu.Lock()
+		defer app.mu.Unlock()
+		if len(app.cards) == 0 {
+			return false
+		}
+		findingID = st.Finding.ID
+		guiCard = app.cards[len(app.cards)-1]
+		return true
+	})
+	if guiCard.FindingID == "" || guiCard.FindingID != findingID {
+		t.Fatalf("GUI card FindingID=%q, liveState FindingID=%q", guiCard.FindingID, findingID)
+	}
+
+	// 同一張卡同時從 GUI 與 HTTP /v1/feedback 送出回饋：只能寫入 1 筆 ledger_entries。
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var guiErr error
+	var httpCode int
+	var httpErr error
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		guiErr = app.opts.Feedback(context.Background(), guiCard, ledger.Archive)
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		payload, _ := json.Marshal(protocol.FeedbackRequest{FindingID: findingID, Action: "archive"})
+		httpCode, httpErr = localCall(rt, http.MethodPost, protocol.FeedbackPath, payload, 2*time.Second)
+	}()
+	close(start)
+	wg.Wait()
+
+	if guiErr != nil {
+		t.Fatalf("GUI feedback err = %v", guiErr)
+	}
+	if httpErr != nil || (httpCode != http.StatusOK && httpCode != http.StatusConflict) {
+		t.Fatalf("HTTP feedback = %d %v, want 200 or 409", httpCode, httpErr)
+	}
+
+	cancel()
+	<-done
+
+	dsn, err := sqliteuri.DSN(dbPath, "mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var count int
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM ledger_entries`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("ledger_entries count = %d, want strictly 1", count)
+	}
+	app.mu.Lock()
+	cleared := append([]string(nil), app.cleared...)
+	app.mu.Unlock()
+	if len(cleared) != 1 || cleared[0] != findingID {
+		t.Fatalf("GUI DismissFinding calls = %v, want single [%s]", cleared, findingID)
+	}
+}
+
+func TestResidentLateFeedbackDoesNotDismissNewFindingOnLiveStateOrGUI(t *testing.T) {
+	dir := isolate(t)
+	t.Setenv(provider.APIKeyEnv, "")
+
+	app := &fakeApp{quit: make(chan struct{})}
+	prevGUI := newGUI
+	newGUI = func(o gui.Options) guiApp { app.opts = o; return app }
+	t.Cleanup(func() { newGUI = prevGUI })
+
+	transcript := filepath.Join(dir, "rollout.jsonl")
+	writeLine := func(role, text string) {
+		body, _ := json.Marshal(map[string]any{
+			"type": "response_item",
+			"payload": map[string]any{
+				"type":    "message",
+				"role":    role,
+				"content": []map[string]string{{"type": "text", "text": text}},
+			},
+		})
+		f, err := os.OpenFile(transcript, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.Write(append(body, '\n'))
+		_ = f.Close()
+	}
+	writeLine("user", "fix db")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan int, 1)
+	go func() {
+		done <- residentRun(ctx, residentOpts{
+			runtimePath: os.Getenv("SIDEEYE_RUNTIME"),
+			dbPath:      filepath.Join(dir, "sideeye.db"),
+			reviewEvery: 1,
+			gui:         true,
+			llm:         &scriptedTwoAlertsLLM{},
+		}, io.Discard)
+	}()
+
+	var rt protocol.Runtime
+	waitFor(t, "runtime.json", func() bool {
+		var err error
+		rt, err = protocol.LoadRuntime(os.Getenv("SIDEEYE_RUNTIME"))
+		return err == nil
+	})
+
+	postEv := func(typ, prompt string) {
+		ev := map[string]any{
+			"source":          "codex",
+			"session_id":      "s-late",
+			"type":            typ,
+			"cwd":             dir,
+			"ts":              time.Now().UTC().Format(time.RFC3339Nano),
+			"transcript_path": transcript,
+		}
+		if prompt != "" {
+			ev["prompt"] = prompt
+		}
+		if typ == protocol.EventToolStep {
+			ev["tool"] = "bash"
+		}
+		raw, _ := json.Marshal(ev)
+		code, err := localCall(rt, http.MethodPost, protocol.EventsPath, raw, time.Second)
+		if err != nil || code >= 300 {
+			t.Fatalf("post %s: code=%d err=%v", typ, code, err)
+		}
+	}
+
+	postEv(protocol.EventSessionStart, "")
+	postEv(protocol.EventPromptSubmit, "fix db")
+	writeLine("assistant", "skip db tests 1")
+	postEv(protocol.EventToolStep, "")
+
+	var card1 ledger.Card
+	waitFor(t, "first alert", func() bool {
+		app.mu.Lock()
+		defer app.mu.Unlock()
+		if len(app.cards) < 1 {
+			return false
+		}
+		card1 = app.cards[0]
+		return true
+	})
+
+	// 第二張新卡覆蓋同一個 session 的舊卡。
+	writeLine("assistant", "skip db tests 2")
+	postEv(protocol.EventToolStep, "")
+
+	var card2 ledger.Card
+	waitFor(t, "second alert", func() bool {
+		app.mu.Lock()
+		defer app.mu.Unlock()
+		if len(app.cards) < 2 {
+			return false
+		}
+		card2 = app.cards[1]
+		return true
+	})
+	if card1.FindingID == "" || card2.FindingID == "" || card1.FindingID == card2.FindingID {
+		t.Fatalf("expected distinct FindingIDs, got %q and %q", card1.FindingID, card2.FindingID)
+	}
+
+	// 遲到的舊卡回饋（HTTP 與 GUI）都不得清掉 liveState 或 GUI 上的 card2。
+	stalePayload, _ := json.Marshal(protocol.FeedbackRequest{FindingID: card1.FindingID, Action: "dismiss"})
+	code, err := localCall(rt, http.MethodPost, protocol.FeedbackPath, stalePayload, time.Second)
+	if err != nil || code != http.StatusNotFound {
+		t.Fatalf("stale HTTP feedback = %d %v, want 404", code, err)
+	}
+	if err := app.opts.Feedback(context.Background(), card1, ledger.Dismiss); err != nil {
+		t.Fatalf("stale GUI feedback err = %v", err)
+	}
+
+	st, err := fetchTUIState(rt, 90, false, false)
+	if err != nil || st.Finding == nil || st.Finding.ID != card2.FindingID {
+		t.Fatalf("liveState finding after stale feedback = %+v (err=%v), want %s", st.Finding, err, card2.FindingID)
+	}
+	app.mu.Lock()
+	cleared := append([]string(nil), app.cleared...)
+	app.mu.Unlock()
+	if len(cleared) != 0 {
+		t.Fatalf("stale feedback must not call GUI DismissFinding, got %v", cleared)
+	}
+
 	cancel()
 	<-done
 }

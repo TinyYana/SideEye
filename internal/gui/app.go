@@ -135,19 +135,21 @@ func (a *App) Murmur(text string) {
 	a.do(func() { a.ctrl.Murmur(text, now) })
 }
 
-// ClearFinding 在外部通道（TUI 或 OMP /sideeye）送出回饋後，同步清除桌面氣泡、紅點與開啟中的 Detail Card。
-func (a *App) ClearFinding(sessionID, topicKey string) {
+// DismissFinding 在回饋完成後，僅當目前快取、顯示氣泡或開啟中的卡片 FindingID 相符時才清除，
+// 避免遲到的舊回饋依 session_id 誤殺同 session 剛抵達的新告警。
+func (a *App) DismissFinding(findingID string) {
+	if findingID == "" {
+		return
+	}
 	now := time.Now()
 	a.do(func() {
 		a.mu.Lock()
-		if existing, ok := a.cards[sessionID]; ok {
-			if topicKey == "" || existing.Signal.TopicKey == topicKey {
-				delete(a.cards, sessionID)
+		for sid, existing := range a.cards {
+			if existing.FindingID == findingID {
+				delete(a.cards, sid)
 			}
 		}
-		closeCur := a.hasCur &&
-			(sessionID == "" || a.cur.SessionID == sessionID) &&
-			(topicKey == "" || a.cur.Signal.TopicKey == topicKey)
+		closeCur := a.hasCur && a.cur.FindingID == findingID
 		if closeCur {
 			a.hasCur = false
 			a.busy = false
@@ -158,7 +160,7 @@ func (a *App) ClearFinding(sessionID, topicKey string) {
 		closing := a.closing
 		a.mu.Unlock()
 		if ctrl != nil {
-			ctrl.ClearAlert(sessionID, now)
+			ctrl.DismissFinding(findingID, now)
 		}
 		if closeCur && !closing && a.ctx.Err() == nil {
 			a.runMain(a.closeCard)
