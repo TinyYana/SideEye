@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/TinyYana/SideEye/internal/adapter"
@@ -93,6 +94,10 @@ type Result struct {
 type Pipeline struct {
 	cfg Config
 
+	// nextAlertGen 跨所有 session 與同 sessionID 重開嚴格單調遞增（1, 2, 3, ...），
+	// 確保舊會話未消費告警遲到的 AckAlert 絕不會與重開後的新告警撞號。
+	nextAlertGen atomic.Uint64
+
 	mu       sync.Mutex
 	sessions map[string]*session
 }
@@ -115,7 +120,6 @@ type session struct {
 	// 讓 /v1/feedback 的 Ack 與 SetReviewEvery 在慢速 LLM 呼叫期間也能毫秒級完成。
 	stateMu      sync.Mutex
 	machine      *pet.Machine
-	alertGen     uint64
 	unreadAlerts map[uint64]unreadAlert
 	ignored      bool
 	watchlist    []observer.WatchItem
@@ -204,15 +208,14 @@ func (s *session) setMood(next pet.Mood, now time.Time) (bool, pet.Mood) {
 	return shown, mood
 }
 
-func (s *session) recordSignal(next pet.Mood, now time.Time) (bool, pet.Mood, uint64, int) {
+func (p *Pipeline) recordSignal(s *session, next pet.Mood, now time.Time) (bool, pet.Mood, uint64, int) {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
 	shown := s.machine.Set(next, now)
 	mood := s.machine.Tick(now)
 	var gen uint64
 	if shown && next.Level() >= pet.Curious.Level() {
-		s.alertGen++
-		gen = s.alertGen
+		gen = p.nextAlertGen.Add(1)
 		if s.unreadAlerts == nil {
 			s.unreadAlerts = map[uint64]unreadAlert{}
 		}
@@ -558,7 +561,7 @@ func (p *Pipeline) stage2(ctx context.Context, s *session, reason string) (Resul
 		p.cfg.Gate.Mark(s.id, sig)
 		res.Downgraded = true
 	case observer.CriticPass:
-		shown, mood, gen, unread := s.recordSignal(sig.Mood, now)
+		shown, mood, gen, unread := p.recordSignal(s, sig.Mood, now)
 		res.Mood = mood
 		res.UnreadAlerts = unread
 		p.cfg.Gate.Mark(s.id, sig)
@@ -704,8 +707,9 @@ func (p *Pipeline) Ack(sessionID string) {
 	s.machine.Ack(p.cfg.Now())
 }
 
-// AckAlert 依告警世代確認已讀：只清除世代 <= gen 的未讀告警，若同 session 已有更新世代的未讀告警，
-// 保持目前 mood 與 UnreadAlerts > 0，絕不讓舊卡遲到的回饋透過後續 tool_step 誤清剛冒出的新告警。
+// AckAlert 依 Pipeline 級嚴格單調遞增的告警世代確認已讀：只清除世代 <= gen 的未讀告警，
+// 若同 session（或結束後重開的同 sessionID）已有更新世代的未讀告警，保持目前 mood 與 UnreadAlerts > 0，
+// 絕不讓舊卡遲到的回饋透過後續 tool_step 誤清剛冒出的新告警。
 func (p *Pipeline) AckAlert(sessionID string, gen uint64) {
 	if gen == 0 {
 		p.Ack(sessionID)

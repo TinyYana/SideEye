@@ -779,7 +779,6 @@ export default function (pi: ExtensionApi): void {
     currentLines = []
     lastFinding = null
     lastRev = 0
-    lastFetchedCols = 0
     transientExpiresAt = 0
     if (expiryTimer !== null) {
       clearTimeout(expiryTimer)
@@ -809,7 +808,12 @@ export default function (pi: ExtensionApi): void {
       clearStaleCache(true)
     }
     if (widgetMounted && mode !== "hidden") {
-      schedulePoll(disconnected ? DISCONNECT_POLL_MS : nextPollDelay(now))
+      if (quickTimer !== null) {
+        clearTimeout(quickTimer)
+        quickTimer = null
+      }
+      const delay = disconnected || consecutiveFailures >= MAX_STALE_FAILURES ? DISCONNECT_POLL_MS : nextPollDelay(now)
+      schedulePoll(delay)
     }
   }
 
@@ -955,6 +959,9 @@ export default function (pi: ExtensionApi): void {
           expiryTimer.unref?.()
         }
       }
+      if (lastFetchedCols !== lastWidth || lastFetchedCompact !== isCompact()) {
+        refetchAfterFlight = true
+      }
       schedulePoll(nextPollDelay(now))
       return data
     } catch {
@@ -964,7 +971,9 @@ export default function (pi: ExtensionApi): void {
       fetchInFlight = false
       if (refetchAfterFlight && !disposed) {
         refetchAfterFlight = false
-        scheduleQuickFetch(30)
+        if (consecutiveFailures === 0) {
+          scheduleQuickFetch(30)
+        }
       }
     }
   }
@@ -992,16 +1001,21 @@ export default function (pi: ExtensionApi): void {
           render(width: number): string[] {
             const maxW = Math.max(1, Math.floor(width || 80))
             const fetchW = Math.max(20, maxW)
+            let needFetch = false
             if (fetchW !== lastWidth) {
               lastWidth = fetchW
-              scheduleQuickFetch(30)
+              needFetch = true
             }
             if (mode === "hidden") return []
             if (transientExpiresAt > 0 && Date.now() >= transientExpiresAt) {
               clearStaleCache(false)
-              scheduleQuickFetch(30)
+              needFetch = true
             }
-            if (lastFetchedCols !== lastWidth || lastFetchedCompact !== isCompact()) {
+            if (lastFetchedCols > 0 && (lastFetchedCols !== lastWidth || lastFetchedCompact !== isCompact())) {
+              needFetch = true
+            }
+            // 斷線退避期間只由既有輪詢計時器依 4s/5s 間隔重試，render(width) 絕不可繞過退避狂打 HTTP。
+            if (needFetch && consecutiveFailures === 0 && !fetchInFlight) {
               scheduleQuickFetch(30)
             }
             return currentLines.map((line) => clipAnsiLine(line, maxW))
@@ -1061,7 +1075,10 @@ export default function (pi: ExtensionApi): void {
       }
       if (disposed || seq !== bootstrapSeq) return
       clearStaleCache(true)
-      if (!spawnServeIfMissing()) return
+      if (!spawnServeIfMissing()) {
+        handlePollFailure(true)
+        return
+      }
       for (let i = 0; i < 18 && !disposed && seq === bootstrapSeq; i++) {
         if (!(await waitCancelable(100, seq))) return
         if (await daemonHealthy()) {
@@ -1070,6 +1087,9 @@ export default function (pi: ExtensionApi): void {
           await refreshState(true)
           return
         }
+      }
+      if (!disposed && seq === bootstrapSeq) {
+        handlePollFailure(true)
       }
     } finally {
       if (activeBootstrapSeq === seq) activeBootstrapSeq = -1

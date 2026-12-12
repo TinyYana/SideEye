@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -241,24 +242,25 @@ func TestLiveStateConcurrentFeedbackIdempotentSingleLedgerWrite(t *testing.T) {
 		return nil
 	}
 
-	errCh := make(chan error, 2)
-	go func() { errCh <- ls.ClaimFeedback(context.Background(), id, ledger.Archive, apply) }()
+	firstErr := make(chan error, 1)
+	secondErr := make(chan error, 1)
+	go func() { firstErr <- ls.ClaimFeedback(context.Background(), id, ledger.Archive, apply) }()
 	<-entered
-	go func() { errCh <- ls.ClaimFeedback(context.Background(), id, ledger.Archive, apply) }()
+	go func() { secondErr <- ls.ClaimFeedback(context.Background(), id, ledger.Archive, apply) }()
 
-	// 第二個併發請求應立刻被鎖內認領擋下，回 errFindingAlreadyHandled。
+	// 第一個請求尚未完成寫入前，第二個併發請求應在鎖外等待結果同步（不得提早當成已消費返回）。
 	select {
-	case err := <-errCh:
-		if !errors.Is(err, errFindingAlreadyHandled) {
-			t.Fatalf("concurrent duplicate err = %v, want errFindingAlreadyHandled", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("concurrent duplicate blocked instead of failing fast")
+	case err := <-secondErr:
+		t.Fatalf("concurrent duplicate returned before in-flight write settled: %v", err)
+	case <-time.After(30 * time.Millisecond):
 	}
 
 	close(release)
-	if err := <-errCh; err != nil {
+	if err := <-firstErr; err != nil {
 		t.Fatalf("first ClaimFeedback err = %v", err)
+	}
+	if err := <-secondErr; !errors.Is(err, errFindingAlreadyHandled) {
+		t.Fatalf("concurrent duplicate after success err = %v, want errFindingAlreadyHandled", err)
 	}
 	if writes.Load() != 1 {
 		t.Fatalf("ledger writes = %d, want exactly 1", writes.Load())
@@ -1033,5 +1035,273 @@ func TestResidentInFlightClaimAckAndToolStepPreserveNewerAlert(t *testing.T) {
 	}
 	if got := p.Mood("s-interleave"); got != pet.Calm {
 		t.Fatalf("after claiming B, Mood = %s, want calm", got)
+	}
+}
+
+// TestResidentSessionReopenLateAckPreservesNewAlert 驗證跨 session 重開告警世代隔離：
+// 同 sessionID 產生卡 A → session 結束重開並產生卡 B → 遲到的卡 A AckAlert 執行並跑無訊號 tool_step；
+// 斷言 B 的 UnreadAlerts 仍 > 0 且 liveState 與 pet.Controller 上的 B 完全不受影響。
+func TestResidentSessionReopenLateAckPreservesNewAlert(t *testing.T) {
+	dir := t.TempDir()
+	store, err := audit.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	led, err := ledger.Open(filepath.Join(dir, "sideeye.db"), ledger.Options{
+		NotesDir:      filepath.Join(dir, "notes"),
+		CandidatesDir: filepath.Join(dir, "regressions"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer led.Close()
+
+	transcript := filepath.Join(dir, "rollout.jsonl")
+	writeLine := func(role, text string) {
+		body, _ := json.Marshal(map[string]any{
+			"type": "response_item",
+			"payload": map[string]any{
+				"type":    "message",
+				"role":    role,
+				"content": []map[string]string{{"type": "text", "text": text}},
+			},
+		})
+		f, err := os.OpenFile(transcript, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.Write(append(body, '\n'))
+		_ = f.Close()
+	}
+	writeLine("user", "fix db")
+
+	now := time.Date(2026, 12, 12, 12, 30, 0, 0, time.UTC)
+	var nowMu sync.Mutex
+	clock := func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return now
+	}
+
+	p, err := pipeline.New(pipeline.Config{
+		Store:       store,
+		LLM:         &scriptedTwoAlertsLLM{},
+		ReviewEvery: 1,
+		Gate:        observer.NewGate(time.Minute),
+		Now:         clock,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &core{p: p, led: led}
+
+	live := newLiveState("")
+	live.now = clock
+
+	loaded := pet.LoadRenderer("", 1)
+	ctrl := pet.NewController(pet.ControllerConfig{
+		Renderer:  loaded.Renderer,
+		Character: loaded.Character,
+		Pet:       noopPetWindow{},
+		Card:      noopPetWindow{},
+		Env:       noopPetEnv{},
+		Work:      pet.IRect{X: 0, Y: 0, W: 1440, H: 900},
+		Hooks:     pet.Hooks{Ack: p.Ack, AckAlert: p.AckAlert},
+	})
+	pres := multiPresenter{
+		live:  live,
+		items: []presenter{live, &ctrlPresenter{ctrl: ctrl, now: clock}},
+	}
+
+	handleEv := func(typ, prompt string) pipeline.Result {
+		ev := protocol.Event{
+			Source:         "codex",
+			SessionID:      "s-reopen",
+			Type:           typ,
+			CWD:            dir,
+			TS:             clock(),
+			TranscriptPath: transcript,
+			Prompt:         prompt,
+		}
+		if typ == protocol.EventToolStep {
+			ev.Tool = "bash"
+		}
+		res, err := p.Handle(context.Background(), ev)
+		if err != nil {
+			t.Fatalf("Handle(%s): %v", typ, err)
+		}
+		dispatch(res, pres)
+		return res
+	}
+
+	// 1. 首次開啟 s-reopen 產生卡 A（世代 1）。
+	handleEv(protocol.EventSessionStart, "")
+	handleEv(protocol.EventPromptSubmit, "fix db")
+	writeLine("assistant", "skip db tests 1")
+	resA := handleEv(protocol.EventToolStep, "")
+	if resA.Signal == nil || resA.AlertGen != 1 || resA.UnreadAlerts != 1 {
+		t.Fatalf("alert A = %+v, want AlertGen=1 UnreadAlerts=1", resA)
+	}
+	idA := live.Snapshot(90, false, false, "omp").Finding.ID
+
+	// 2. s-reopen 結束並重新開啟，產生卡 B（世代 2，絕不與 A 撞號）。
+	handleEv(protocol.EventSessionEnd, "")
+	handleEv(protocol.EventSessionStart, "")
+	handleEv(protocol.EventPromptSubmit, "fix db again")
+	writeLine("assistant", "skip db tests 2")
+	resB := handleEv(protocol.EventToolStep, "")
+	if resB.Signal == nil || resB.AlertGen <= resA.AlertGen || resB.UnreadAlerts != 1 {
+		t.Fatalf("alert B after reopen = %+v, want AlertGen > %d and UnreadAlerts=1", resB, resA.AlertGen)
+	}
+	idB := live.Snapshot(90, false, false, "omp").Finding.ID
+	if idB == "" || idB == idA {
+		t.Fatalf("expected distinct FindingID for alert B, got idA=%q idB=%q", idA, idB)
+	}
+
+	// 3. 遲到的卡 A 回饋執行 c.feedback（內含 p.AckAlert("s-reopen", 1)）並跑一次無訊號 tool_step。
+	if err := live.ClaimFeedback(context.Background(), idA, ledger.Archive, c.feedback); err != nil {
+		t.Fatalf("late claim A failed: %v", err)
+	}
+	ctrl.DismissFinding(idA, clock())
+
+	resNext := handleEv(protocol.EventToolStep, "")
+	if resNext.Signal != nil {
+		t.Fatalf("expected no-signal tool_step, got %+v", resNext.Signal)
+	}
+	if resNext.UnreadAlerts <= 0 || p.UnreadAlerts("s-reopen") <= 0 || resNext.Mood != pet.Alert {
+		t.Fatalf("after reopen + late Ack(A) + tool_step, B must remain unread: res=%+v unread=%d", resNext, p.UnreadAlerts("s-reopen"))
+	}
+
+	// 4. 斷言 liveState 與 pet.Controller 上的卡 B 完全不受影響。
+	snapAfter := live.Snapshot(90, false, false, "omp")
+	if snapAfter.Finding == nil || snapAfter.Finding.ID != idB || snapAfter.Mood != string(pet.Alert) || snapAfter.Bubble.Kind != "alert" {
+		t.Fatalf("liveState lost alert B after reopen + late Ack(A): %+v", snapAfter)
+	}
+	view := ctrl.Paint(clock(), 0, 0, false)
+	if !view.Bubble.Visible || !view.Bubble.Interactive || view.Bubble.Text != "第二次跳過測試" {
+		t.Fatalf("pet.Controller lost alert B after reopen + late Ack(A): %+v", view.Bubble)
+	}
+}
+
+// TestLiveStateConcurrentFeedbackInFlightFailureKeepsGUICardOpenAndRetryable 驗證併發回饋失敗同步：
+// HTTP 先認領但模擬帳本寫入回傳 error，期間併發的 GUI 回饋必須等待並收到錯誤（不可當成已完成無聲關卡），
+// 且之後重試仍可成功寫入 1 筆帳本。
+func TestLiveStateConcurrentFeedbackInFlightFailureKeepsGUICardOpenAndRetryable(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "sideeye.db")
+	led, err := ledger.Open(dbPath, ledger.Options{
+		NotesDir:      filepath.Join(dir, "notes"),
+		CandidatesDir: filepath.Join(dir, "regressions"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer led.Close()
+
+	live := newLiveState("")
+	c := card()
+	c.FindingID = live.NextFindingID()
+	live.Present(c)
+
+	errSimulatedWrite := errors.New("simulated ledger write error")
+	var attempts atomic.Int32
+	httpEntered := make(chan struct{})
+	releaseHTTP := make(chan struct{})
+
+	apply := func(ctx context.Context, target ledger.Card, act ledger.Action) error {
+		if attempts.Add(1) == 1 {
+			close(httpEntered)
+			<-releaseHTTP
+			return errSimulatedWrite
+		}
+		_, err := led.Apply(ctx, target, act)
+		return err
+	}
+
+	var dismissMu sync.Mutex
+	var dismissed []string
+	submitFeedback, guiFeedbackFn := newFeedbackHandlers(live, apply, func(id string) {
+		dismissMu.Lock()
+		dismissed = append(dismissed, id)
+		dismissMu.Unlock()
+	})
+	httpHandler := live.handleFeedback(submitFeedback)
+
+	// 1. HTTP 先認領卡 A 並停在模擬帳本寫入途中。
+	httpCodeCh := make(chan int, 1)
+	go func() {
+		body, _ := json.Marshal(protocol.FeedbackRequest{FindingID: c.FindingID, Action: "archive"})
+		req := httptest.NewRequest(http.MethodPost, protocol.FeedbackPath, bytes.NewReader(body))
+		rec := httptest.NewRecorder()
+		httpHandler.ServeHTTP(rec, req)
+		httpCodeCh <- rec.Code
+	}()
+	<-httpEntered
+
+	// 2. 期間併發的 GUI 點擊回饋，必須等待 HTTP 寫入結果，絕不可提早回 nil 無聲關卡。
+	guiErrCh := make(chan error, 1)
+	go func() {
+		guiErrCh <- guiFeedbackFn(context.Background(), c, ledger.Archive)
+	}()
+	select {
+	case err := <-guiErrCh:
+		t.Fatalf("GUI feedback returned early while HTTP write still in-flight: err=%v", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	// 3. 放行 HTTP 模擬帳本寫入失敗：HTTP 回 500、GUI 也必須收到錯誤、卡片維持開啟未關閉。
+	close(releaseHTTP)
+	if code := <-httpCodeCh; code != http.StatusInternalServerError {
+		t.Fatalf("failed HTTP feedback status = %d, want 500", code)
+	}
+	if err := <-guiErrCh; !errors.Is(err, errSimulatedWrite) {
+		t.Fatalf("concurrent GUI feedback err = %v, want %v (must NOT silently close card)", err, errSimulatedWrite)
+	}
+	dismissMu.Lock()
+	dismissCount := len(dismissed)
+	dismissMu.Unlock()
+	if dismissCount != 0 {
+		t.Fatalf("failed write must not dismiss GUI card, got %d calls", dismissCount)
+	}
+	snapAfterFail := live.Snapshot(90, false, false, "omp")
+	if snapAfterFail.Finding == nil || snapAfterFail.Finding.ID != c.FindingID {
+		t.Fatalf("liveState must retain card for retry after failed write: %+v", snapAfterFail.Finding)
+	}
+
+	// 4. 之後重試（GUI）成功寫入 1 筆帳本並正式消費關卡；再重送 HTTP 則回 409 不重寫。
+	if err := guiFeedbackFn(context.Background(), c, ledger.Archive); err != nil {
+		t.Fatalf("retry GUI feedback failed: %v", err)
+	}
+	dismissMu.Lock()
+	gotDismissed := append([]string(nil), dismissed...)
+	dismissMu.Unlock()
+	if len(gotDismissed) != 1 || gotDismissed[0] != c.FindingID {
+		t.Fatalf("dismissed after retry = %v, want [%s]", gotDismissed, c.FindingID)
+	}
+	body, _ := json.Marshal(protocol.FeedbackRequest{FindingID: c.FindingID, Action: "archive"})
+	req := httptest.NewRequest(http.MethodPost, protocol.FeedbackPath, bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	httpHandler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("replay HTTP feedback after retry = %d, want 409", rec.Code)
+	}
+
+	dsn, err := sqliteuri.DSN(dbPath, "mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var count int
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM ledger_entries`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("ledger_entries count = %d, want strictly 1", count)
 	}
 }

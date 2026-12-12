@@ -256,6 +256,34 @@ func (c *core) eventLoop(ctx context.Context, events <-chan protocol.Event, pres
 	}
 }
 
+// newFeedbackHandlers 建立 HTTP /v1/feedback 與桌面 GUI 共用的單一回饋入口：
+// 由 liveState 原子認領 FindingID 並對併發寫入進行 singleflight 同步，
+// 僅第一個認領者寫入帳本；寫入成功才通知 dismiss 並讓併發 GUI 視為已消費安全關卡，
+// 寫入失敗時雙方皆收到錯誤，GUI 保持卡片開啟可供重試。
+func newFeedbackHandlers(
+	live *liveState,
+	apply func(context.Context, ledger.Card, ledger.Action) error,
+	dismiss func(string),
+) (func(context.Context, string, ledger.Action) error, func(context.Context, ledger.Card, ledger.Action) error) {
+	submitFeedback := func(ctx context.Context, findingID string, act ledger.Action) error {
+		if err := live.ClaimFeedback(ctx, findingID, act, apply); err != nil {
+			return err
+		}
+		if dismiss != nil {
+			dismiss(findingID)
+		}
+		return nil
+	}
+	guiFeedbackFn := func(ctx context.Context, card ledger.Card, act ledger.Action) error {
+		err := submitFeedback(ctx, card.FindingID, act)
+		if errors.Is(err, errFindingAlreadyHandled) {
+			return nil
+		}
+		return err
+	}
+	return submitFeedback, guiFeedbackFn
+}
+
 // residentRun 是常駐實例的主體。無 GUI 時 ctx 結束就關閉；GUI 時 app.Run 佔用呼叫它的 goroutine
 // （main goroutine），Run 返回或 ctx 結束都會收尾。
 func residentRun(ctx context.Context, o residentOpts, stderr io.Writer) int {
@@ -317,24 +345,11 @@ func residentRun(ctx context.Context, o residentOpts, stderr io.Writer) int {
 	live := newLiveState(o.character)
 	var inner presenter = logPresenter{stderr}
 	var app guiApp
-	// GUI 點擊與 HTTP /v1/feedback 共用單一回饋入口：由 liveState 原子認領 FindingID，
-	// 僅第一個成功認領者寫入帳本、通知管線 Ack 並依 FindingID 條件式清除桌面卡片。
-	submitFeedback := func(ctx context.Context, findingID string, act ledger.Action) error {
-		if err := live.ClaimFeedback(ctx, findingID, act, c.feedback); err != nil {
-			return err
-		}
+	submitFeedback, guiFeedbackFn := newFeedbackHandlers(live, c.feedback, func(findingID string) {
 		if app != nil {
 			app.DismissFinding(findingID)
 		}
-		return nil
-	}
-	guiFeedbackFn := func(ctx context.Context, card ledger.Card, act ledger.Action) error {
-		err := submitFeedback(ctx, card.FindingID, act)
-		if errors.Is(err, errFindingAlreadyHandled) {
-			return nil
-		}
-		return err
-	}
+	})
 	if o.gui {
 		loaded := pet.LoadRenderer(o.character, uint64(time.Now().UnixNano()))
 		app = newGUI(gui.Options{Loaded: loaded, Feedback: guiFeedbackFn, Ack: p.Ack, AckAlert: p.AckAlert, Log: stderr})

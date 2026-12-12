@@ -1421,4 +1421,136 @@ process.stdout.write(JSON.stringify({ withUnlink, withoutUnlink, hideShow, remou
 			t.Fatalf("disconnect remount failed: %+v", got.Remount)
 		}
 	})
+
+	// 7. 斷線退避期間以 50 FPS 連續呼叫 render(80) 持續 2 秒（共 100 次），
+	// clearStaleCache 不得歸零寬度追蹤，render 額外觸發的 HTTP 請求數必須嚴格為 0，且退避期滿後恢復輪詢。
+	t.Run("disconnect 50fps render triggers zero extra HTTP requests", func(t *testing.T) {
+		out := runNode(t, `
+import http from "node:http";
+import { writeFileSync } from "node:fs";
+import { mock } from "node:test";
+import ext from "./extension.ts";
+
+const realSetTimeout = globalThis.setTimeout;
+const settleIO = () => new Promise((r) => realSetTimeout(r, 8));
+
+let failMode = false;
+let tuiStateHits = 0;
+let lastCols = 0;
+const token = "t".repeat(40);
+const server = http.createServer((req, res) => {
+  if (req.url === "/v1/health") {
+    res.writeHead(failMode ? 503 : 200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: !failMode }));
+    return;
+  }
+  if (req.url?.startsWith("/v1/tui-state")) {
+    tuiStateHits++;
+    const u = new URL(req.url, "http://127.0.0.1");
+    lastCols = Number(u.searchParams.get("cols") || 0);
+    if (failMode) {
+      res.writeHead(503, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "unavailable" }));
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ rev: 2, mood: "calm", lines: ["\x1b[0m連線正常\x1b[0m"], bubble: { kind: "" } }));
+    return;
+  }
+  res.writeHead(204);
+  res.end();
+});
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const addr = server.address();
+writeFileSync(process.env.SIDEEYE_RUNTIME, JSON.stringify({ version: 1, addr: "127.0.0.1:" + addr.port, token }), { mode: 0o600 });
+
+mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_700_000_000_000 });
+const handlers = {};
+let widget = null;
+ext({ on(name, fn) { handlers[name] = fn; }, registerCommand() {} });
+const ctx = {
+  mode: "tui",
+  hasUI: true,
+  ui: {
+    setWidget(_id, factory) { if (factory) widget = factory({ requestRender() {} }); },
+    notify() {},
+  },
+};
+
+handlers.session_start({}, ctx);
+await settleIO();
+const initialRendered = widget.render(80).join("\n");
+
+// 切換為斷線失敗狀態，跑兩輪輪詢觸發 clearStaleCache(true) 並進入 4s 退避。
+failMode = true;
+mock.timers.tick(5000);
+await settleIO();
+mock.timers.tick(5000);
+await settleIO();
+const clearedLines = widget.render(80).length;
+
+// 剛完成第 2 次失敗並排入 4000ms 退避計時器：以 50 FPS（每 20ms）呼叫 render(80) 持續 2 秒（100 次）。
+const hitsBefore50FPS = tuiStateHits;
+for (let i = 0; i < 100; i++) {
+  mock.timers.tick(20);
+  await settleIO();
+  widget.render(80);
+}
+const extraHitsFixedWidth = tuiStateHits - hitsBefore50FPS;
+
+// 斷線退避窗內（累計 2000ms..2500ms < 4000ms）變更寬度為 60，也絕不得繞過退避立刻打 HTTP。
+for (let i = 0; i < 25; i++) {
+  mock.timers.tick(20);
+  await settleIO();
+  widget.render(60);
+}
+const extraHitsAfterResize = tuiStateHits - hitsBefore50FPS;
+
+// 恢復服務並前進超過 4000ms 退避期，應由既有輪詢計時器發起恰好 1 次重連並帶上新寬度 60。
+failMode = false;
+for (let elapsed = 0; elapsed < 1600; elapsed += 100) {
+  mock.timers.tick(100);
+  await settleIO();
+}
+const hitsAfterBackoff = tuiStateHits - hitsBefore50FPS;
+const recoveredText = widget.render(60).join("\n");
+
+handlers.session_shutdown({}, ctx);
+mock.timers.reset();
+server.close();
+process.stdout.write(JSON.stringify({
+  initialOK: initialRendered.includes("連線正常"),
+  clearedLines,
+  extraHitsFixedWidth,
+  extraHitsAfterResize,
+  hitsAfterBackoff,
+  lastCols,
+  recoveredOK: recoveredText.includes("連線正常"),
+}));
+`)
+		var got struct {
+			InitialOK            bool `json:"initialOK"`
+			ClearedLines         int  `json:"clearedLines"`
+			ExtraHitsFixedWidth  int  `json:"extraHitsFixedWidth"`
+			ExtraHitsAfterResize int  `json:"extraHitsAfterResize"`
+			HitsAfterBackoff     int  `json:"hitsAfterBackoff"`
+			LastCols             int  `json:"lastCols"`
+			RecoveredOK          bool `json:"recoveredOK"`
+		}
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("parse output %q: %v", out, err)
+		}
+		if !got.InitialOK || got.ClearedLines != 0 {
+			t.Fatalf("expected initial render then cleared cache on disconnect: %+v", got)
+		}
+		if got.ExtraHitsFixedWidth != 0 {
+			t.Fatalf("50 FPS render(80) during disconnect triggered %d extra HTTP requests, want 0", got.ExtraHitsFixedWidth)
+		}
+		if got.ExtraHitsAfterResize != 0 {
+			t.Fatalf("width change during disconnect backoff triggered %d extra HTTP requests, want 0", got.ExtraHitsAfterResize)
+		}
+		if got.HitsAfterBackoff != 1 || got.LastCols != 60 || !got.RecoveredOK {
+			t.Fatalf("reconnect after disconnect backoff failed: %+v", got)
+		}
+	})
 }

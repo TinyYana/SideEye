@@ -693,3 +693,46 @@ func TestPipelineAckDoesNotBlockDuringSlowLLM(t *testing.T) {
 		t.Fatalf("Handle err=%v", err)
 	}
 }
+
+// 同一 sessionID 結束移除後重開，告警世代仍須在 Pipeline 層級嚴格單調遞增，
+// 遲到的舊卡 AckAlert 不得誤清重開後的新告警。
+func TestPipelineAlertGenMonotonicAcrossSessionReopen(t *testing.T) {
+	fake := newFakeLLM(t)
+	p, path := armedSession(t, fake, 1)
+
+	// 1. 首次開啟 s1 產生告警 A（世代 1）。
+	fake.stage2Responses(signalJSON("STEP 2", "skip db tests", "alert"))
+	resA := handle(t, p, event("codex", "s1", protocol.EventToolStep, path, ""))
+	if resA.Signal == nil || resA.AlertGen != 1 || resA.UnreadAlerts != 1 {
+		t.Fatalf("alert A = %+v, want signal with AlertGen=1 UnreadAlerts=1", resA)
+	}
+
+	// 2. s1 結束並移除。
+	handle(t, p, event("codex", "s1", protocol.EventSessionEnd, path, ""))
+
+	// 3. 同一 sessionID s1 重新開啟並產生新告警 B（不同 topic_key 避開冷卻），世代必須嚴格遞增為 2。
+	handle(t, p, event("codex", "s1", protocol.EventSessionStart, path, t.TempDir()))
+	appendTranscript(t, path, codexMessage("assistant", "drop audit table"))
+	signalB := `{"status":"signal","tag":"heads_up","attribution":"main_agent","severity":"high","mood":"alert","topic_key":"drop-audit","hook_line":"刪掉稽核表","title":"刪掉稽核表","explain_md":"說明","verify_action":"git diff","evidence":[{"kind":"transcript","ref":"STEP 3","quote":"drop audit table"}]}`
+	fake.stage2Responses(signalB)
+	resB := handle(t, p, event("codex", "s1", protocol.EventToolStep, path, ""))
+	if resB.Signal == nil || resB.AlertGen <= resA.AlertGen || resB.UnreadAlerts != 1 {
+		t.Fatalf("alert B after reopen = %+v, want AlertGen > %d and UnreadAlerts=1", resB, resA.AlertGen)
+	}
+
+	// 4. 舊卡 A 遲到的 AckAlert + 無訊號 tool_step，不得清掉 B。
+	p.AckAlert("s1", resA.AlertGen)
+	resNext := handle(t, p, event("codex", "s1", protocol.EventToolStep, path, ""))
+	if resNext.Signal != nil {
+		t.Fatalf("expected no-signal tool_step, got %+v", resNext.Signal)
+	}
+	if resNext.UnreadAlerts <= 0 || p.UnreadAlerts("s1") <= 0 || resNext.Mood != pet.Alert {
+		t.Fatalf("stale AckAlert after reopen cleared alert B: res=%+v unread=%d", resNext, p.UnreadAlerts("s1"))
+	}
+
+	// 5. 確認 B 後才歸零。
+	p.AckAlert("s1", resB.AlertGen)
+	if got := p.UnreadAlerts("s1"); got != 0 || p.Mood("s1") != pet.Calm {
+		t.Fatalf("after AckAlert(B): unread=%d mood=%s, want 0 calm", got, p.Mood("s1"))
+	}
+}

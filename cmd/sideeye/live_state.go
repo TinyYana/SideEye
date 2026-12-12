@@ -66,6 +66,11 @@ type claimableEntry struct {
 	seq  uint64
 }
 
+type inFlightClaim struct {
+	done chan struct{}
+	err  error
+}
+
 // liveState 是桌面 GUI、無頭 serve、OMP Widget 與 sideeye tui 共用的單一即時桌寵狀態源。
 // 所有讀寫都受 mu 保護，確保 go test -race 零資料競態。
 type liveState struct {
@@ -91,7 +96,7 @@ type liveState struct {
 	findingCard    *ledger.Card
 	claimableSeq   uint64
 	claimable      map[string]claimableEntry
-	claiming       map[string]struct{}
+	claiming       map[string]*inFlightClaim
 	consumedSeq    uint64
 	consumed       map[string]uint64
 }
@@ -122,7 +127,7 @@ func newLiveState(charDir string) *liveState {
 		lastMood:  pet.Calm,
 		busy:      map[string]time.Time{},
 		claimable: map[string]claimableEntry{},
-		claiming:  map[string]struct{}{},
+		claiming:  map[string]*inFlightClaim{},
 		consumed:  map[string]uint64{},
 		rev:       1,
 	}
@@ -274,6 +279,9 @@ func (l *liveState) DismissFinding(findingID string) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if _, busy := l.claiming[findingID]; busy {
+		return
+	}
 	_, inClaimable := l.claimable[findingID]
 	isActive := l.findingCard != nil && l.findingID == findingID
 	if !inClaimable && !isActive {
@@ -501,21 +509,32 @@ func (l *liveState) Snapshot(cols int, compact, blink bool, hintMode string) pro
 
 var (
 	errFindingNotFound       = errors.New("找不到對應的待處理訊號")
-	errFindingAlreadyHandled = errors.New("訊號已處理或處理中")
+	errFindingAlreadyHandled = errors.New("訊號已處理")
 )
 
 // ClaimFeedback 在鎖內原子認領 finding_id、執行帳本回饋，成功後消費該 ID 並條件式收起當前告警氣泡。
 // 待認領卡片（claimable）與視覺氣泡的 4 秒自動淡出解耦，即使 curious 視覺氣泡已降回 calm 或被新卡覆蓋，
-// 只要該 finding_id 尚未被消費且仍在有界佇列內，第一次回饋仍可成功寫入帳本，併發或重送則回傳 errFindingAlreadyHandled。
+// 只要該 finding_id 尚未被消費且仍在有界佇列內，第一次回饋仍可成功寫入帳本。
+// 若同一個 finding_id 正在寫入中，併發呼叫會在鎖外等待單次寫入完成並同步結果：
+// 寫入成功才回傳 errFindingAlreadyHandled（不重複寫帳本），失敗則退回可認領並將錯誤回傳給雙方，
+// 避免桌面 GUI 在另一側帳本失敗回滾前誤把卡片當成已完成而無聲關閉。
 func (l *liveState) ClaimFeedback(ctx context.Context, findingID string, act ledger.Action, apply func(context.Context, ledger.Card, ledger.Action) error) error {
 	if findingID == "" {
 		return errFindingNotFound
 	}
 	l.mu.Lock()
 	l.pruneLocked(l.now())
-	if _, busy := l.claiming[findingID]; busy {
+	if inflight, busy := l.claiming[findingID]; busy {
 		l.mu.Unlock()
-		return errFindingAlreadyHandled
+		select {
+		case <-inflight.done:
+			if inflight.err != nil {
+				return inflight.err
+			}
+			return errFindingAlreadyHandled
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	if _, done := l.consumed[findingID]; done {
 		l.mu.Unlock()
@@ -526,7 +545,8 @@ func (l *liveState) ClaimFeedback(ctx context.Context, findingID string, act led
 		l.mu.Unlock()
 		return errFindingNotFound
 	}
-	l.claiming[findingID] = struct{}{}
+	flight := &inFlightClaim{done: make(chan struct{})}
+	l.claiming[findingID] = flight
 	card := entry.card
 	l.mu.Unlock()
 
@@ -534,7 +554,9 @@ func (l *liveState) ClaimFeedback(ctx context.Context, findingID string, act led
 
 	l.mu.Lock()
 	delete(l.claiming, findingID)
+	flight.err = err
 	if err != nil {
+		close(flight.done)
 		l.mu.Unlock()
 		return err
 	}
@@ -543,6 +565,7 @@ func (l *liveState) ClaimFeedback(ctx context.Context, findingID string, act led
 	if l.findingID == findingID {
 		l.clearFindingLocked(l.now())
 	}
+	close(flight.done)
 	l.mu.Unlock()
 	return nil
 }
