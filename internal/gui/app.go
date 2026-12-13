@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Cyenoch/mygoui/theme"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
@@ -26,7 +27,11 @@ type Options struct {
 	Ack func(sessionID string)
 	// AckAlert 依告警世代通知審查管線；若提供，可避免舊卡片的 Ack 誤清同 session 更新的未讀告警。
 	AckAlert func(sessionID string, gen uint64)
-	Log      io.Writer
+	// Control 提供原生「狀態與引導小卡」的環境偵測、掛載、金鑰與偏好回呼；nil 時不啟用狀態小卡。
+	Control *ControlActions
+	// OpenControlOnStart 為 true 時，桌寵啟動並完成首次環境快檢後直接展開狀態與引導小卡。
+	OpenControlOnStart bool
+	Log                io.Writer
 }
 
 // App 是原生桌寵：一個透明桌寵視窗（角色加短氣泡）與一個 Detail Card 視窗。
@@ -47,9 +52,21 @@ type App struct {
 	quit     bool
 	cardGen  uint64 // 每開一次卡片加一；舊回饋完成時靠它辨認自己已過期
 	closing  bool
-	petWin   *mygo.Window
-	cardWin  *mygo.Window
-	cache    bitmaps // 只在桌寵視窗的 UI 執行緒使用
+
+	// 狀態與引導小卡狀態（全部受 mu 保護）
+	controlOpen    bool
+	controlSnap    ControlSnapshot
+	controlBusy    bool
+	controlTesting bool
+	controlStatus  string
+	controlErr     bool
+	copiedOMP      bool
+	copiedPrompt   bool
+	copyGen        uint64
+
+	petWin  *mygo.Window
+	cardWin *mygo.Window
+	cache   bitmaps // 只在桌寵視窗的 UI 執行緒使用
 
 	// 進行中的回饋 goroutine：離開事件迴圈時先取消再等它們收尾，帳本才能安全關閉。
 	ctx    context.Context
@@ -101,6 +118,26 @@ func (a *App) Run() error {
 
 // Quit 要求結束事件迴圈。
 func (a *App) Quit() { mygo.App.Quit() }
+
+// OpenControl 開啟狀態與引導小卡（有未讀風險時讓位不開啟）。
+func (a *App) OpenControl() {
+	now := time.Now()
+	a.do(func() {
+		if a.ctrl != nil {
+			a.ctrl.OpenControl(now)
+		}
+	})
+}
+
+// Welcome 顯示首次或未就緒時的溫和無紅點招呼氣泡。
+func (a *App) Welcome(text string) {
+	now := time.Now()
+	a.do(func() {
+		if a.ctrl != nil {
+			a.ctrl.Welcome(text, now)
+		}
+	})
+}
 
 // Present 顯示一則通過全部防線、mood 達 Lv.2 以上的訊號。
 func (a *App) Present(c ledger.Card) {
@@ -215,6 +252,7 @@ func (env) Main(fn func())                   { mygo.RunOnMain(fn) }
 
 // build 在原生事件迴圈就緒後建立兩個視窗與控制器，對齊 internal/spike/windowprobe 已驗證的模式。
 func (a *App) build() {
+	initPlatformFonts(a.opts.Log)
 	d := mygo.Screen.PrimaryDisplay()
 	wa := toIRect(d.WorkArea)
 	px, py := pet.DefaultPosition(dockArea(runtime.GOOS, toIRect(d.Bounds), wa), wa)
@@ -238,10 +276,15 @@ func (a *App) build() {
 		a.petWin.SetBounds(petRect)
 		raiseCardPanel(newPanelOps(a.cardWin.NativeHandle()))
 	})
+	hooks := pet.Hooks{OpenCard: a.openCard, Ack: a.opts.Ack, AckAlert: a.opts.AckAlert}
+	if a.opts.Control != nil {
+		hooks.OpenControl = a.openControl
+		hooks.ControlClosed = a.controlClosed
+	}
 	a.ctrl = pet.NewController(pet.ControllerConfig{
 		Renderer: a.opts.Loaded.Renderer, Character: a.opts.Loaded.Character,
 		Pet: winAdapter{a.petWin}, Card: winAdapter{a.cardWin}, Env: env{}, Work: wa,
-		Hooks: pet.Hooks{OpenCard: a.openCard, Ack: a.opts.Ack, AckAlert: a.opts.AckAlert},
+		Hooks: hooks,
 	})
 	a.petWin.OnFocus(a.ctrl.PetFocused)
 	a.petWin.OnBlur(a.ctrl.PetBlurred)
@@ -268,6 +311,7 @@ func (a *App) build() {
 	}
 
 	a.drain()
+	a.runStartupInspect()
 }
 
 // drain 依序執行就緒前排隊的事件，直到佇列真的空了才標記就緒。
@@ -289,6 +333,7 @@ func (a *App) drain() {
 
 func (a *App) openCard(b pet.Bubble) int {
 	a.mu.Lock()
+	a.controlOpen = false
 	a.cur, a.hasCur = a.cards[b.SessionID], true
 	h := CardHeight(NewCardModel(a.cur), false)
 	a.busy, a.errMsg, a.expanded = false, "", false
@@ -399,7 +444,7 @@ func (a *App) petView(c *ui.Context) {
 						dot.Radius(2)
 					}
 				}
-				ui.Text(c, b.Text).FontSize(pet.BubbleFont).TextColor(uiColor(pet.TokBubbleText, dark, 1)).Grow(1).MaxLines(1).Ellipsis("…")
+				ui.Text(c, b.Text).Font(theme.FontFamily(c)).FontSize(pet.BubbleFont).TextColor(uiColor(pet.TokBubbleText, dark, 1)).Grow(1).MaxLines(1).Ellipsis("…")
 			})
 			if b.Interactive {
 				clicked = clicked || box.Clicked()

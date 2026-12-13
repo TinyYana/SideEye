@@ -8,71 +8,148 @@ const (
 	guardCheck = 60 * time.Millisecond
 )
 
-// Click 處理使用者點擊角色。氣泡可見時開啟 Detail Card 並視為「看過」：本地與管線一起回到 Lv.0。
-// 沒有可點的提示時回傳 false，什麼都不做。
+// 狀態小卡剛失焦時忽略同一次點擊桌寵造成的重開，避免「點桌寵收合」被誤判成「關了又開」。
+const controlToggleDebounce = 300 * time.Millisecond
+
+// Click 處理使用者點擊角色或可互動氣泡。
+// 有未讀風險氣泡時開啟 Detail Card 並視為「看過」；沒有未讀風險氣泡時切換狀態與引導小卡。
 func (c *Controller) Click(now time.Time) bool {
 	c.mu.Lock()
-	if c.bubble == nil || c.hiding || c.cardOpen {
+	if c.bubble != nil && !c.hiding {
+		if c.mode == cardDetail {
+			c.mu.Unlock()
+			return false
+		}
+		wasControl := c.mode == cardControl
+		b := *c.bubble
+		c.mode = cardDetail
+		c.cardOpen = true
+		c.m.Ack(now)
+		c.lastActive = now
+		c.mu.Unlock()
+
+		if wasControl && c.cfg.Hooks.ControlClosed != nil {
+			c.cfg.Hooks.ControlClosed()
+		}
+		c.guard.Cancel() // 先作廢計時器，再開卡：卡片接手鍵盤時桌寵不該被守衛隱藏
+		h := CardH
+		if c.cfg.Hooks.OpenCard != nil {
+			if got := c.cfg.Hooks.OpenCard(b); got > 0 {
+				h = ClampCardH(got)
+			}
+		}
+		c.placeCard(h, CardH)
+		if c.cfg.Hooks.AckAlert != nil && b.AlertGen > 0 {
+			c.cfg.Hooks.AckAlert(b.SessionID, b.AlertGen)
+		} else if c.cfg.Hooks.Ack != nil {
+			c.cfg.Hooks.Ack(b.SessionID)
+		}
+		c.cfg.Card.Show()
+		c.wake()
+		return true
+	}
+
+	// 無未讀風險提醒：若狀態小卡開著則收合；剛因點擊桌寵而失焦收合則不再立刻重開；否則開啟狀態小卡。
+	if c.mode == cardControl {
+		c.mu.Unlock()
+		c.CardClosed(CloseButton)
+		return true
+	}
+	if c.mode == cardDetail || c.cfg.Hooks.OpenControl == nil {
 		c.mu.Unlock()
 		return false
 	}
-	b := *c.bubble
+	if !c.controlBlurAt.IsZero() && now.Sub(c.controlBlurAt) < controlToggleDebounce {
+		c.controlBlurAt = time.Time{}
+		c.mu.Unlock()
+		return true
+	}
+	c.mu.Unlock()
+	return c.OpenControl(now)
+}
+
+// OpenControl 開啟狀態與引導小卡；有未讀風險氣泡或 Detail Card 開著時讓位不開啟。
+func (c *Controller) OpenControl(now time.Time) bool {
+	c.mu.Lock()
+	if c.cfg.Hooks.OpenControl == nil || (c.bubble != nil && !c.hiding) || c.mode == cardDetail {
+		c.mu.Unlock()
+		return false
+	}
+	c.mode = cardControl
 	c.cardOpen = true
-	c.m.Ack(now)
+	c.controlBlurAt = time.Time{}
 	c.lastActive = now
 	c.mu.Unlock()
 
-	c.guard.Cancel() // 先作廢計時器，再開卡：卡片接手鍵盤時桌寵不該被守衛隱藏
-	h := CardH
-	if c.cfg.Hooks.OpenCard != nil {
-		if got := c.cfg.Hooks.OpenCard(b); got > 0 {
-			h = ClampCardH(got)
-		}
+	c.guard.Cancel()
+	h := ControlCardMaxH
+	if got := c.cfg.Hooks.OpenControl(); got > 0 {
+		h = ClampCardHMax(got, ControlCardMaxH)
 	}
-	c.placeCard(h)
-	if c.cfg.Hooks.AckAlert != nil && b.AlertGen > 0 {
-		c.cfg.Hooks.AckAlert(b.SessionID, b.AlertGen)
-	} else if c.cfg.Hooks.Ack != nil {
-		c.cfg.Hooks.Ack(b.SessionID)
-	}
+	c.placeControlCard(h)
 	c.cfg.Card.Show()
 	c.wake()
 	return true
 }
 
-// placeCard 把卡片放到高 h 的位置與大小，開卡與展開收合共用。
-func (c *Controller) placeCard(h int) {
+// placeCard 把 Detail Card 放到高 h 的位置與大小，開卡與展開收合共用。
+func (c *Controller) placeCard(h, maxH int) {
 	x, y := c.cfg.Pet.Position()
-	b := CardBounds(x, y, h, c.cfg.Work)
+	b := CardBoundsWithMax(x, y, h, maxH, c.cfg.Work)
 	c.cfg.Card.SetBounds(b.X, b.Y, b.W, b.H)
 }
 
-// ResizeCard 在卡片內容高度改變（展開或收合查證與證據）時重新定位：底緣不動，向上延展或收回。
+// placeControlCard 把狀態與引導小卡放在桌寵與氣泡正上方（極矮工作區退回側邊），避免與氣泡重疊。
+func (c *Controller) placeControlCard(h int) {
+	x, y := c.cfg.Pet.Position()
+	b := ControlCardBounds(x, y, h, c.cfg.Work)
+	c.cfg.Card.SetBounds(b.X, b.Y, b.W, b.H)
+}
+
+// ResizeCard 在卡片內容高度改變（展開或收合查證與證據、狀態小卡更新）時重新定位：底緣不動，向上延展或收回。
 // 卡片沒開著就什麼都不做。
 func (c *Controller) ResizeCard(h int) {
 	c.mu.Lock()
-	open := c.cardOpen
+	mode := c.mode
 	c.mu.Unlock()
-	if open {
-		c.placeCard(ClampCardH(h))
+	switch mode {
+	case cardDetail:
+		c.placeCard(ClampCardH(h), CardH)
+	case cardControl:
+		c.placeControlCard(ClampCardHMax(h, ControlCardMaxH))
 	}
 }
 
-// CardOpen 回報 Detail Card 是否在開啟狀態。
+// CardOpen 回報目前是否有任何卡片（Detail Card 或狀態小卡）處於開啟狀態。
 func (c *Controller) CardOpen() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.cardOpen
 }
 
+// ControlOpen 回報狀態與引導小卡是否處於開啟狀態。
+func (c *Controller) ControlOpen() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.mode == cardControl
+}
+
 // CardClosed 在 Esc、關閉鈕、點外部失焦與回饋按鈕之後呼叫，四條路徑都把鍵盤還給原本的 app。
 // 可重複呼叫：卡片已隱藏時只做焦點歸還檢查。
-func (c *Controller) CardClosed(CloseReason) {
+func (c *Controller) CardClosed(reason CloseReason) {
 	c.mu.Lock()
+	wasControl := c.mode == cardControl
 	c.cardOpen = false
+	c.mode = cardNone
+	if wasControl && reason == CloseBlur {
+		c.controlBlurAt = time.Now()
+	}
 	c.mu.Unlock()
 	if c.cfg.Card.IsVisible() {
 		c.cfg.Card.Hide()
+	}
+	if wasControl && c.cfg.Hooks.ControlClosed != nil {
+		c.cfg.Hooks.ControlClosed()
 	}
 	// 卡片隱藏後桌寵偶爾會短暫取得鍵盤（實測 pet.focus）；立即歸還一次，之後的取得由守衛處理。
 	if c.cfg.Pet.IsFocused() {

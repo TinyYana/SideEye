@@ -3,10 +3,12 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 )
@@ -16,12 +18,19 @@ const MaxConfigBytes = 64 << 10
 
 // File 是 config.toml 的內容。
 type File struct {
-	Filter Filter `toml:"filter"`
+	Filter      Filter      `toml:"filter"`
+	Preferences Preferences `toml:"preferences,omitempty"`
 }
 
 // Filter 決定哪些環境變數代表無人背景 worker。預設為空，見 docs/SPEC.md 5.4。
 type Filter struct {
 	IgnoreEnv []string `toml:"ignore_env"`
+}
+
+// Preferences 記錄常駐實例的介入靈敏度與說話語氣偏好。
+type Preferences struct {
+	Sensitivity string `toml:"sensitivity,omitempty"`
+	Voice       string `toml:"voice,omitempty"`
 }
 
 // Home 回傳 SideEye 的資料目錄。SIDEEYE_HOME 只為測試與隔離環境覆寫。
@@ -84,5 +93,83 @@ func Load(path string) (File, error) {
 			return f, fmt.Errorf("filter.ignore_env[%d] 不可為空字串", i)
 		}
 	}
+	if f.Preferences.Sensitivity != "" {
+		switch f.Preferences.Sensitivity {
+		case "conservative", "balanced", "proactive":
+		default:
+			return f, fmt.Errorf("preferences.sensitivity 不合法：%q", f.Preferences.Sensitivity)
+		}
+	}
+	if f.Preferences.Voice != "" {
+		switch f.Preferences.Voice {
+		case "dry_wit", "gremlin", "mentor":
+		default:
+			return f, fmt.Errorf("preferences.voice 不合法：%q", f.Preferences.Voice)
+		}
+	}
 	return f, nil
+}
+
+// SavePreferences 原子更新 config.toml 的 [preferences] 區段，保留既有 [filter] 設定。
+func SavePreferences(path, sensitivity, voice string) error {
+	if path == "" {
+		return fmt.Errorf("config.toml 路徑不可為空")
+	}
+	sensitivity = strings.TrimSpace(sensitivity)
+	voice = strings.TrimSpace(voice)
+	switch sensitivity {
+	case "", "conservative", "balanced", "proactive":
+	default:
+		return fmt.Errorf("不支援的靈敏度：%q", sensitivity)
+	}
+	switch voice {
+	case "", "dry_wit", "gremlin", "mentor":
+	default:
+		return fmt.Errorf("不支援的說話語氣：%q", voice)
+	}
+	f, err := Load(path)
+	if err != nil {
+		return err
+	}
+	f.Preferences.Sensitivity = sensitivity
+	f.Preferences.Voice = voice
+	var buf bytes.Buffer
+	if err := toml.NewEncoder(&buf).Encode(f); err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".config-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(buf.Bytes()); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }

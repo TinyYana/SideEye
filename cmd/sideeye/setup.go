@@ -17,7 +17,7 @@ func runSetup(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	opts := setup.Options{Executable: setup.ResolveExecutable()}
+	opts := setup.Options{Executable: setup.ResolveHookExecutable()}
 	hooks, err := setup.SideEyeCodexHooks(*codexHome, *remove, opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "sideeye setup: %v\n", err)

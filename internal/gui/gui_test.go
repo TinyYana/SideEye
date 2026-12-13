@@ -146,7 +146,7 @@ func hasHan(s string) bool {
 // 審美紅線：無理由米白背景、紫漸層、左側色條。色票只有 DESIGN_SYSTEM.md 第 2 節的 token，
 // 這裡確認程式碼沒有直接寫 ui.Hex 或漸層，所有顏色都經過 pet.Resolve。
 func TestNoAdHocColorsOrGradients(t *testing.T) {
-	for _, f := range []string{"app.go", "card.go", "paint.go"} {
+	for _, f := range []string{"app.go", "card.go", "control.go", "paint.go"} {
 		data, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)

@@ -27,9 +27,13 @@ func (a *App) cardView(c *ui.Context) {
 	tok := func(t pet.Token) ui.Color { return uiColor(t, dark, 1) }
 
 	a.mu.Lock()
-	card, has, busy, errMsg, expanded, gen := a.cur, a.hasCur, a.busy, a.errMsg, a.expanded, a.cardGen
+	card, has, busy, errMsg, expanded, gen, controlOpen := a.cur, a.hasCur, a.busy, a.errMsg, a.expanded, a.cardGen, a.controlOpen
 	a.mu.Unlock()
 	c.Root().Background(tok(pet.TokSlate2))
+	if controlOpen && !has {
+		a.controlView(c)
+		return
+	}
 	if !has {
 		return
 	}

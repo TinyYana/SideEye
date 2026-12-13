@@ -100,30 +100,44 @@ func BubbleRect(text string) IRect {
 	return IRect{CharX + CharSize - w, BubbleY, w, BubbleH}
 }
 
-// Detail Card 視窗尺寸（DIP）。高度依內容在 CardMinH 與 CardH（捲動上限）之間取，見 ClampCardH。
+// Detail Card 與狀態引導小卡的視窗尺寸（DIP）。高度依內容在 CardMinH 與上限之間取。
 const (
-	CardW         = 380
-	CardH         = 440
-	CardMinH      = 160
-	cardGap       = 12 // 卡片與角色本體之間的間距
-	cardBottomGap = 12 // 卡片底緣與工作區底緣的間距
+	CardW           = 380
+	CardH           = 440
+	ControlCardMaxH = 540
+	CardMinH        = 160
+	cardGap         = 12 // 卡片與角色本體之間的間距
+	cardBottomGap   = 12 // 卡片底緣與工作區底緣的間距
 )
 
-// ClampCardH 把內容估出的高度限制在可用範圍內，超出上限的內容靠卡片內捲動。
-func ClampCardH(h int) int { return max(CardMinH, min(h, CardH)) }
+// ClampCardH 把內容估出的高度限制在 Detail Card 可用範圍內，超出上限的內容靠卡片內捲動。
+func ClampCardH(h int) int { return ClampCardHMax(h, CardH) }
 
-// CardBounds 回傳高 h 的 Detail Card 實際視窗矩形：貼齊角色本體（不是透明的桌寵視窗）左緣，
+// ClampCardHMax 把內容估出的高度限制在 [CardMinH, maxH] 之間。
+func ClampCardHMax(h, maxH int) int {
+	if maxH < CardMinH {
+		maxH = CardMinH
+	}
+	return max(CardMinH, min(h, maxH))
+}
+
+// CardBounds 回傳高 h 的 Detail Card 實際視窗矩形。
+func CardBounds(petX, petY, h int, work IRect) IRect {
+	return CardBoundsWithMax(petX, petY, h, CardH, work)
+}
+
+// CardBoundsWithMax 回傳高 h（上限 maxH）的卡片實際視窗矩形：貼齊角色本體左緣，
 // 優先放在角色左側，放不下就放右側。先把寬高限制在工作區內（寬不超過工作區，高不超過
 // 工作區扣掉 cardBottomGap；超出的內容靠卡片內捲動），再由固定的底緣反推左上角：
 // 底緣在桌寵視窗底緣上方 cardBottomGap，也不低於工作區底緣上方 cardBottomGap，
 // 所以展開與收合共用同一個底緣，高度增加時向上延展，極小工作區也不會越界。
-func CardBounds(petX, petY, h int, work IRect) IRect {
+func CardBoundsWithMax(petX, petY, h, maxH int, work IRect) IRect {
 	w := min(CardW, work.W)
 	room := work.H
 	if work.H > cardBottomGap {
 		room = work.H - cardBottomGap
 	}
-	h = min(ClampCardH(h), room)
+	h = min(ClampCardHMax(h, maxH), room)
 	x := petX + CharX - w - cardGap
 	if x < work.X {
 		x = petX + CharX + CharSize + cardGap
@@ -132,6 +146,22 @@ func CardBounds(petX, petY, h int, work IRect) IRect {
 	bottom := min(petY+WindowH-cardBottomGap, work.Y+work.H-cardBottomGap)
 	bottom = max(bottom, work.Y+h) // 工作區矮到放不下間距時，貼著工作區頂緣放下整張卡
 	return IRect{X: x, Y: bottom - h, W: w, H: h}
+}
+
+// ControlCardBounds 回傳狀態與引導小卡的視窗矩形：優先停靠在桌寵與氣泡正上方（右緣對齊角色右緣），
+// 確保小卡展開時絕不遮擋下方的招呼氣泡或連線確認氣泡；若上方空間不足（極矮工作區），自動退回側邊定位。
+func ControlCardBounds(petX, petY, h int, work IRect) IRect {
+	w := min(CardW, work.W)
+	bubbleTop := petY + BubbleY
+	bottom := min(bubbleTop-cardGap, work.Y+work.H-cardBottomGap)
+	availH := bottom - work.Y - cardGap
+	if availH >= 320 {
+		ch := min(ClampCardHMax(h, ControlCardMaxH), availH)
+		x := petX + CharX + CharSize - w
+		x = max(work.X, min(x, work.X+work.W-w))
+		return IRect{X: x, Y: bottom - ch, W: w, H: ch}
+	}
+	return CardBoundsWithMax(petX, petY, h, ControlCardMaxH, work)
 }
 
 // DefaultPosition 回傳桌寵視窗預設位置，一律零縫隙貼齊 screen 的最底緣。

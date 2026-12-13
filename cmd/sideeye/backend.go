@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"strings"
 
 	"github.com/TinyYana/SideEye/internal/config"
@@ -13,8 +12,8 @@ import (
 	"github.com/TinyYana/SideEye/internal/provider"
 )
 
-// lookPath 找本機 Agent CLI；測試換成假的，避免偵測到開發機上真實的 omp、claude、codex。
-var lookPath = exec.LookPath
+// lookPath 找本機 Agent CLI；預設補查常見使用者安裝路徑，測試換成假的以避免偵測開發機真實 CLI。
+var lookPath = provider.LookupCLI
 
 // backendEnv 讀取 ~/.sideeye/env，回傳「行程環境優先、檔案補洞」的查詢函式與檔案提供的鍵。
 // 只有原生 sideeye 會走這裡；公開 Web 殼絕不讀家目錄檔案。
@@ -82,6 +81,38 @@ func setupBackendLine(stderr io.Writer) string {
 		return "推理後端：尚未偵測到本機 Agent CLI，可先登入 omp、claude 或 codex，或在 ~/.sideeye/env 設定 LLM_API_KEY。"
 	}
 	return fmt.Sprintf("推理後端：設定不可用：%s", causeText("provider", err))
+}
+
+// modelStatus 供原生狀態與引導小卡顯示目前生效的審查模型來源，不含任何完整金鑰。
+func modelStatus(stderr io.Writer) (ready bool, summary string, customKeyActive bool) {
+	getenv, fromFile := backendEnv(stderr)
+	if fromFile[provider.APIKeyEnv] != "" {
+		customKeyActive = true
+	} else if _, err := os.Stat(config.Path("api_key")); err == nil {
+		customKeyActive = true
+	}
+	b, err := selectBackend(stderr)
+	if err != nil {
+		if errors.Is(err, provider.ErrNoBackend) {
+			return false, "尚未設定模型來源", customKeyActive
+		}
+		return false, "模型設定無效，請檢查金鑰或後端", customKeyActive
+	}
+	if b.Kind == provider.KindCLI {
+		return true, fmt.Sprintf("自動沿用本機 %s（免填金鑰）", b.CLI), customKeyActive
+	}
+	key, _ := provider.LoadAPIKey(getenv, config.Home())
+	masked := config.MaskAPIKey(key)
+	if b.keyFrom == "環境變數" {
+		if masked != "" {
+			return true, fmt.Sprintf("已從環境變數載入 API 金鑰（%s）", masked), customKeyActive
+		}
+		return true, "已從環境變數載入 API 金鑰", customKeyActive
+	}
+	if masked != "" {
+		return true, fmt.Sprintf("已設定自訂 API 金鑰（%s）", masked), true
+	}
+	return true, "已設定自訂 API 金鑰", true
 }
 
 // causeText 把審查失敗原因轉成可印出的一句話，只認固定診斷碼白名單：Stage 1 解析、Stage 2 解析與 Critic 的類別，

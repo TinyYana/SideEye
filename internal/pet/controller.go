@@ -84,9 +84,11 @@ type View struct {
 
 // Hooks 是控制器對外的出口。
 type Hooks struct {
-	OpenCard func(b Bubble) int               // 設定卡片內容並回傳內容所需高度，在 card.Show 之前呼叫；0 表示用上限高度
-	Ack      func(session string)             // 使用者看過：通知審查管線回到 Lv.0
-	AckAlert func(session string, gen uint64) // 若提供且 Bubble 帶世代編號，優先依世代確認，避免誤清同 session 更新的告警
+	OpenCard      func(b Bubble) int               // 設定 Detail Card 內容並回傳內容所需高度，在 card.Show 之前呼叫；0 表示用上限高度
+	OpenControl   func() int                       // 無未讀風險時點擊桌寵開啟狀態與引導小卡；nil 表示不啟用狀態小卡
+	ControlClosed func()                           // 狀態小卡關閉或被真風險讓位取代時通知呼叫端清理狀態
+	Ack           func(session string)             // 使用者看過：通知審查管線回到 Lv.0
+	AckAlert      func(session string, gen uint64) // 若提供且 Bubble 帶世代編號，優先依世代確認，避免誤清同 session 更新的告警
 }
 
 // ControllerConfig 是控制器依賴。Renderer、Pet、Card、Env 必填。
@@ -107,6 +109,14 @@ const (
 	SleepAfter = 30 * time.Minute
 )
 
+type cardMode int
+
+const (
+	cardNone cardMode = iota
+	cardDetail
+	cardControl
+)
+
 // Controller 是桌寵視窗的無頭控制器：mood 鏡像、氣泡生命週期、幀節流、輸入區域與焦點歸還。
 // 它不呼叫 mygo；gui 把視窗事件轉進來，再把 View 畫出去。
 //
@@ -117,25 +127,27 @@ type Controller struct {
 	cfg   ControllerConfig
 	guard FocusGuard
 
-	mu           sync.Mutex
-	m            *Machine
-	session      string
-	bubble       *Bubble
-	shownAt      time.Time
-	hiding       bool
-	hideAt       time.Time
-	talkUntil    time.Time
-	lastFrame    time.Time
-	lastActive   time.Time
-	reduceMotion bool
-	cardOpen     bool
-	liveRect     IRect // 最近一次 Paint 時可互動氣泡的矩形（與繪製共用 BubbleView.Rect）；W 為 0 代表沒有
-	regionSent   bool
-	regionRect   IRect                // 上次回傳的輸入區域含的氣泡矩形；W 為 0 代表不含
-	still        frameKey             // 上一幀量化後的畫面
-	stillFor     time.Duration        // 畫面連續不變時目前的排程間隔；0 表示不在退避
-	busy         map[string]time.Time // 各 session 的「專注」到期時間；任何一個未到期就把 calm 畫成側看微表情
-	note         *note
+	mu            sync.Mutex
+	m             *Machine
+	session       string
+	bubble        *Bubble
+	shownAt       time.Time
+	hiding        bool
+	hideAt        time.Time
+	talkUntil     time.Time
+	lastFrame     time.Time
+	lastActive    time.Time
+	reduceMotion  bool
+	cardOpen      bool
+	mode          cardMode
+	controlBlurAt time.Time // 狀態小卡剛失焦的時間，避免點擊桌寵收合時因先 blur 再 click 造成立刻重開
+	liveRect      IRect     // 最近一次 Paint 時可互動氣泡的矩形（與繪製共用 BubbleView.Rect）；W 為 0 代表沒有
+	regionSent    bool
+	regionRect    IRect                // 上次回傳的輸入區域含的氣泡矩形；W 為 0 代表不含
+	still         frameKey             // 上一幀量化後的畫面
+	stillFor      time.Duration        // 畫面連續不變時目前的排程間隔；0 表示不在退避
+	busy          map[string]time.Time // 各 session 的「專注」到期時間；任何一個未到期就把 calm 畫成側看微表情
+	note          *note
 }
 
 // NewController 建立控制器。
@@ -200,12 +212,15 @@ const (
 	MurmurHold = 4500 * time.Millisecond
 )
 
-// note 是不可互動的短便箋：開場確認、doctor --ping 的回應與日常回合角色點評。它不是告警，不改 mood、不開卡片。
+// note 是短便箋、日常角色碎念或初次引導招呼氣泡：不進 4 級風險打斷梯、不改 mood。
+// welcome 招呼氣泡可點擊開啟狀態與引導小卡，且無紅點，停留至就緒或使用者互動。
 type note struct {
-	text      string
-	at, until time.Time
-	glance    bool
-	murmur    bool
+	text        string
+	at, until   time.Time // until 為零值表示持續停留直到主動清除或被真風險取代
+	glance      bool
+	murmur      bool
+	welcome     bool
+	interactive bool
 }
 
 // Activity 回報某個 session 的進度。專注只是 calm 之上的畫面差異（側看微表情），
@@ -231,15 +246,56 @@ func (c *Controller) Activity(session string, a Activity, now time.Time) {
 }
 
 // Notice 顯示一則約 3 秒自動消失的便箋；glance 為 true 時同時側目一下。
-// 有正式氣泡或 Detail Card 開著時便箋讓路（不顯示也不排隊），之後的正式提示會直接取代進行中的便箋。
+// 有正式氣泡或 Detail Card 開著時便箋讓路（不顯示也不排隊）；狀態小卡開著時照常顯示（例如測試連線回饋）。
 func (c *Controller) Notice(text string, glance bool, now time.Time) {
 	c.mu.Lock()
 	c.lastActive = now
-	if c.bubble == nil && !c.cardOpen {
+	if c.bubble == nil && c.mode != cardDetail {
 		c.note = &note{text: text, at: now, until: now.Add(NoteHold), glance: glance}
 	}
 	c.mu.Unlock()
 	c.wake()
+}
+
+// Welcome 顯示首次／未就緒時的溫和無紅點招呼氣泡，可點擊開啟狀態與引導小卡。
+// 有未讀正式風險或 Detail Card 開著時讓路，絕不干擾真告警。
+func (c *Controller) Welcome(text string, now time.Time) {
+	if text == "" {
+		return
+	}
+	c.mu.Lock()
+	c.lastActive = now
+	if c.bubble == nil && c.mode != cardDetail && c.m.Tick(now).Level() < Curious.Level() {
+		c.note = &note{text: text, at: now, welcome: true, interactive: true}
+	}
+	c.mu.Unlock()
+	c.wake()
+}
+
+// ClearWelcome 清除進行中的初次引導招呼氣泡（例如完成掛載與模型設定後回到安靜待機）。
+func (c *Controller) ClearWelcome() {
+	c.mu.Lock()
+	changed := c.note != nil && c.note.welcome
+	if changed {
+		c.note = nil
+	}
+	c.mu.Unlock()
+	if changed {
+		c.wake()
+	}
+}
+
+// ClearStartupNotice 在啟動環境快檢確認已就緒時，清掉無側目的開場便箋，維持安靜 calm 待機。
+func (c *Controller) ClearStartupNotice() {
+	c.mu.Lock()
+	changed := c.note != nil && !c.note.glance && !c.note.murmur && !c.note.welcome
+	if changed {
+		c.note = nil
+	}
+	c.mu.Unlock()
+	if changed {
+		c.wake()
+	}
 }
 
 // Murmur 顯示一則約 4.5 秒自動淡出的回合結束角色碎念：無警告點、不可點開 Detail Card、不改 mood。
@@ -250,7 +306,7 @@ func (c *Controller) Murmur(text string, now time.Time) {
 	}
 	c.mu.Lock()
 	c.lastActive = now
-	if c.bubble == nil && !c.cardOpen && c.m.Tick(now).Level() < Curious.Level() {
+	if c.bubble == nil && c.mode != cardDetail && c.m.Tick(now).Level() < Curious.Level() {
 		c.note = &note{text: text, at: now, until: now.Add(MurmurHold), murmur: true}
 		talk := time.Duration(utf8.RuneCountInString(text)) * 75 * time.Millisecond
 		c.talkUntil = now.Add(min(max(talk, 600*time.Millisecond), 1800*time.Millisecond))
@@ -260,11 +316,17 @@ func (c *Controller) Murmur(text string, now time.Time) {
 }
 
 // Show 顯示一則 Lv.2 以上的短氣泡並切到對應 mood。
+// 若當時狀態與引導小卡開著，自動收起讓位給真實風險提醒。
 func (c *Controller) Show(b Bubble, now time.Time) {
 	c.mu.Lock()
 	if b.SessionID != c.session && b.Mood.Level() < c.m.Tick(now).Level() {
 		c.mu.Unlock() // 別的 session 的低級提示不蓋掉進行中的高級提示
 		return
+	}
+	preemptControl := c.mode == cardControl
+	if preemptControl {
+		c.mode = cardNone
+		c.cardOpen = false
 	}
 	c.session = b.SessionID
 	c.lastActive = now
@@ -276,6 +338,16 @@ func (c *Controller) Show(b Bubble, now time.Time) {
 	talk := time.Duration(utf8.RuneCountInString(b.Text)) * 80 * time.Millisecond
 	c.talkUntil = now.Add(min(max(talk, 800*time.Millisecond), 2400*time.Millisecond))
 	c.mu.Unlock()
+	if preemptControl {
+		c.cfg.Env.Main(func() {
+			if c.cfg.Card.IsVisible() {
+				c.cfg.Card.Hide()
+			}
+			if c.cfg.Hooks.ControlClosed != nil {
+				c.cfg.Hooks.ControlClosed()
+			}
+		})
+	}
 	c.wake()
 }
 
@@ -346,11 +418,14 @@ func (c *Controller) Paint(now time.Time, px, py float32, hasPointer bool) View 
 
 	noteGlance := false
 	if c.note != nil {
+		expired := !c.note.until.IsZero() && !now.Before(c.note.until)
 		switch {
-		case c.bubble != nil || c.cardOpen || !now.Before(c.note.until):
+		case c.bubble != nil || c.mode == cardDetail || expired:
 			c.note = nil
 		default:
-			bv, animating = c.noteView(now), true
+			var noteAnim bool
+			bv, noteAnim = c.noteView(now)
+			animating = animating || noteAnim
 			noteGlance = c.note.glance
 		}
 	}
@@ -398,7 +473,7 @@ func (c *Controller) Paint(now time.Time, px, py float32, hasPointer bool) View 
 			next = wake
 		}
 	}
-	if c.note != nil {
+	if c.note != nil && !c.note.until.IsZero() {
 		if wake := c.note.until.Sub(now); wake > 0 && (next == 0 || wake < next) {
 			next = wake
 		}
@@ -415,15 +490,29 @@ func (c *Controller) Paint(now time.Time, px, py float32, hasPointer bool) View 
 	return View{Frame: fr, Bubble: bv, Next: next}
 }
 
-// noteView 是便箋或角色碎念這一幀的樣子：200ms 淡入，最後 150ms 淡出，位置與正式氣泡相同，但不可互動。
-// 角色碎念不帶警告圓點（Accent 為空）。呼叫端已持有 c.mu。
-func (c *Controller) noteView(now time.Time) BubbleView {
-	a := min(float32(now.Sub(c.note.at))/float32(bubbleIn), float32(c.note.until.Sub(now))/float32(bubbleOut), 1)
+// noteView 是便箋、角色碎念或招呼氣泡這一幀的樣子：200ms 淡入，有到期時間時最後 150ms 淡出。
+// 角色碎念與招呼氣泡不帶警告圓點（Accent 為空）。呼叫端已持有 c.mu。
+func (c *Controller) noteView(now time.Time) (BubbleView, bool) {
+	inFrac := float32(now.Sub(c.note.at)) / float32(bubbleIn)
+	a := min(inFrac, 1)
+	anim := inFrac < 1
+	if !c.note.until.IsZero() {
+		outFrac := float32(c.note.until.Sub(now)) / float32(bubbleOut)
+		a = min(a, outFrac)
+		anim = anim || outFrac < 1
+	}
 	accent := TokCyan9
-	if c.note.murmur {
+	if c.note.murmur || c.note.welcome {
 		accent = ""
 	}
-	return BubbleView{Visible: true, Alpha: max(a, 0), Text: c.note.text, Accent: accent, Rect: BubbleRect(c.note.text)}
+	return BubbleView{
+		Visible:     true,
+		Interactive: c.note.interactive,
+		Alpha:       max(a, 0),
+		Text:        c.note.text,
+		Accent:      accent,
+		Rect:        BubbleRect(c.note.text),
+	}, anim
 }
 
 // Region 回傳目前的輸入區域（角色加可見的氣泡，氣泡矩形隨文字寬度變動）；changed 為 false 代表與上次回傳相同，
