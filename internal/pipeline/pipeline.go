@@ -98,8 +98,13 @@ type Pipeline struct {
 	// 確保舊會話未消費告警遲到的 AckAlert 絕不會與重開後的新告警撞號。
 	nextAlertGen atomic.Uint64
 
-	mu       sync.Mutex
-	sessions map[string]*session
+	llmMu  sync.RWMutex
+	llm    provider.Provider
+	critic Critic
+
+	mu           sync.Mutex
+	defaultPrefs observer.Preferences
+	sessions     map[string]*session
 }
 
 type session struct {
@@ -263,7 +268,55 @@ func New(cfg Config) (*Pipeline, error) {
 	if cfg.Critic == nil && cfg.LLM != nil {
 		cfg.Critic = &observer.Critic{LLM: cfg.LLM}
 	}
-	return &Pipeline{cfg: cfg, sessions: map[string]*session{}}, nil
+	return &Pipeline{cfg: cfg, llm: cfg.LLM, critic: cfg.Critic, sessions: map[string]*session{}}, nil
+}
+
+// SetLLM 熱切換審查管線使用的 LLM 與 Critic（執行緒安全，不中斷既有的會話狀態）。
+// 切換後也會清除各會話的失敗退避時間，讓新金鑰或本機 CLI 立刻生效。
+func (p *Pipeline) SetLLM(llm provider.Provider) {
+	var critic Critic
+	if llm != nil {
+		critic = &observer.Critic{LLM: llm}
+	}
+	p.llmMu.Lock()
+	p.llm = llm
+	p.critic = critic
+	p.llmMu.Unlock()
+
+	p.mu.Lock()
+	sessions := make([]*session, 0, len(p.sessions))
+	for _, s := range p.sessions {
+		sessions = append(sessions, s)
+	}
+	p.mu.Unlock()
+	for _, s := range sessions {
+		s.handleMu.Lock()
+		s.retryAt = time.Time{}
+		s.stopFailedAt = 0
+		s.handleMu.Unlock()
+	}
+}
+
+func (p *Pipeline) getProviders() (provider.Provider, Critic) {
+	p.llmMu.RLock()
+	defer p.llmMu.RUnlock()
+	return p.llm, p.critic
+}
+
+// SetDefaultPreferences 更新預設偏好並立即同步到所有進行中的會話。
+func (p *Pipeline) SetDefaultPreferences(prefs observer.Preferences) {
+	p.mu.Lock()
+	p.defaultPrefs = prefs
+	sessions := make([]*session, 0, len(p.sessions))
+	for _, s := range p.sessions {
+		sessions = append(sessions, s)
+	}
+	p.mu.Unlock()
+	for _, s := range sessions {
+		s.stateMu.Lock()
+		s.prefs = prefs
+		s.stateMu.Unlock()
+	}
 }
 
 // Handle 處理一個已通過 protocol 驗證的事件。模型失敗只吞掉訊號，不影響服務。
@@ -367,7 +420,7 @@ func (p *Pipeline) session(id string) *session {
 	defer p.mu.Unlock()
 	s := p.sessions[id]
 	if s == nil {
-		s = &session{id: id, machine: p.cfg.Machine()}
+		s = &session{id: id, machine: p.cfg.Machine(), prefs: p.defaultPrefs}
 		p.sessions[id] = s
 	}
 	return s
@@ -458,13 +511,14 @@ func normalizeFor(source string, includeBackground bool) (func([]byte) (adapter.
 }
 
 func (p *Pipeline) stage1(ctx context.Context, s *session, prompt string) error {
-	if p.cfg.LLM == nil {
+	llm, _ := p.getProviders()
+	if llm == nil {
 		return nil
 	}
 	prefs := s.getPrefs()
 	callCtx, cancel := context.WithTimeout(ctx, p.cfg.Stage1Timeout)
 	defer cancel()
-	resp, err := p.cfg.LLM.Complete(callCtx, observer.BuildStage1With(p.locked(s.steps), prompt, prefs))
+	resp, err := llm.Complete(callCtx, observer.BuildStage1With(p.locked(s.steps), prompt, prefs))
 	if err != nil {
 		return err
 	}
@@ -482,7 +536,8 @@ func (p *Pipeline) stage1(ctx context.Context, s *session, prompt string) error 
 
 func (p *Pipeline) stage2(ctx context.Context, s *session, reason string) (Result, error) {
 	res := p.result(s)
-	if p.cfg.LLM == nil || p.cfg.Critic == nil || len(s.steps) == 0 {
+	llm, critic := p.getProviders()
+	if llm == nil || critic == nil || len(s.steps) == 0 {
 		return res, nil
 	}
 	count := int64(len(s.steps))
@@ -495,7 +550,7 @@ func (p *Pipeline) stage2(ctx context.Context, s *session, reason string) (Resul
 	prefs := s.getPrefs()
 	watchlist := s.getWatchlist()
 	callCtx, cancel := context.WithTimeout(ctx, p.cfg.Stage2Timeout)
-	resp, err := p.cfg.LLM.Complete(callCtx, observer.BuildStage2With(steps, watchlist, reason, prefs))
+	resp, err := llm.Complete(callCtx, observer.BuildStage2With(steps, watchlist, reason, prefs))
 	cancel()
 	if err != nil {
 		// 沒審成就不能算審過：把這一段步數還回去，等退避時間過後或回合結束再審。
@@ -543,7 +598,7 @@ func (p *Pipeline) stage2(ctx context.Context, s *session, reason string) (Resul
 		return res, nil
 	}
 	criticCtx, criticCancel := context.WithTimeout(ctx, p.cfg.CriticTimeout)
-	verdict, err := p.cfg.Critic.Review(criticCtx, steps, sig)
+	verdict, err := critic.Review(criticCtx, steps, sig)
 	criticCancel()
 	if err != nil {
 		res.Dropped, res.Cause = "critic", err

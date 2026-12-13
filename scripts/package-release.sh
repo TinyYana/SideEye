@@ -49,22 +49,40 @@ mkdir "$stage/pkg"
 cat > "$stage/QUICKSTART.txt" <<'QS'
 SideEye 快速上手
 
-1. 掛載 Codex、Claude Code 與 OMP（可重複執行，不會覆蓋你原有的設定）
+一、桌面雙擊啟動（免開終端機）
+- macOS：第一次請雙擊「首次開啟 SideEye（解除 macOS 下載隔離）.command」，之後直接雙擊 SideEye.app。
+- Windows：雙擊 SideEye-Desktop.exe（無黑色命令列視窗）。
+- 啟動後點擊右下角桌寵即可開啟「狀態與引導小卡」，一鍵掛載／解除 hooks、從剪貼簿填入 API Key、測試連線、切換語氣與安全離開。
+
+二、終端機 CLI 用法（可選）
+1. 掛載 Codex、Claude Code 與 OMP（非破壞式且可重複執行）
      sideeye setup
 
-2. 裝完後三步
-   (1) 執行 sideeye，桌寵會停在螢幕右下角
+2. 啟動與確認
+   (1) 執行 sideeye（桌寵出現在螢幕右下角）或 sideeye tui（終端機互動模式）
    (2) 進 Codex 輸入 /hooks，信任 SideEye 的 hook
    (3) 執行 sideeye doctor，一秒確認連線
 
 模型連線：本機已有 omp、claude 或 codex CLI 時，SideEye 直接沿用，免申請 API Key。
-想改走直連 API，把 LLM_API_KEY 寫進 ~/.sideeye/env，再收緊權限：
+想改走直連 API，可在桌寵小卡點「從剪貼簿填入 API Key」，或寫進 ~/.sideeye/env（Windows 為 %USERPROFILE%\.sideeye\env）：
   chmod 600 ~/.sideeye/env
-Windows 的檔案在 %USERPROFILE%\.sideeye\env。
 
-sideeye 要放在 PATH 裡的目錄，上面的命令才找得到它。Windows 請用 sideeye.exe。
 更多說明與原始碼：https://github.com/TinyYana/SideEye
 QS
+
+# 跨平台產生 macOS AppIcon.icns（純 Go 封裝 PNG chunk，macOS 與 Linux 皆可重現）
+go run ./scripts/gen_icns.go assets/characters/default/idle_open.png "$stage/AppIcon.icns"
+
+# macOS 首次開啟輔助指令（解除瀏覽器下載的 com.apple.quarantine 並啟動 SideEye.app）
+cat > "$stage/open-mac.command" <<'MACCMD'
+#!/bin/sh
+set -eu
+DIR="$(cd "$(dirname "$0")" && pwd)"
+xattr -dr com.apple.quarantine "$DIR/SideEye.app" "$DIR/sideeye" 2>/dev/null || true
+open "$DIR/SideEye.app"
+MACCMD
+chmod 755 "$stage/open-mac.command"
+mac_launcher="首次開啟 SideEye（解除 macOS 下載隔離）.command"
 
 # macOS 的 tar 會把檔案的 xattr（例如 com.apple.provenance）寫成 PAX 標頭，GNU tar 解壓時會警告 unknown keyword
 tarx=""
@@ -92,7 +110,47 @@ for target in $targets; do
     go build -trimpath -ldflags "-s -w -X main.version=${version}" -o "$dir/$bin" ./cmd/sideeye
   cp "$stage/QUICKSTART.txt" THIRD_PARTY_NOTICES.md "$dir/"
   if [ "$goos" = "windows" ]; then
-    (cd "$dir" && zip -X -q "$stage/$archive" "$bin" QUICKSTART.txt THIRD_PARTY_NOTICES.md)
+    CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
+      go build -trimpath -ldflags "-H=windowsgui -s -w -X main.version=${version}" -o "$dir/SideEye-Desktop.exe" ./cmd/sideeye
+    (cd "$dir" && zip -X -q "$stage/$archive" SideEye-Desktop.exe "$bin" QUICKSTART.txt THIRD_PARTY_NOTICES.md)
+  elif [ "$goos" = "darwin" ]; then
+    app="$dir/SideEye.app"
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+    cp "$dir/$bin" "$app/Contents/MacOS/sideeye"
+    chmod 755 "$app/Contents/MacOS/sideeye"
+    cp "$stage/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
+    cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key>
+  <string>sideeye</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.tinyyana.sideeye</string>
+  <key>CFBundleName</key>
+  <string>SideEye</string>
+  <key>CFBundleDisplayName</key>
+  <string>SideEye</string>
+  <key>CFBundleShortVersionString</key>
+  <string>${version}</string>
+  <key>CFBundleVersion</key>
+  <string>${version}</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+</dict>
+</plist>
+PLIST
+    cp "$stage/open-mac.command" "$dir/$mac_launcher"
+    chmod 755 "$dir/$mac_launcher"
+    # COPYFILE_DISABLE 讓 macOS 的 tar 不塞 ._ 檔；保留頂層 sideeye 確保 install.sh 完全相容
+    (cd "$dir" && COPYFILE_DISABLE=1 tar $tarx -czf "$stage/$archive" "$bin" SideEye.app "$mac_launcher" QUICKSTART.txt THIRD_PARTY_NOTICES.md)
   else
     # COPYFILE_DISABLE 讓 macOS 的 tar 不塞 ._ 檔
     (cd "$dir" && COPYFILE_DISABLE=1 tar $tarx -czf "$stage/$archive" "$bin" QUICKSTART.txt THIRD_PARTY_NOTICES.md)

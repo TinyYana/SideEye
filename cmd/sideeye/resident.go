@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"sync"
@@ -22,15 +23,17 @@ import (
 
 // residentOpts 是常駐實例的設定。裸 `sideeye` 預設 gui，`sideeye serve` 預設無 GUI。
 type residentOpts struct {
-	runtimePath string
-	socket      string
-	dbPath      string
-	reviewEvery int64
-	sensitivity string
-	gui         bool
-	character   string
-	notesDir    string
-	candidates  string
+	runtimePath    string
+	socket         string
+	dbPath         string
+	reviewEvery    int64
+	sensitivity    string
+	sensitivitySet bool
+	gui            bool
+	openControl    bool
+	character      string
+	notesDir       string
+	candidates     string
 
 	llm provider.Provider // 測試注入；nil 時依環境變數建立
 }
@@ -48,6 +51,7 @@ func parseResident(name string, defaultGUI bool, args []string, stderr io.Writer
 	fs.StringVar(&o.candidates, "regressions-dir", "", "誤報回歸候選的目錄（預設為資料目錄下的 regressions）")
 	pet := fs.Bool("pet", false, "啟動桌寵 GUI")
 	noGUI := fs.Bool("no-gui", false, "不開桌寵，只跑事件伺服器與審查管線")
+	fs.BoolVar(&o.openControl, "open-control", false, "啟動桌寵後直接展開狀態與引導小卡")
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintf(stderr, "sideeye %s: %v\n", name, err)
 		return o, 2
@@ -64,6 +68,11 @@ func parseResident(name string, defaultGUI bool, args []string, stderr io.Writer
 		fmt.Fprintf(stderr, "sideeye %s: --sensitivity 只接受 conservative、balanced 或 proactive\n", name)
 		return o, 2
 	}
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "sensitivity" {
+			o.sensitivitySet = true
+		}
+	})
 	o.gui = defaultGUI
 	if *pet {
 		o.gui = true
@@ -143,11 +152,44 @@ func (s *syncWriter) Write(p []byte) (int, error) {
 	return s.w.Write(p)
 }
 
-// core 串接審查管線與帳本：回饋按鈕的四個出口都在這裡落地。
+// core 串接審查管線與帳本：回饋按鈕的四個出口與即時偏好／模型熱重載都在這裡落地。
 type core struct {
-	p     *pipeline.Pipeline
-	led   *ledger.Ledger
+	p   *pipeline.Pipeline
+	led *ledger.Ledger
+
+	mu    sync.RWMutex
 	prefs observer.Preferences
+	llm   provider.Provider
+}
+
+func (c *core) getPrefs() observer.Preferences {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.prefs
+}
+
+func (c *core) setPrefs(prefs observer.Preferences) {
+	c.mu.Lock()
+	c.prefs = prefs
+	c.mu.Unlock()
+	if c.p != nil {
+		c.p.SetDefaultPreferences(prefs)
+	}
+}
+
+func (c *core) getLLM() provider.Provider {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.llm
+}
+
+func (c *core) setLLM(llm provider.Provider) {
+	c.mu.Lock()
+	c.llm = llm
+	c.mu.Unlock()
+	if c.p != nil {
+		c.p.SetLLM(llm)
+	}
 }
 
 // feedback 套用一次回饋。帳本成功後才改管線狀態，失敗時什麼都不動，使用者可以重試。
@@ -222,8 +264,8 @@ func (c *core) eventLoop(ctx context.Context, events <-chan protocol.Event, pres
 		case ev := <-events:
 			if !seen[ev.SessionID] {
 				seen[ev.SessionID] = true
-				if !c.prefs.IsDefault() {
-					c.p.SetPreferences(ev.SessionID, c.prefs)
+				if prefs := c.getPrefs(); !prefs.IsDefault() {
+					c.p.SetPreferences(ev.SessionID, prefs)
 				}
 				if n, err := c.led.ReviewEvery(ctx, ev.SessionID); err == nil && n != ledger.BackoffSteps[0] {
 					c.p.SetReviewEvery(ev.SessionID, n)
@@ -340,11 +382,20 @@ func residentRun(ctx context.Context, o residentOpts, stderr io.Writer) int {
 	for _, t := range topics {
 		p.Suppress(t)
 	}
-	prefs, _ := observer.ParsePreferences(o.sensitivity, "", "")
-	c := &core{p: p, led: led, prefs: prefs}
+	sens := o.sensitivity
+	if !o.sensitivitySet && cfgFile.Preferences.Sensitivity != "" {
+		sens = cfgFile.Preferences.Sensitivity
+	}
+	prefs, _ := observer.ParsePreferences(sens, "", "")
+	if cfgFile.Preferences.Voice != "" {
+		prefs.Voice = cfgFile.Preferences.Voice
+	}
+	p.SetDefaultPreferences(prefs)
+	c := &core{p: p, led: led, prefs: prefs, llm: llm}
 	live := newLiveState(o.character)
 	var inner presenter = logPresenter{stderr}
 	var app guiApp
+	var pres presenter
 	submitFeedback, guiFeedbackFn := newFeedbackHandlers(live, c.feedback, func(findingID string) {
 		if app != nil {
 			app.DismissFinding(findingID)
@@ -352,7 +403,16 @@ func residentRun(ctx context.Context, o residentOpts, stderr io.Writer) int {
 	})
 	if o.gui {
 		loaded := pet.LoadRenderer(o.character, uint64(time.Now().UnixNano()))
-		app = newGUI(gui.Options{Loaded: loaded, Feedback: guiFeedbackFn, Ack: p.Ack, AckAlert: p.AckAlert, Log: stderr})
+		ctrlActions := newControlActions(c, func() presenter { return pres }, stderr, o.llm != nil)
+		app = newGUI(gui.Options{
+			Loaded:             loaded,
+			Feedback:           guiFeedbackFn,
+			Ack:                p.Ack,
+			AckAlert:           p.AckAlert,
+			Control:            ctrlActions,
+			OpenControlOnStart: o.openControl,
+			Log:                stderr,
+		})
 		inner = app
 	}
 
@@ -371,7 +431,7 @@ func residentRun(ctx context.Context, o residentOpts, stderr io.Writer) int {
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	pres := multiPresenter{live: live, items: []presenter{live, inner}}
+	pres = multiPresenter{live: live, items: []presenter{live, inner}}
 	if o.gui {
 		pres.Notice(noticeStartup, false)
 	} else {

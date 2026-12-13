@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -85,11 +86,15 @@ func TestClaudeInstallPreservesEverythingAndIsIdempotent(t *testing.T) {
 	}
 
 	installed := readFile(t, path)
-	if !strings.Contains(string(installed), "2>/dev/null || true") || strings.Contains(string(installed), `\u003e`) {
+	tail, prefix := "2>/dev/null || true", HookFormPrefix
+	if runtime.GOOS == "windows" {
+		tail, prefix = "2>$null", HookFormPrefixPS
+	}
+	if !strings.Contains(string(installed), tail) || strings.Contains(string(installed), `\u003e`) {
 		t.Error("命令中的 > 不應被 HTML 跳脫")
 	}
-	if !strings.HasPrefix(string(installed), "{\n  \"") || !strings.HasSuffix(string(installed), "}\n") {
-		t.Errorf("settings.json 應為縮排格式並以換行結尾：%.40q", installed)
+	if !strings.HasPrefix(string(installed), "{\n  \"") || !strings.HasSuffix(string(installed), "}") {
+		t.Errorf("settings.json 應為縮排格式並保留原檔無結尾換行：%.40q", installed)
 	}
 	second, err := SideEyeClaudeHooks(home, false, Options{})
 	if err != nil {
@@ -98,7 +103,7 @@ func TestClaudeInstallPreservesEverythingAndIsIdempotent(t *testing.T) {
 	if second.Changed || string(readFile(t, path)) != string(installed) {
 		t.Fatalf("重複 setup 必須冪等：%+v", second)
 	}
-	if n := strings.Count(string(readFile(t, path)), HookFormPrefix); n != len(Options{}.claudeHooks()) {
+	if n := strings.Count(string(readFile(t, path)), prefix); n != len(Options{}.claudeHooks()) {
 		t.Fatalf("SideEye 認領項目 = %d，預期 %d", n, len(Options{}.claudeHooks()))
 	}
 }
@@ -118,7 +123,12 @@ func eventFlag(event string) string {
 }
 
 func TestClaudeCommandsAreZeroBlocking(t *testing.T) {
-	for _, h := range (Options{}).claudeHooks() {
+	for _, h := range (Options{GOOS: "windows"}).claudeHooks() {
+		if h.Shell != "powershell" || !strings.HasPrefix(h.Command, HookFormPrefixPS+" & ") || !strings.HasSuffix(h.Command, " 2>$null") || strings.Count(h.Command, "&") != 1 {
+			t.Errorf("invalid PowerShell command: %s", h.Command)
+		}
+	}
+	for _, h := range (Options{GOOS: "linux"}).claudeHooks() {
 		if !strings.HasPrefix(h.Command, HookFormPrefix) || !strings.HasSuffix(h.Command, " 2>/dev/null || true") {
 			t.Errorf("%s 命令缺少標記或零阻斷尾巴：%s", h.Event, h.Command)
 		}

@@ -92,6 +92,28 @@ func ResolveExecutable() string {
 	return exe
 }
 
+// ResolveHookExecutable 回傳適合寫入 Agent hooks 的執行檔絕對路徑。
+// 在 Windows 上若從無黑窗桌面版（如 SideEye-Desktop.exe）執行，優先指向同資料夾內的 sideeye.exe，
+// 找不到時才退回自身；macOS 與 Linux 直接使用解析後的自身路徑。
+func ResolveHookExecutable() string {
+	return resolveHookExecutable(ResolveExecutable(), runtime.GOOS, os.Stat)
+}
+
+func resolveHookExecutable(exe, goos string, stat func(string) (os.FileInfo, error)) string {
+	if exe == "" || goos != "windows" {
+		return exe
+	}
+	base := strings.ToLower(filepath.Base(exe))
+	if base == "sideeye.exe" {
+		return exe
+	}
+	sibling := filepath.Join(filepath.Dir(exe), "sideeye.exe")
+	if info, err := stat(sibling); err == nil && info.Mode().IsRegular() {
+		return sibling
+	}
+	return exe
+}
+
 func (o Options) command(host hookHost, args string) string {
 	goos := o.GOOS
 	if goos == "" {
@@ -377,9 +399,17 @@ func SideEyeClaudeHooks(claudeHome string, remove bool, opts Options) (Result, e
 
 // mergeHooksFile 以非破壞方式在 JSON 設定檔的 hooks 物件尾端 append SideEye 群組，
 // 或精準移除 SideEye 認領的項目。Codex hooks.json 與 Claude settings.json 共用。
-// indent 用在人會手動維護的 settings.json，輸出兩格縮排；hooks.json 維持緊湊。
+// indent 只決定新檔格式。
 func mergeHooksFile(path string, specs []hookSpec, remove, indent bool) (Result, error) {
 	res := Result{Path: path}
+	if remove {
+		if _, err := os.Lstat(path); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return res, nil
+			}
+			return res, err
+		}
+	}
 	lock, err := lockfile.Acquire(path + ".lock")
 	if err != nil {
 		return res, fmt.Errorf("%s 正由其他程序更新：%w", path, err)
@@ -448,7 +478,11 @@ func mergeHooksFile(path string, specs []hookSpec, remove, indent bool) (Result,
 		return res, nil
 	}
 	top["hooks"] = mustMarshal(hooks)
-	encoded, err := marshalTop(top, indent)
+	var original []byte
+	if existed {
+		original = data
+	}
+	encoded, err := marshalTop(top, indent, original)
 	if err != nil {
 		return res, err
 	}
@@ -680,22 +714,40 @@ func marshalCompact(v any) ([]byte, error) {
 	return bytes.TrimRight(buf.Bytes(), "\n"), nil
 }
 
-// marshalTop 輸出結尾換行的 JSON；indent 時為兩格縮排。頂層鍵依字母排序，語意與原檔相同。
-func marshalTop(v any, indent bool) ([]byte, error) {
+func marshalTop(v any, indent bool, original []byte) ([]byte, error) {
 	compact, err := marshalCompact(v)
 	if err != nil {
 		return nil, err
 	}
-	var out bytes.Buffer
-	if indent {
-		if err := json.Indent(&out, compact, "", "  "); err != nil {
-			return nil, err
+	unit, nl, final := "", "\n", true
+	if original == nil {
+		if indent {
+			unit = "  "
 		}
 	} else {
-		out.Write(compact)
+		final = bytes.HasSuffix(original, []byte("\n"))
+		if bytes.Contains(original, []byte("\r\n")) {
+			nl = "\r\n"
+		}
+		for line := range strings.SplitSeq(string(original), "\n") {
+			trimmed := strings.TrimLeft(line, " \t")
+			if strings.HasPrefix(trimmed, `"`) {
+				unit = line[:len(line)-len(trimmed)]
+				break
+			}
+		}
 	}
-	out.WriteByte('\n')
-	return out.Bytes(), nil
+	if unit != "" {
+		var out bytes.Buffer
+		if err := json.Indent(&out, compact, "", unit); err != nil {
+			return nil, err
+		}
+		compact = bytes.ReplaceAll(out.Bytes(), []byte("\n"), []byte(nl))
+	}
+	if final {
+		compact = append(compact, nl...)
+	}
+	return compact, nil
 }
 
 func fileMode(path string, fallback os.FileMode) os.FileMode {
@@ -796,6 +848,14 @@ func SideEyeOMPExtension(ompHome string, remove bool, opts ...Options) (Result, 
 	res := Result{Path: path}
 	if ompHome == "" {
 		return res, errors.New("OMP 設定目錄不可為空")
+	}
+	if remove {
+		if _, err := os.Lstat(path); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return res, nil
+			}
+			return res, err
+		}
 	}
 	lock, err := lockfile.Acquire(path + ".lock")
 	if err != nil {
@@ -916,4 +976,176 @@ func contractOf(specs []hookSpec) HookContract {
 // OMPExtensionPath 是 OMP 擴充檔的位置。
 func OMPExtensionPath(ompHome string) string {
 	return filepath.Join(ompHome, "agent", "extensions", "sideeye-omp.ts")
+}
+
+// HostKind 辨識本機支援的 Coding Agent 宿主。
+type HostKind string
+
+const (
+	HostCodex  HostKind = "codex"
+	HostClaude HostKind = "claude"
+	HostOMP    HostKind = "omp"
+)
+
+// HostStatus 是單一宿主的本機偵測與掛載狀態。
+type HostStatus struct {
+	Kind      HostKind
+	Label     string // 顯示名稱：Codex CLI、Claude Code、Oh My Pi
+	CLI       string // CLI 指令名稱：codex、claude、omp
+	CLIPath   string // 找到的執行檔路徑；找不到為空
+	ConfigDir string // 設定目錄路徑
+	DirExists bool   // 設定目錄是否存在
+	Mounted   bool   // SideEye hooks 或擴充檔是否已完整掛載
+}
+
+// Detected 回報此宿主是否偵測到 CLI 或既有設定目錄。
+func (h HostStatus) Detected() bool { return h.CLIPath != "" || h.DirExists }
+
+// InspectHosts 只讀檢查 Codex CLI、Claude Code 與 Oh My Pi 的安裝與掛載狀態。
+func InspectHosts(codexHome, claudeHome, ompHome string, lookPath func(string) (string, error)) []HostStatus {
+	find := func(name string) string {
+		if lookPath == nil {
+			return ""
+		}
+		p, err := lookPath(name)
+		if err != nil {
+			return ""
+		}
+		return p
+	}
+	dirExists := func(p string) bool {
+		if p == "" {
+			return false
+		}
+		st, err := os.Stat(p)
+		return err == nil && st.IsDir()
+	}
+	codexMounted := isHookContractMounted(filepath.Join(codexHome, "hooks.json"), CodexHookContract())
+	claudeMounted := isHookContractMounted(filepath.Join(claudeHome, "settings.json"), ClaudeHookContract())
+	ompMounted := isOMPExtensionMounted(ompHome)
+	return []HostStatus{
+		{
+			Kind: HostCodex, Label: "Codex CLI", CLI: "codex",
+			CLIPath: find("codex"), ConfigDir: codexHome, DirExists: dirExists(codexHome), Mounted: codexMounted,
+		},
+		{
+			Kind: HostClaude, Label: "Claude Code", CLI: "claude",
+			CLIPath: find("claude"), ConfigDir: claudeHome, DirExists: dirExists(claudeHome), Mounted: claudeMounted,
+		},
+		{
+			Kind: HostOMP, Label: "Oh My Pi", CLI: "omp",
+			CLIPath: find("omp"), ConfigDir: ompHome, DirExists: dirExists(ompHome), Mounted: ompMounted,
+		},
+	}
+}
+
+func isHookContractMounted(file string, want HookContract) bool {
+	if file == "" {
+		return false
+	}
+	byEvent, err := InstalledHooks(file)
+	if err != nil || len(byEvent) == 0 {
+		return false
+	}
+	for _, ev := range want.Events {
+		ok := false
+		for _, cmd := range byEvent[ev.Name] {
+			if src, emitEv, valid := HookEmit(cmd); valid && src == want.Source && emitEv == ev.Emit {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func isOMPExtensionMounted(ompHome string) bool {
+	if ompHome == "" {
+		return false
+	}
+	data, err := os.ReadFile(OMPExtensionPath(ompHome))
+	return err == nil && bytes.HasPrefix(data, []byte(OMPMarker))
+}
+
+// MountSummary 是一次一鍵掛載或解除掛載的結果摘要。
+type MountSummary struct {
+	Codex  Result
+	Claude Result
+	OMP    Result
+	Count  int // 本次有掛載或處理的宿主數
+}
+
+// InstallDetected 只對偵測到 CLI 或設定目錄的宿主執行非破壞式冪等掛載。
+func InstallDetected(codexHome, claudeHome, ompHome string, lookPath func(string) (string, error), opts Options) (MountSummary, error) {
+	hosts := InspectHosts(codexHome, claudeHome, ompHome, lookPath)
+	var sum MountSummary
+	for _, h := range hosts {
+		if !h.Detected() {
+			continue
+		}
+		switch h.Kind {
+		case HostCodex:
+			r, err := SideEyeCodexHooks(codexHome, false, opts)
+			if err != nil {
+				return sum, err
+			}
+			sum.Codex = r
+			sum.Count++
+		case HostClaude:
+			r, err := SideEyeClaudeHooks(claudeHome, false, opts)
+			if err != nil {
+				return sum, err
+			}
+			sum.Claude = r
+			sum.Count++
+		case HostOMP:
+			r, err := SideEyeOMPExtension(ompHome, false, opts)
+			if err != nil {
+				return sum, err
+			}
+			sum.OMP = r
+			sum.Count++
+		}
+	}
+	return sum, nil
+}
+
+// Uninstall 以非破壞方式移除 SideEye 自己寫入的 hooks 與 sideeye-omp.ts，
+// 完整保留 Orca 與使用者原有的其他 hooks 及頂層欄位。
+func Uninstall(codexHome, claudeHome, ompHome string, opts Options) (MountSummary, error) {
+	var sum MountSummary
+	if codexHome != "" {
+		r, err := SideEyeCodexHooks(codexHome, true, opts)
+		if err != nil {
+			return sum, err
+		}
+		sum.Codex = r
+		if r.Changed {
+			sum.Count++
+		}
+	}
+	if claudeHome != "" {
+		r, err := SideEyeClaudeHooks(claudeHome, true, opts)
+		if err != nil {
+			return sum, err
+		}
+		sum.Claude = r
+		if r.Changed {
+			sum.Count++
+		}
+	}
+	if ompHome != "" {
+		r, err := SideEyeOMPExtension(ompHome, true, opts)
+		if err != nil {
+			return sum, err
+		}
+		sum.OMP = r
+		if r.Changed {
+			sum.Count++
+		}
+	}
+	return sum, nil
 }

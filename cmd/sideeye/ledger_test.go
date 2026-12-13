@@ -244,8 +244,8 @@ func TestLedgerCommandReadOnlyLeavesDatabaseUntouched(t *testing.T) {
 }
 
 func TestLedgerCommandDBPathWithURICharacters(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "a?b#c")
-	db := filepath.Join(dir, "x?y%20z#.db")
+	dir := filepath.Join(t.TempDir(), uriTestName("a?b#c", "a#b c"))
+	db := filepath.Join(dir, uriTestName("x?y%20z#.db", "x#y%20z .db"))
 	led, err := ledger.Open(db, ledger.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -290,4 +290,11 @@ func TestLedgerCommandMarkdownRedactsHome(t *testing.T) {
 			t.Errorf("%s 殘留家目錄：exit=%d\n%s", format, code, out)
 		}
 	}
+}
+
+func uriTestName(unix, windows string) string {
+	if os.PathSeparator == '\\' {
+		return windows
+	}
+	return unix
 }

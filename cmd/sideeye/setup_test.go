@@ -41,8 +41,12 @@ func TestSetupClaudeHomeFlagInstallsAndRemoves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tail := " 2>/dev/null || true"
+	if os.PathSeparator == '\\' {
+		tail = " 2>$null"
+	}
 	for _, event := range []string{"session_start", "prompt_submit", "tool_step", "stop", "session_end"} {
-		if !bytes.Contains(data, []byte("--source claude --event "+event+" 2>/dev/null || true")) {
+		if !bytes.Contains(data, []byte("--source claude --event "+event+tail)) {
 			t.Errorf("settings.json 缺少 %s", event)
 		}
 	}

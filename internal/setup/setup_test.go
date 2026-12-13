@@ -9,7 +9,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -125,7 +127,7 @@ func TestCodexInstallIsIdempotentAndNonDestructive(t *testing.T) {
 	for _, ev := range []string{"SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"} {
 		for _, group := range hooks[ev] {
 			for _, h := range group.Hooks {
-				if strings.HasPrefix(h.Command, HookFormPrefix) {
+				if hasHookPrefix(h.Command) {
 					sideEye++
 				}
 			}
@@ -189,7 +191,7 @@ func TestCodexClaimsOnlyExactPrefix(t *testing.T) {
 		t.Fatalf("groups = %d, want 2 (existing + appended)", len(groups))
 	}
 	for _, h := range groups[0].Hooks {
-		if strings.HasPrefix(h.Command, HookFormPrefix) {
+		if hasHookPrefix(h.Command) {
 			t.Fatalf("unverifiable prefix was claimed: %q", h.Command)
 		}
 	}
@@ -361,6 +363,17 @@ func TestOMPRefusesForeignFile(t *testing.T) {
 	}
 }
 
+func mustSymlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		const errorPrivilegeNotHeld = syscall.Errno(1314) // Windows ERROR_PRIVILEGE_NOT_HELD
+		if runtime.GOOS == "windows" && errors.Is(err, errorPrivilegeNotHeld) {
+			t.Skipf("windows symlink privilege unavailable: %v", err)
+		}
+		t.Fatal(err)
+	}
+}
+
 func TestCodexPreservesSymlinkTarget(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "dotfiles-hooks.json")
@@ -368,9 +381,7 @@ func TestCodexPreservesSymlinkTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(dir, "hooks.json")
-	if err := os.Symlink(target, link); err != nil {
-		t.Fatal(err)
-	}
+	mustSymlink(t, target, link)
 	canonical, err := filepath.EvalSymlinks(target)
 	if err != nil {
 		t.Fatal(err)
@@ -393,7 +404,7 @@ func TestCodexPreservesSymlinkTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(got, []byte(HookFormPrefix)) {
+	if !bytes.Contains(got, []byte("sideeye-hook-form=1")) {
 		t.Fatal("symlink target was not updated")
 	}
 	if _, err := SideEyeCodexHooks(dir, true, Options{}); err != nil {
@@ -414,9 +425,7 @@ func TestCodexPreservesSymlinkTarget(t *testing.T) {
 func TestCodexRefusesBrokenSymlink(t *testing.T) {
 	dir := t.TempDir()
 	link := filepath.Join(dir, "hooks.json")
-	if err := os.Symlink(filepath.Join(dir, "missing.json"), link); err != nil {
-		t.Fatal(err)
-	}
+	mustSymlink(t, filepath.Join(dir, "missing.json"), link)
 	if _, err := SideEyeCodexHooks(dir, false, Options{}); err == nil {
 		t.Fatal("broken symlink accepted")
 	}
@@ -459,9 +468,7 @@ func TestOMPExtensionPreservesSymlinkTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(dir, "sideeye-omp.ts")
-	if err := os.Symlink(target, link); err != nil {
-		t.Fatal(err)
-	}
+	mustSymlink(t, target, link)
 	if _, err := SideEyeOMPExtension(home, false); err != nil {
 		t.Fatal(err)
 	}
@@ -700,11 +707,9 @@ func TestOMPExtensionRuntimeGuardsCooldownClippingAndSanitize(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 建立假的可執行 sideeye 腳本，每次被 spawn 時追加一行紀錄檔。
+	// 以 Node 執行 serve 測試腳本，保留實際 spawn 行為。
 	spawnLog := filepath.Join(dir, "spawns.log")
-	fakeBin := filepath.Join(dir, "fake-sideeye.sh")
-	script := "#!/bin/sh\necho \"$@\" >> \"" + spawnLog + "\"\n"
-	if err := os.WriteFile(fakeBin, []byte(script), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "serve"), []byte(`require("node:fs").appendFileSync("spawns.log","serve\n")`), 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -727,7 +732,7 @@ func TestOMPExtensionRuntimeGuardsCooldownClippingAndSanitize(t *testing.T) {
 		cmd.Env = append(cmd.Env,
 			"SIDEEYE_HOME="+dir,
 			"SIDEEYE_RUNTIME="+filepath.Join(dir, "runtime.json"),
-			"SIDEEYE_BIN="+fakeBin,
+			"SIDEEYE_BIN="+node,
 		)
 		cmd.Env = append(cmd.Env, extraEnv...)
 		out, err := cmd.CombinedOutput()
@@ -1058,16 +1063,34 @@ process.stdout.write(JSON.stringify({ underestimates, extWidths, nodeWidths, all
 		}
 	})
 
+	// 模擬時鐘只控制輪詢。等真實 loopback 請求結束後才前進，避免慢機器讀到舊畫面。
+	const waitForHTTP = `
+import http from "node:http";
+import { syncBuiltinESMExports } from "node:module";
+const pending = new Set();
+const request = http.request;
+http.request = (...args) => {
+  const req = request(...args);
+  pending.add(req);
+  req.once("close", () => pending.delete(req));
+  return req;
+};
+syncBuiltinESMExports();
+async function settleIO() {
+  do {
+    await Promise.all([...pending].map(req => new Promise(resolve => req.once("close", resolve))));
+    await new Promise(resolve => setImmediate(resolve));
+  } while (pending.size);
+}
+`
+
 	// 5. turn_stop 後慢速 LLM 在 +8.5s 才產生的 4.5s murmur 必須在 25s 觀察窗內被接住。
 	t.Run("turn_stop catches slow LLM murmur at +8.5s", func(t *testing.T) {
-		out := runNode(t, `
-import http from "node:http";
+		out := runNode(t, waitForHTTP+`
 import { writeFileSync } from "node:fs";
 import { mock } from "node:test";
 import ext from "./extension.ts";
 
-const realSetTimeout = globalThis.setTimeout;
-const settleIO = () => new Promise((r) => realSetTimeout(r, 8));
 
 let turnStopAt = 0;
 let pollCountAfterMurmur = 0;
@@ -1156,14 +1179,11 @@ process.stdout.write(JSON.stringify({ caughtAtMs, pollCountAfterMurmur }));
 	// 5b. 帶著舊 murmur 進入 turn_stop：+0.8s working 切換與 +2.2s 舊 murmur 過期導致 rev++，
 	// 絕不得提早結束 25 秒觀察窗，必須抓到 +8.0s 出現、+12.0s 消失的新 murmur。
 	t.Run("turn_stop keeps watch window across old murmur expiry and catches +8.0s new murmur", func(t *testing.T) {
-		out := runNode(t, `
-import http from "node:http";
+		out := runNode(t, waitForHTTP+`
 import { writeFileSync } from "node:fs";
 import { mock } from "node:test";
 import ext from "./extension.ts";
 
-const realSetTimeout = globalThis.setTimeout;
-const settleIO = () => new Promise((r) => realSetTimeout(r, 8));
 
 let turnStopAt = 0;
 const token = "t".repeat(40);
@@ -1284,14 +1304,11 @@ process.stdout.write(JSON.stringify({ hadOldMurmur, caughtAtMs }));
 	// 6. 收到 murmur 後服務斷線（直接 render、hide->show 且首次 HTTP 失敗、以及 session_shutdown->session_start 重掛），
 	// 20 秒後皆絕不得再吐出過期氣泡。
 	t.Run("disconnect clears expired transient murmur cache after 20s", func(t *testing.T) {
-		out := runNode(t, `
-import http from "node:http";
+		out := runNode(t, waitForHTTP+`
 import { unlinkSync, writeFileSync } from "node:fs";
 import { mock } from "node:test";
 import ext from "./extension.ts";
 
-const realSetTimeout = globalThis.setTimeout;
-const settleIO = () => new Promise((r) => realSetTimeout(r, 15));
 
 async function runDisconnectCase(modeKind) {
   const token = "t".repeat(40);
@@ -1425,14 +1442,11 @@ process.stdout.write(JSON.stringify({ withUnlink, withoutUnlink, hideShow, remou
 	// 7. 斷線退避期間以 50 FPS 連續呼叫 render(80) 持續 2 秒（共 100 次），
 	// clearStaleCache 不得歸零寬度追蹤，render 額外觸發的 HTTP 請求數必須嚴格為 0，且退避期滿後恢復輪詢。
 	t.Run("disconnect 50fps render triggers zero extra HTTP requests", func(t *testing.T) {
-		out := runNode(t, `
-import http from "node:http";
+		out := runNode(t, waitForHTTP+`
 import { writeFileSync } from "node:fs";
 import { mock } from "node:test";
 import ext from "./extension.ts";
 
-const realSetTimeout = globalThis.setTimeout;
-const settleIO = () => new Promise((r) => realSetTimeout(r, 8));
 
 let failMode = false;
 let tuiStateHits = 0;

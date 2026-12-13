@@ -279,7 +279,7 @@ func TestRunSetupUsesTempHomes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(hooks, []byte(": sideeye-hook-form=1;")) {
+	if !bytes.Contains(hooks, []byte("sideeye-hook-form=1")) {
 		t.Fatal("hooks.json missing SideEye commands")
 	}
 	if _, err := os.Stat(filepath.Join(ompHome, "agent", "extensions", "sideeye-omp.ts")); err != nil {
@@ -295,7 +295,7 @@ func TestRunSetupUsesTempHomes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(after, []byte(": sideeye-hook-form=1;")) {
+	if bytes.Contains(after, []byte("sideeye-hook-form=1")) {
 		t.Fatal("remove left SideEye hooks")
 	}
 	if _, err := os.Stat(filepath.Join(ompHome, "agent", "extensions", "sideeye-omp.ts")); !os.IsNotExist(err) {

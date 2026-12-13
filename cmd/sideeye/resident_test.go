@@ -415,8 +415,8 @@ func TestResidentRunBadCharacterFallsBackToEmbeddedSprite(t *testing.T) {
 func TestResidentRunURISpecialDBPathUsesOneFile(t *testing.T) {
 	base := isolate(t)
 	t.Setenv(provider.APIKeyEnv, "")
-	dir := filepath.Join(base, "we?ird#dir")
-	db := filepath.Join(dir, "sideeye?x%20#.db")
+	dir := filepath.Join(base, uriTestName("we?ird#dir", "we#ird dir"))
+	db := filepath.Join(dir, uriTestName("sideeye?x%20#.db", "sideeye#x%20 .db"))
 	ctx, cancel := context.WithCancel(context.Background())
 	var errb bytes.Buffer
 	done := make(chan int, 1)
