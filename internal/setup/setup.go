@@ -399,9 +399,17 @@ func SideEyeClaudeHooks(claudeHome string, remove bool, opts Options) (Result, e
 
 // mergeHooksFile 以非破壞方式在 JSON 設定檔的 hooks 物件尾端 append SideEye 群組，
 // 或精準移除 SideEye 認領的項目。Codex hooks.json 與 Claude settings.json 共用。
-// indent 用在人會手動維護的 settings.json，輸出兩格縮排；hooks.json 維持緊湊。
+// indent 只決定新檔格式。
 func mergeHooksFile(path string, specs []hookSpec, remove, indent bool) (Result, error) {
 	res := Result{Path: path}
+	if remove {
+		if _, err := os.Lstat(path); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return res, nil
+			}
+			return res, err
+		}
+	}
 	lock, err := lockfile.Acquire(path + ".lock")
 	if err != nil {
 		return res, fmt.Errorf("%s 正由其他程序更新：%w", path, err)
@@ -470,7 +478,11 @@ func mergeHooksFile(path string, specs []hookSpec, remove, indent bool) (Result,
 		return res, nil
 	}
 	top["hooks"] = mustMarshal(hooks)
-	encoded, err := marshalTop(top, indent)
+	var original []byte
+	if existed {
+		original = data
+	}
+	encoded, err := marshalTop(top, indent, original)
 	if err != nil {
 		return res, err
 	}
@@ -702,22 +714,40 @@ func marshalCompact(v any) ([]byte, error) {
 	return bytes.TrimRight(buf.Bytes(), "\n"), nil
 }
 
-// marshalTop 輸出結尾換行的 JSON；indent 時為兩格縮排。頂層鍵依字母排序，語意與原檔相同。
-func marshalTop(v any, indent bool) ([]byte, error) {
+func marshalTop(v any, indent bool, original []byte) ([]byte, error) {
 	compact, err := marshalCompact(v)
 	if err != nil {
 		return nil, err
 	}
-	var out bytes.Buffer
-	if indent {
-		if err := json.Indent(&out, compact, "", "  "); err != nil {
-			return nil, err
+	unit, nl, final := "", "\n", true
+	if original == nil {
+		if indent {
+			unit = "  "
 		}
 	} else {
-		out.Write(compact)
+		final = bytes.HasSuffix(original, []byte("\n"))
+		if bytes.Contains(original, []byte("\r\n")) {
+			nl = "\r\n"
+		}
+		for line := range strings.SplitSeq(string(original), "\n") {
+			trimmed := strings.TrimLeft(line, " \t")
+			if strings.HasPrefix(trimmed, `"`) {
+				unit = line[:len(line)-len(trimmed)]
+				break
+			}
+		}
 	}
-	out.WriteByte('\n')
-	return out.Bytes(), nil
+	if unit != "" {
+		var out bytes.Buffer
+		if err := json.Indent(&out, compact, "", unit); err != nil {
+			return nil, err
+		}
+		compact = bytes.ReplaceAll(out.Bytes(), []byte("\n"), []byte(nl))
+	}
+	if final {
+		compact = append(compact, nl...)
+	}
+	return compact, nil
 }
 
 func fileMode(path string, fallback os.FileMode) os.FileMode {
@@ -818,6 +848,14 @@ func SideEyeOMPExtension(ompHome string, remove bool, opts ...Options) (Result, 
 	res := Result{Path: path}
 	if ompHome == "" {
 		return res, errors.New("OMP 設定目錄不可為空")
+	}
+	if remove {
+		if _, err := os.Lstat(path); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return res, nil
+			}
+			return res, err
+		}
 	}
 	lock, err := lockfile.Acquire(path + ".lock")
 	if err != nil {

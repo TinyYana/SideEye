@@ -3,11 +3,12 @@
 package config
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -66,25 +67,37 @@ func Path(name string) string {
 
 // Load 讀取並驗證設定檔。檔案不存在時回傳零值，讓預設配置可用。
 func Load(path string) (File, error) {
-	var f File
+	data, err := readConfig(path)
+	if err != nil {
+		return File{}, err
+	}
+	return parseConfig(path, data)
+}
+
+func readConfig(path string) ([]byte, error) {
 	if path == "" {
-		return f, nil
+		return nil, nil
 	}
 	file, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return f, nil
+			return nil, nil
 		}
-		return f, err
+		return nil, err
 	}
 	defer file.Close()
 	data, err := io.ReadAll(io.LimitReader(file, MaxConfigBytes+1))
 	if err != nil {
-		return f, err
+		return nil, err
 	}
 	if len(data) > MaxConfigBytes {
-		return f, fmt.Errorf("%s 超過上限 %d bytes", path, MaxConfigBytes)
+		return nil, fmt.Errorf("%s 超過上限 %d bytes", path, MaxConfigBytes)
 	}
+	return data, nil
+}
+
+func parseConfig(path string, data []byte) (File, error) {
+	var f File
 	if err := toml.Unmarshal(data, &f); err != nil {
 		return f, fmt.Errorf("%s 不合法：%w", path, err)
 	}
@@ -127,14 +140,20 @@ func SavePreferences(path, sensitivity, voice string) error {
 	default:
 		return fmt.Errorf("不支援的說話語氣：%q", voice)
 	}
-	f, err := Load(path)
+	data, err := readConfig(path)
 	if err != nil {
 		return err
 	}
-	f.Preferences.Sensitivity = sensitivity
-	f.Preferences.Voice = voice
-	var buf bytes.Buffer
-	if err := toml.NewEncoder(&buf).Encode(f); err != nil {
+	f, err := parseConfig(path, data)
+	if err != nil {
+		return err
+	}
+	prefs := Preferences{Sensitivity: sensitivity, Voice: voice}
+	if f.Preferences == prefs {
+		return nil
+	}
+	data, err = patchPreferences(data, prefs)
+	if err != nil {
 		return err
 	}
 	dir := filepath.Dir(path)
@@ -156,7 +175,7 @@ func SavePreferences(path, sensitivity, voice string) error {
 		tmp.Close()
 		return err
 	}
-	if _, err := tmp.Write(buf.Bytes()); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -172,4 +191,81 @@ func SavePreferences(path, sensitivity, voice string) error {
 	}
 	cleanup = false
 	return nil
+}
+
+// 寫回前比對完整 TOML 語意，避免把多行字串內的文字誤當成區段或鍵。
+func patchPreferences(data []byte, prefs Preferences) ([]byte, error) {
+	var want map[string]any
+	if err := toml.Unmarshal(data, &want); err != nil {
+		return nil, err
+	}
+	if want == nil {
+		want = map[string]any{}
+	}
+	table, _ := want["preferences"].(map[string]any)
+	if table == nil {
+		table = map[string]any{}
+		want["preferences"] = table
+	}
+	table["sensitivity"] = prefs.Sensitivity
+	table["voice"] = prefs.Voice
+	nl := "\n"
+	text := string(data)
+	if strings.Contains(text, "\r\n") {
+		nl = "\r\n"
+	}
+	lines := strings.Split(strings.TrimSuffix(text, nl), nl)
+	if text == "" {
+		lines = nil
+	}
+	header := regexp.MustCompile(`^\[\s*preferences\s*\]\s*(#.*)?$`)
+	assignment := regexp.MustCompile(`^(\s*(sensitivity|voice)\s*=\s*)("[^"]*"|'[^']*')(\s*(#.*)?)$`)
+	start, end := -1, len(lines)
+	for i, line := range lines {
+		t := strings.TrimSpace(line)
+		if !strings.HasPrefix(t, "[") {
+			continue
+		}
+		if start >= 0 {
+			end = i
+			break
+		}
+		if header.MatchString(t) {
+			start = i + 1
+		}
+	}
+	if start < 0 {
+		if len(lines) > 0 && lines[len(lines)-1] != "" {
+			lines = append(lines, "")
+		}
+		lines = append(lines, "[preferences]")
+		start = len(lines)
+		end = start
+	}
+	var extra []string
+	for _, key := range []string{"sensitivity", "voice"} {
+		value := fmt.Sprintf("%q", table[key])
+		found := false
+		for i := start; i < end; i++ {
+			m := assignment.FindStringSubmatch(lines[i])
+			if m != nil && m[2] == key {
+				lines[i] = m[1] + value + m[4]
+				found = true
+				break
+			}
+		}
+		if !found {
+			extra = append(extra, key+" = "+value)
+		}
+	}
+	lines = append(lines[:start:start], append(extra, lines[start:]...)...)
+	result := strings.Join(lines, nl)
+	if text == "" || strings.HasSuffix(text, "\n") {
+		result += nl
+	}
+	var got map[string]any
+	if len(result) > MaxConfigBytes || toml.Unmarshal([]byte(result), &got) != nil || !reflect.DeepEqual(got, want) {
+		return nil, fmt.Errorf("無法安全更新 [preferences]，已保留原檔")
+	}
+	return []byte(result), nil
 }

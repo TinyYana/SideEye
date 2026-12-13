@@ -67,12 +67,9 @@ func newControlActions(c *core, getPres func() presenter, stderr io.Writer, inje
 	}
 
 	reloadBackend := func() (backend, error) {
+		c.setLLM(nil)
 		b, err := selectBackend(stderr)
 		if err != nil {
-			if errors.Is(err, provider.ErrNoBackend) {
-				c.setLLM(nil)
-				return backend{}, err
-			}
 			return backend{}, err
 		}
 		c.setLLM(b.Provider)
@@ -109,7 +106,7 @@ func newControlActions(c *core, getPres func() presenter, stderr io.Writer, inje
 				return gui.ControlSnapshot{}, "", err
 			}
 			if err := config.SaveEnvFile(config.Home(), parsed); err != nil {
-				return gui.ControlSnapshot{}, "", fmt.Errorf("無法寫入 ~/.sideeye/env，請檢查目錄權限")
+				return gui.ControlSnapshot{}, "", fmt.Errorf("無法寫入 ~/.sideeye/env，請檢查檔案格式、大小與權限")
 			}
 			if _, err := reloadBackend(); err != nil {
 				return inspect(ctx), "", fmt.Errorf("已寫入金鑰但後端不可用：%s", causeText("provider", err))
@@ -122,6 +119,9 @@ func newControlActions(c *core, getPres func() presenter, stderr io.Writer, inje
 			}
 			b, err := reloadBackend()
 			snap := inspect(ctx)
+			if err != nil && !errors.Is(err, provider.ErrNoBackend) {
+				return snap, "", fmt.Errorf("已清除自訂金鑰，但後端不可用：%s", causeText("provider", err))
+			}
 			if err == nil && b.Kind == provider.KindCLI {
 				return snap, fmt.Sprintf("已清除自訂金鑰，改回沿用本機 %s", b.CLI), nil
 			}

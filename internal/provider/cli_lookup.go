@@ -19,7 +19,7 @@ func LookupCLI(name string) (string, error) {
 	if override, ok := os.LookupEnv(CLISearchPathEnv); ok {
 		return lookupInDirs(name, filepath.SplitList(override), runtime.GOOS, os.Getenv)
 	}
-	if p, err := exec.LookPath(name); err == nil {
+	if p, err := exec.LookPath(name); err == nil && filepath.IsAbs(p) {
 		return p, nil
 	}
 	home, _ := os.UserHomeDir()
@@ -117,7 +117,7 @@ func lookupInDirs(name string, dirs []string, goos string, getenv func(string) s
 		exts = windowsExts(getenv)
 	}
 	for _, dir := range dirs {
-		if dir == "" {
+		if !filepath.IsAbs(dir) {
 			continue
 		}
 		for _, ext := range exts {

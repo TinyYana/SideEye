@@ -208,14 +208,14 @@ func TestDoctorNotExecutableAndPartialHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.install(t, e.exe)
-	if _, out := e.run("--ping=false"); !strings.Contains(out, "沒有執行權限") {
+	if _, out := e.run("--ping=false"); strings.Contains(out, "沒有執行權限") != (runtime.GOOS != "windows") {
 		t.Errorf("沒有執行權限要指出：\n%s", out)
 	}
 
 	// 只留 Stop：其他三個事件要逐一點名。
 	path := filepath.Join(e.codex, "hooks.json")
 	entry := func(event string) string {
-		return `{"hooks":[{"type":"command","command":": sideeye-hook-form=1; '` + e.exe + `' emit --source codex --event ` + event + `","timeout":10}]}`
+		return `{"hooks":[{"type":"command","command":": sideeye-hook-form=1; '` + filepath.ToSlash(e.exe) + `' emit --source codex --event ` + event + `","timeout":10}]}`
 	}
 	one := `{"hooks":{"Stop":[` + entry("stop") + `]}}`
 	if err := os.WriteFile(path, []byte(one), 0o600); err != nil {
@@ -232,7 +232,7 @@ func TestDoctorChecksEveryRequiredEventNotTotals(t *testing.T) {
 	t.Setenv(provider.APIKeyEnv, "k")
 	e.install(t, e.exe)
 	entry := func(event string) string {
-		return `{"hooks":[{"type":"command","command":": sideeye-hook-form=1; '` + e.exe + `' emit --source codex --event ` + event + `","timeout":10}]}`
+		return `{"hooks":[{"type":"command","command":": sideeye-hook-form=1; '` + filepath.ToSlash(e.exe) + `' emit --source codex --event ` + event + `","timeout":10}]}`
 	}
 	crooked := `{"hooks":{"SessionStart":[` + entry("session_start") + `],"UserPromptSubmit":[` + entry("prompt_submit") +
 		`],"PostToolUse":[` + entry("tool_step") + `,` + entry("tool_step") + `]}}`
@@ -397,7 +397,7 @@ func TestDoctorFlagsBrokenQuotingAndWrongEventNames(t *testing.T) {
 	e.startServer(t)
 	path := filepath.Join(e.codex, "hooks.json")
 	good := func(event string) string {
-		return `{"hooks":[{"type":"command","command":": sideeye-hook-form=1; '` + e.exe + `' emit --source codex --event ` + event + `","timeout":10}]}`
+		return `{"hooks":[{"type":"command","command":": sideeye-hook-form=1; '` + filepath.ToSlash(e.exe) + `' emit --source codex --event ` + event + `","timeout":10}]}`
 	}
 	write := func(stop, prompt string) {
 		doc := `{"hooks":{"SessionStart":[` + good("session_start") + `],"UserPromptSubmit":[` + prompt + `],"PostToolUse":[` + good("tool_step") + `],"Stop":[` + stop + `]}}`
@@ -420,7 +420,7 @@ func TestDoctorFlagsBrokenQuotingAndWrongEventNames(t *testing.T) {
 	}
 
 	// 引號沒有閉合。
-	broken := `{"hooks":[{"type":"command","command":": sideeye-hook-form=1; '` + e.exe + ` emit --source codex --event prompt_submit","timeout":10}]}`
+	broken := `{"hooks":[{"type":"command","command":": sideeye-hook-form=1; '` + filepath.ToSlash(e.exe) + ` emit --source codex --event prompt_submit","timeout":10}]}`
 	write(good("stop"), broken)
 	code, out = e.run("--ping=false")
 	if code != 1 || !strings.Contains(out, "Codex 的 UserPromptSubmit hook 命令無法解析") || !strings.Contains(out, "少了 UserPromptSubmit 的 hook") {
@@ -680,7 +680,7 @@ func TestDoctorHookArgsMismatchNeverEchoesFileValues(t *testing.T) {
 	e.install(t, e.exe)
 	path := filepath.Join(e.codex, "hooks.json")
 	bad := func(src, ev string) string {
-		return `{"hooks":[{"type":"command","command":": sideeye-hook-form=1; '` + e.exe + `' emit --source ` + src + ` --event ` + ev + `","timeout":10}]}`
+		return `{"hooks":[{"type":"command","command":": sideeye-hook-form=1; '` + filepath.ToSlash(e.exe) + `' emit --source ` + src + ` --event ` + ev + `","timeout":10}]}`
 	}
 	doc := `{"hooks":{"SessionStart":[` + bad(srcSentinel, "session_start") + `],"UserPromptSubmit":[` + bad("codex", evSentinel) + `]}}`
 	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {

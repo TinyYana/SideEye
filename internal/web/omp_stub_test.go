@@ -9,11 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -66,9 +64,8 @@ func fakeOmpMain(mode string) {
 	case "hang":
 		hangCtx, hangCancel := context.WithTimeout(context.Background(), 11*time.Minute)
 		defer hangCancel()
-		cmd := exec.CommandContext(hangCtx, "sleep", "600")
-		_ = cmd.Start()
-		_ = os.WriteFile(os.Getenv("FAKE_OMP_PIDFILE"), []byte(strconv.Itoa(cmd.Process.Pid)), 0o600)
+		pid := hangProbePID(hangCtx)
+		_ = os.WriteFile(os.Getenv("FAKE_OMP_PIDFILE"), []byte(strconv.Itoa(pid)), 0o600)
 		time.Sleep(10 * time.Minute)
 	}
 	// ok：寫出真實格式的 session .jsonl、實際寫檔，並以官方擴充相同的方式回報事件（刻意不送 turn_stop）。
@@ -212,7 +209,7 @@ func parseNDJSON(t *testing.T, body string) []streamEvent {
 
 func processGone(pid int) bool {
 	for i := 0; i < 60; i++ {
-		if err := syscall.Kill(pid, 0); err == syscall.ESRCH {
+		if probeExited(pid) {
 			return true
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -340,7 +337,7 @@ func TestOmpTimeoutKillsWholeProcessGroup(t *testing.T) {
 	}
 	pid, _ := strconv.Atoi(string(raw))
 	if !processGone(pid) {
-		t.Fatalf("grandchild process %d survived the timeout kill", pid)
+		t.Fatalf("process %d survived the timeout kill", pid)
 	}
 	// 逾時以預留額保守結算：有請求逾時就不能把預扣退光。
 	if rec.Code != http.StatusOK {

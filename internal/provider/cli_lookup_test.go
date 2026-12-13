@@ -61,3 +61,18 @@ func TestLookupCLIRespectsSearchPathOverride(t *testing.T) {
 		t.Errorf("LookupCLI = %q, want %q", got, binPath)
 	}
 }
+
+func TestRejectRelativeSearchDirs(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("sub", 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{".", "sub"} {
+		if err := os.WriteFile(filepath.Join(dir, "fake.exe"), nil, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if path, err := lookupInDirs("fake", []string{dir}, "windows", nil); err == nil {
+			t.Fatal(path)
+		}
+	}
+}

@@ -124,3 +124,66 @@ func TestMaskAPIKeyNeverLeaksOrUsesMiddleDot(t *testing.T) {
 		t.Errorf("短金鑰應全遮罩：%q", MaskAPIKey("short"))
 	}
 }
+
+func TestShortMask(t *testing.T) {
+	for _, s := range []string{"sk-12345", "12345678901", "sk-123456789", "abcd-123456789", "sk-測試測試測試"} {
+		if MaskAPIKey(s) != "****" {
+			t.Fatal("partial disclosure")
+		}
+	}
+}
+func TestUnsafeEnvNeverReplaced(t *testing.T) {
+	for _, s := range []string{"LLM_MODEL=x\nbroken", "LLM_MODEL=\"broken", strings.Repeat("x", maxEnvFileBytes+1)} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, EnvFileName)
+		if err := os.WriteFile(path, []byte(s), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := SaveEnvFile(dir, map[string]string{"LLM_MODEL": "new"}); err == nil {
+			t.Fatal("unsafe overwrite")
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != s {
+			t.Fatal("file changed")
+		}
+	}
+}
+func TestPreferencesPreserveUnknown(t *testing.T) {
+	for _, section := range []string{"", "[preferences] # note\r\n  voice = 'mentor'  # keep\r\nunknown=3\r\n"} {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		original := "# top\r\n" + section + "[other]\r\nvoice='mine'\r\n"
+		if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := SavePreferences(path, "balanced", "gremlin"); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		want := strings.Replace(original, "'mentor'", "\"gremlin\"", 1)
+		if section == "" {
+			want += "\r\n[preferences]\r\n"
+		}
+		if err != nil || !strings.Contains(string(data), "sensitivity = \"balanced\"\r\n") || !strings.HasPrefix(strings.ReplaceAll(string(data), "sensitivity = \"balanced\"\r\n", ""), want) {
+			t.Fatalf("%q %v", data, err)
+		}
+	}
+}
+
+func TestSaveRefusesInsecureEnv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX mode bits")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, EnvFileName)
+	if err := os.WriteFile(path, []byte("LLM_MODEL=keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveEnvFile(dir, map[string]string{"LLM_MODEL": "new"}); err == nil {
+		t.Fatal("overwrote insecure file")
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "LLM_MODEL=keep" {
+		t.Fatal("lost original")
+	}
+}

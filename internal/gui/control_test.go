@@ -101,6 +101,7 @@ func TestControlCardEmptyMachineActions(t *testing.T) {
 	}
 	var pasted string
 	actions := &ControlActions{
+		Inspect:       func(context.Context) ControlSnapshot { return snap },
 		ReadClipboard: func() (string, error) { return "sk-clip-12345678", nil },
 		ApplyClipboard: func(_ context.Context, raw string) (ControlSnapshot, string, error) {
 			pasted = raw
@@ -108,6 +109,7 @@ func TestControlCardEmptyMachineActions(t *testing.T) {
 			next.ModelReady = true
 			next.CustomKeyActive = true
 			next.ModelSummary = "已設定自訂 API 金鑰（sk-****5678）"
+			snap = next
 			return next, "已安全寫入金鑰並即時熱重載審查模型", nil
 		},
 	}
@@ -170,11 +172,13 @@ func TestControlCardReadyMountToggleAndPreferences(t *testing.T) {
 	var installed, uninstalled, tested bool
 	var gotSens, gotVoice string
 	actions := &ControlActions{
+		Inspect: func(context.Context) ControlSnapshot { return snap },
 		InstallHooks: func(context.Context) (ControlSnapshot, string, error) {
 			installed = true
 			next := snap
 			next.MountedCount = 2
 			next.Hosts[1].Mounted = true
+			snap = next
 			return next, "已掛載完成，新工作階段生效", nil
 		},
 		UninstallHooks: func(context.Context) (ControlSnapshot, string, error) {
@@ -183,6 +187,7 @@ func TestControlCardReadyMountToggleAndPreferences(t *testing.T) {
 			next.MountedCount = 0
 			next.Hosts[0].Mounted = false
 			next.Hosts[1].Mounted = false
+			snap = next
 			return next, "已解除 SideEye hooks，原有設定完整保留", nil
 		},
 		TestConnection: func(context.Context) (string, error) {
@@ -193,6 +198,7 @@ func TestControlCardReadyMountToggleAndPreferences(t *testing.T) {
 			gotSens, gotVoice = sens, voice
 			next := snap
 			next.Sensitivity, next.Voice = sens, voice
+			snap = next
 			return next, nil
 		},
 	}
@@ -263,5 +269,17 @@ func TestWindowsCJKFontPathsIncludeTraditionalChineseFallbacks(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Errorf("Windows 繁中字型保底清單缺少 %q：%v", want, paths)
 		}
+	}
+}
+
+func TestFailedActionStillInspects(t *testing.T) {
+	h := newControlHarness(t, ControlSnapshot{}, nil)
+	h.opts.Control.Inspect = func(context.Context) ControlSnapshot { return ControlSnapshot{Version: "updated"} }
+	h.runControlSnapshotAction("", func(context.Context) (ControlSnapshot, string, error) {
+		return ControlSnapshot{}, "", io.ErrUnexpectedEOF
+	})
+	h.wg.Wait()
+	if h.controlSnap.Version != "updated" || !h.controlErr || h.controlStatus != io.ErrUnexpectedEOF.Error() {
+		t.Fatal("missing partial update or error")
 	}
 }

@@ -40,65 +40,77 @@ var envFileKeys = map[string]bool{
 // 一律拒絕並在 warn 說明原因與修法。所有訊息都是固定文字加固定標籤（envDirLabel、envFileLabel）、權限與鍵名，
 // 不含任何值、原始 err 或實際磁碟路徑：PathError 與 SIDEEYE_HOME 都可能夾帶使用者填的路徑。
 func LoadEnvFile(dir string, getenv func(string) string, warn io.Writer) map[string]string {
+	out, _ := readEnvFile(dir, getenv, warn)
+	return out
+}
+
+var errEnvRead = errors.New("無法安全讀取 env")
+
+func readEnvFile(dir string, getenv func(string) string, warn io.Writer) (map[string]string, error) {
 	if dir == "" {
-		return nil
+		return nil, errEnvRead
 	}
 	if warn == nil {
 		warn = io.Discard
 	}
 	dirInfo, err := os.Lstat(dir)
 	if err != nil {
-		if !os.IsNotExist(err) {
-			fmt.Fprintf(warn, "sideeye: 已忽略 %s：無法檢查資料目錄狀態\n", envDirLabel)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, err
 		}
-		return nil
+
+		fmt.Fprintf(warn, "sideeye: 已忽略 %s：無法檢查資料目錄狀態\n", envDirLabel)
+		return nil, errEnvRead
 	}
 	if dirInfo.Mode()&os.ModeSymlink != 0 {
 		fmt.Fprintf(warn, "sideeye: %s 是符號連結，基於安全不讀取其中的 env 檔\n", envDirLabel)
-		return nil
+		return nil, errEnvRead
 	}
 	path := filepath.Join(dir, EnvFileName)
 	info, err := os.Lstat(path)
 	if err != nil {
-		if !os.IsNotExist(err) {
-			fmt.Fprintf(warn, "sideeye: 已忽略 %s：無法檢查檔案狀態\n", envFileLabel)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, err
 		}
-		return nil
+
+		fmt.Fprintf(warn, "sideeye: 已忽略 %s：無法檢查檔案狀態\n", envFileLabel)
+		return nil, errEnvRead
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
 		fmt.Fprintf(warn, "sideeye: %s 是符號連結，基於安全不讀取\n", envFileLabel)
-		return nil
+		return nil, errEnvRead
 	}
 	if !info.Mode().IsRegular() {
 		fmt.Fprintf(warn, "sideeye: %s 不是一般檔案，不讀取\n", envFileLabel)
-		return nil
+		return nil, errEnvRead
 	}
 	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
 		fmt.Fprintf(warn, "sideeye: %s 的權限是 %04o，群組或其他人可存取，不讀取；請執行 chmod 600 %s\n",
 			envFileLabel, info.Mode().Perm(), envFileLabel)
-		return nil
+		return nil, errEnvRead
 	}
 	f, err := os.Open(path)
 	if err != nil {
 		fmt.Fprintf(warn, "sideeye: 已忽略 %s：無法開啟檔案\n", envFileLabel)
-		return nil
+		return nil, errEnvRead
 	}
 	defer f.Close()
 	// 開啟後再確認是剛才檢查的那個檔案，避免檢查與開啟之間被換成符號連結。
 	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
 		fmt.Fprintf(warn, "sideeye: %s 在讀取前被替換，不讀取\n", envFileLabel)
-		return nil
+		return nil, errEnvRead
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxEnvFileBytes+1))
 	if err != nil {
 		fmt.Fprintf(warn, "sideeye: 已忽略 %s：無法讀取檔案\n", envFileLabel)
-		return nil
+		return nil, errEnvRead
 	}
 	if len(data) > maxEnvFileBytes {
 		fmt.Fprintf(warn, "sideeye: %s 超過上限 %d bytes，不讀取\n", envFileLabel, maxEnvFileBytes)
-		return nil
+		return nil, errEnvRead
 	}
 
+	var parseErr error
 	out := map[string]string{}
 	sc := bufio.NewScanner(strings.NewReader(string(data)))
 	for n := 1; sc.Scan(); n++ {
@@ -108,6 +120,7 @@ func LoadEnvFile(dir string, getenv func(string) string, warn io.Writer) map[str
 		}
 		key, value, ok := parseEnvLine(line)
 		if !ok {
+			parseErr = errors.New("env 格式錯誤")
 			fmt.Fprintf(warn, "sideeye: %s 第 %d 行不是 KEY=VALUE，已略過\n", envFileLabel, n)
 			continue
 		}
@@ -120,7 +133,10 @@ func LoadEnvFile(dir string, getenv func(string) string, warn io.Writer) map[str
 			delete(out, key)
 		}
 	}
-	return out
+	if sc.Err() != nil {
+		return nil, errors.New("無法解析 env")
+	}
+	return out, parseErr
 }
 
 // parseEnvLine 解析一行已修剪、非空、非註解的 `KEY=VALUE`，容許 `export ` 前綴與成對的單雙引號。
@@ -135,8 +151,10 @@ func parseEnvLine(line string) (key, value string, ok bool) {
 	value = strings.TrimSpace(value)
 	if value != "" && (value[0] == '"' || value[0] == '\'') {
 		if end := strings.IndexByte(value[1:], value[0]); end >= 0 {
-			return key, value[1 : 1+end], true
+			rest := strings.TrimSpace(value[2+end:])
+			return key, value[1 : 1+end], rest == "" || strings.HasPrefix(rest, "#")
 		}
+		return "", "", false
 	}
 	if i := strings.IndexAny(value, " \t"); i >= 0 {
 		if rest := strings.TrimSpace(value[i:]); strings.HasPrefix(rest, "#") {
@@ -239,14 +257,11 @@ func SaveEnvFile(dir string, updates map[string]string) error {
 		return err
 	}
 	path := filepath.Join(dir, EnvFileName)
-	if info, err := os.Lstat(path); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return ErrEnvUnsafeTarget
-		}
-	} else if !os.IsNotExist(err) {
-		return err
+	var warnings strings.Builder
+	existing, err := readEnvFile(dir, nil, &warnings)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("拒絕覆寫 %s：%s：%w", envFileLabel, strings.TrimSpace(warnings.String()), err)
 	}
-	existing := LoadEnvFile(dir, nil, io.Discard)
 	merged := map[string]string{}
 	for k, v := range existing {
 		if envFileKeys[k] && v != "" {
@@ -364,7 +379,8 @@ func MaskAPIKey(key string) string {
 	if key == "" {
 		return ""
 	}
-	if len(key) < 8 {
+	runes := []rune(key)
+	if len(runes) < 12 {
 		return "****"
 	}
 	prefix := ""
@@ -373,5 +389,8 @@ func MaskAPIKey(key string) string {
 	} else if idx := strings.IndexByte(key, '-'); idx > 0 && idx <= 4 {
 		prefix = key[:idx+1]
 	}
-	return prefix + "****" + key[len(key)-4:]
+	if len(runes)-len([]rune(prefix))-4 < 6 {
+		return "****"
+	}
+	return prefix + "****" + string(runes[len(runes)-4:])
 }

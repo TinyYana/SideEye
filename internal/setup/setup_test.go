@@ -125,7 +125,7 @@ func TestCodexInstallIsIdempotentAndNonDestructive(t *testing.T) {
 	for _, ev := range []string{"SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"} {
 		for _, group := range hooks[ev] {
 			for _, h := range group.Hooks {
-				if strings.HasPrefix(h.Command, HookFormPrefix) {
+				if hasHookPrefix(h.Command) {
 					sideEye++
 				}
 			}
@@ -189,7 +189,7 @@ func TestCodexClaimsOnlyExactPrefix(t *testing.T) {
 		t.Fatalf("groups = %d, want 2 (existing + appended)", len(groups))
 	}
 	for _, h := range groups[0].Hooks {
-		if strings.HasPrefix(h.Command, HookFormPrefix) {
+		if hasHookPrefix(h.Command) {
 			t.Fatalf("unverifiable prefix was claimed: %q", h.Command)
 		}
 	}
@@ -393,7 +393,7 @@ func TestCodexPreservesSymlinkTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(got, []byte(HookFormPrefix)) {
+	if !bytes.Contains(got, []byte("sideeye-hook-form=1")) {
 		t.Fatal("symlink target was not updated")
 	}
 	if _, err := SideEyeCodexHooks(dir, true, Options{}); err != nil {
@@ -700,11 +700,9 @@ func TestOMPExtensionRuntimeGuardsCooldownClippingAndSanitize(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 建立假的可執行 sideeye 腳本，每次被 spawn 時追加一行紀錄檔。
+	// 以 Node 執行 serve 測試腳本，保留實際 spawn 行為。
 	spawnLog := filepath.Join(dir, "spawns.log")
-	fakeBin := filepath.Join(dir, "fake-sideeye.sh")
-	script := "#!/bin/sh\necho \"$@\" >> \"" + spawnLog + "\"\n"
-	if err := os.WriteFile(fakeBin, []byte(script), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "serve"), []byte(`require("node:fs").appendFileSync("spawns.log","serve\n")`), 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -727,7 +725,7 @@ func TestOMPExtensionRuntimeGuardsCooldownClippingAndSanitize(t *testing.T) {
 		cmd.Env = append(cmd.Env,
 			"SIDEEYE_HOME="+dir,
 			"SIDEEYE_RUNTIME="+filepath.Join(dir, "runtime.json"),
-			"SIDEEYE_BIN="+fakeBin,
+			"SIDEEYE_BIN="+node,
 		)
 		cmd.Env = append(cmd.Env, extraEnv...)
 		out, err := cmd.CombinedOutput()

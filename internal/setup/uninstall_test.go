@@ -116,7 +116,7 @@ func TestInspectInstallAndUninstallPreservesOrcaAndUserHooks(t *testing.T) {
 	if !strings.Contains(string(codexData), "orca-hook session_start") || !strings.Contains(string(codexData), "my-custom-hook") {
 		t.Errorf("Codex 解除掛載遺失了 Orca 或自訂 hook：%s", codexData)
 	}
-	if strings.Contains(string(codexData), HookFormPrefix) {
+	if strings.Contains(string(codexData), "sideeye-hook-form=1") {
 		t.Errorf("Codex 仍殘留 SideEye hook：%s", codexData)
 	}
 
@@ -136,5 +136,37 @@ func TestInspectInstallAndUninstallPreservesOrcaAndUserHooks(t *testing.T) {
 	}
 	if _, err := os.Stat(OMPExtensionPath(ompHome)); !os.IsNotExist(err) {
 		t.Errorf("sideeye-omp.ts 應已移除：%v", err)
+	}
+}
+
+func TestUninstallMissingHomesLeavesNoFiles(t *testing.T) {
+	root := t.TempDir()
+	for _, base := range []string{filepath.Join(root, "missing"), root} {
+		if _, err := Uninstall(base, base, base, Options{}); err != nil {
+			t.Fatal(err)
+		}
+		if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+			t.Fatalf("unexpected files %v: %v", entries, err)
+		}
+	}
+}
+func TestHookFormatRoundTrip(t *testing.T) {
+	for _, indent := range []string{"    ", "\t"} {
+		original := "{\r\n" + indent + "\"extra\": {\"nested\":42}\r\n}\r\n"
+		home, path := writeSettings(t, original)
+		for i, remove := range []bool{true, false, false, true} {
+			before := readFile(t, path)
+			res, err := SideEyeClaudeHooks(home, remove, Options{Executable: filepath.Join(home, "sideeye")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			data := string(readFile(t, path))
+			if i%2 == 0 && (res.Changed || data != string(before)) {
+				t.Fatal("unexpected rewrite")
+			}
+			if !strings.HasPrefix(data, "{\r\n"+indent+"\"") || !strings.HasSuffix(data, "}\r\n") || strings.Contains(strings.ReplaceAll(data, "\r\n", ""), "\n") || !strings.Contains(data, "\"nested\"") {
+				t.Fatal(data)
+			}
+		}
 	}
 }

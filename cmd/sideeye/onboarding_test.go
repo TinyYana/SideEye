@@ -131,3 +131,21 @@ func (n *noticeRecorder) Notice(text string, _ bool) {
 		n.onNotice(text)
 	}
 }
+
+func TestClearKeyDropsProviderOnInvalidBackend(t *testing.T) {
+	dir := isolatedHome(t)
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	writeEnvFile(t, dir, "LLM_API_KEY=synthetic-value\n", 0600)
+	t.Setenv(provider.ProviderEnv, "invalid")
+	c := &core{}
+	c.setLLM(okProbeProvider{})
+	actions := newControlActions(c, nil, io.Discard, false)
+	snap, _, err := actions.ClearCustomKey(t.Context())
+	if err == nil || c.getLLM() != nil || snap.CustomKeyActive {
+		t.Fatal("stale provider or missing error")
+	}
+	if _, err := os.Stat(filepath.Join(dir, config.EnvFileName)); !os.IsNotExist(err) {
+		t.Fatal("key file remains")
+	}
+}
