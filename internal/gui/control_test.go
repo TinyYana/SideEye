@@ -3,6 +3,7 @@ package gui
 import (
 	"context"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -177,6 +178,7 @@ func TestControlCardReadyMountToggleAndPreferences(t *testing.T) {
 			installed = true
 			next := snap
 			next.MountedCount = 2
+			next.Hosts = slices.Clone(snap.Hosts)
 			next.Hosts[1].Mounted = true
 			snap = next
 			return next, "已掛載完成，新工作階段生效", nil
@@ -185,6 +187,7 @@ func TestControlCardReadyMountToggleAndPreferences(t *testing.T) {
 			uninstalled = true
 			next := snap
 			next.MountedCount = 0
+			next.Hosts = slices.Clone(snap.Hosts)
 			next.Hosts[0].Mounted = false
 			next.Hosts[1].Mounted = false
 			snap = next

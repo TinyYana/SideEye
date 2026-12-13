@@ -293,7 +293,7 @@ func (a *App) runControlSnapshotAction(pendingMsg string, fn func(context.Contex
 		ctx, cancel := context.WithTimeout(a.ctx, controlActionTimeout)
 		defer cancel()
 		snap, msg, err := fn(ctx)
-		if a.ctx.Err() == nil && a.opts.Control != nil && a.opts.Control.Inspect != nil {
+		if err != nil && a.ctx.Err() == nil && a.opts.Control != nil && a.opts.Control.Inspect != nil {
 			snap = a.opts.Control.Inspect(ctx)
 		}
 		if a.ctx.Err() != nil {

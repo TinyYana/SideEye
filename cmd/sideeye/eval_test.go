@@ -142,7 +142,24 @@ func TestBackendEnvStatFailureNeverEchoesHomePath(t *testing.T) {
 	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("SIDEEYE_HOME", file)
+	if _, err := os.Lstat(filepath.Join(file, "env")); os.IsNotExist(err) {
+		t.Skip("platform reports a missing env below a regular file")
+	}
+	assertBackendEnvWarning(t, file, sentinel)
+}
+
+func TestBackendEnvDirectoryNeverEchoesHomePath(t *testing.T) {
+	const sentinel = "SENTINEL-HOME-DIR-CMD"
+	home := filepath.Join(t.TempDir(), sentinel)
+	if err := os.MkdirAll(filepath.Join(home, "env"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	assertBackendEnvWarning(t, home, sentinel)
+}
+
+func assertBackendEnvWarning(t *testing.T, home, sentinel string) {
+	t.Helper()
+	t.Setenv("SIDEEYE_HOME", home)
 	var errb bytes.Buffer
 	backendEnv(&errb)
 	if !strings.Contains(errb.String(), "~/.sideeye/env") || strings.Contains(errb.String(), sentinel) {
