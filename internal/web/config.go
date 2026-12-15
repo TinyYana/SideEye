@@ -60,6 +60,8 @@ type Config struct {
 	MaxActiveSessions     int
 	MaxVisitors           int
 	// 即時對話的真實 omp 子程序設定。OmpBin 或 Upstream 缺任一項，自由對話一律降級到免金鑰回放。
+	RequireBwrap         bool
+	BwrapBin             string
 	OmpBin               string        // SIDEEYE_WEB_OMP_BIN：omp 可執行檔絕對路徑
 	OmpWorkDir           string        // SIDEEYE_WEB_WORK_DIR：session 工作根目錄；空值退回 OS 暫存目錄下的專用資料夾
 	OmpGoBin             string        // SIDEEYE_WEB_GO_BIN：run_tests 使用的 go；空值時從 PATH 尋找
@@ -83,7 +85,7 @@ type Config struct {
 	Now                  func() time.Time
 }
 
-// ConfigFromEnv 從環境變數載入保守預設配置。未設定 LLM_API_KEY 時只啟用免金鑰劇本回放，
+// ConfigFromEnv 從環境變數載入保守預設配置。未提供模型金鑰時只啟用免金鑰劇本回放，
 // 自由對話會優雅降級而不報錯。金鑰內容絕不出現在日誌或錯誤訊息中。
 // 注意：僅限運行在受信任反向代理之後才啟用 SIDEEYE_WEB_TRUST_PROXY=true。
 func ConfigFromEnv(getenv func(string) string) (Config, error) {
@@ -122,6 +124,10 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	cfg.UsageStatePath = strings.TrimSpace(getenv("SIDEEYE_WEB_USAGE_STATE_PATH"))
+	if cfg.RequireBwrap, err = envBool(getenv, "SIDEEYE_WEB_REQUIRE_BWRAP", false); err != nil {
+		return Config{}, err
+	}
+	cfg.BwrapBin = strings.TrimSpace(getenv("SIDEEYE_WEB_BWRAP_BIN"))
 	cfg.OmpBin = strings.TrimSpace(getenv("SIDEEYE_WEB_OMP_BIN"))
 	cfg.OmpWorkDir = strings.TrimSpace(getenv("SIDEEYE_WEB_WORK_DIR"))
 	cfg.OmpGoBin = strings.TrimSpace(getenv("SIDEEYE_WEB_GO_BIN"))
@@ -181,9 +187,16 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 		}
 	}
 
-	// 只讀環境變數 LLM_API_KEY，不碰本機家目錄金鑰檔，避免公開伺服器誤用開發者本機憑證。
-	key, err := provider.LoadAPIKey(getenv, "")
-	if err == nil {
+	// 不讀使用者家目錄。systemd credential 僅在環境未提供金鑰時使用。
+	key := strings.TrimSpace(getenv("LLM_API_KEY"))
+	if dir := getenv("CREDENTIALS_DIRECTORY"); key == "" && dir != "" {
+		data, readErr := os.ReadFile(filepath.Join(dir, "llm_api_key"))
+		if readErr != nil && !os.IsNotExist(readErr) {
+			return Config{}, fmt.Errorf("無法讀取 llm_api_key 憑證")
+		}
+		key = strings.TrimSpace(string(data))
+	}
+	if key != "" {
 		baseURL := strings.TrimSpace(getenv(provider.BaseURLEnv))
 		if baseURL == "" {
 			baseURL = provider.DefaultBaseURL
@@ -207,6 +220,9 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 }
 
 func (c *Config) normalize() error {
+	if err := c.resolveBwrap(); err != nil {
+		return err
+	}
 	if c.CampaignBudgetUSD < 0 || math.IsNaN(c.CampaignBudgetUSD) || math.IsInf(c.CampaignBudgetUSD, 0) {
 		return fmt.Errorf("SIDEEYE_WEB_CAMPAIGN_BUDGET_USD 需為非負有限數字")
 	}

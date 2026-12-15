@@ -117,6 +117,26 @@ func newOmpProxyWithTransport(up *OmpUpstream, transport http.RoundTripper) (*om
 			}
 			pr.Out.Header = header
 		},
+		ModifyResponse: func(resp *http.Response) error {
+			if resp.StatusCode < 400 {
+				return nil
+			}
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			const body = `{"error":{"message":"Upstream request failed","type":"upstream_error","param":null,"code":null}}`
+			retry := resp.Header.Get("Retry-After")
+			resp.Header = make(http.Header)
+			if retry != "" {
+				resp.Header.Set("Retry-After", retry)
+			}
+			resp.Trailer = nil
+			resp.TransferEncoding = nil
+			resp.Header.Set("Content-Type", "application/json; charset=utf-8")
+			resp.Header.Set("Content-Length", strconv.Itoa(len(body)))
+			resp.ContentLength = int64(len(body))
+			resp.Body = io.NopCloser(strings.NewReader(body))
+			return nil
+		},
 		FlushInterval: -1, // SSE 即時轉送
 		Transport:     transport,
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {

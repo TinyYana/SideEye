@@ -9,6 +9,13 @@ SideEye 是跨 Agent、零阻斷、極低資源消耗的認知旁觀者（Cognit
 
 目前進度：`sideeye version`、`emit`（含有上限的 stdin 與 HTTP 轉發）、`serve`（預設無 GUI 的常駐實例）、`setup`（Codex hooks、Claude Code `settings.json` hooks 與 OMP 擴充的非破壞式冪等掛載）、`tui-preview`（終端半塊字符預覽）與 `ledger`（專案決策帳本查詢與匯出）、本機事件協定與伺服器、JSONL 增量讀取、Codex、OMP 與 Claude Code 上游輸入的正規化、`internal/jsonx`、`internal/audit`、`internal/pipeline`、`internal/provider`、`internal/observer`（Stage 1/2、Layer 2 Gate、Layer 3 Critic）、`internal/eval` 與 `sideeye eval`（Layer 4 離線黃金集回測）、`internal/pet` 的契約型別、`CharacterRenderer` 表現層（`SpriteRenderer` 與極端無圖邊界 `OrbRenderer`）、無頭視窗控制器與焦點守衛、`internal/gui`（mygo 與 mygoui 綁定的桌寵視窗與 Detail Card）、`internal/ledger`（四個回饋出口、Shadow ADR 匯出與 Harness 反哺草稿的決策帳本）、`internal/tui`、公開 Web 體驗殼（`cmd/sideeye-web`、`internal/web`、`web/`，含 Keshin 2D 前端接線）、依賴探針 `internal/spike/uiprobe` 與 macOS 視窗 Spike `internal/spike/windowprobe`（實測結果見 `MYGO_SPIKE_NOTES.md` 7.5）已實作。桌寵與 Detail Card 的邏輯都有無頭單元測試，有頭的實機驗證（雙視窗、焦點歸還、截圖、記憶體與 FPS）尚未執行，一律標為待實測。公開 Web 體驗殼目前只有無頭測試：後端的 `httptest` 測試，以及 `internal/web/static_test.go` 的 `TestWebHeadlessDOMBehavior`（用 node 與假 DOM 載入 `web/sprite.js`、`skins.js`、`pet.js`、`drawer.js` 檢查前端邏輯，沒裝 node 時跳過），瀏覽器目視與公開部署待實測；Windows 11、真實模型（`eval --live`）與 Claude Code 實機 hook 聯調（見 5.3.1）同樣待實測。
 
+公開 Web 即時測試的限制如下。
+
+- Linux 正式環境設定 `SIDEEYE_WEB_REQUIRE_BWRAP=true`，以 `--check-env` 檢查執行檔。預設依序找 `/usr/bin/bwrap` 與 PATH，也可指定 `SIDEEYE_WEB_BWRAP_BIN`。預設未強制時仍會使用偵測到的 bwrap。未安裝時只適合本機開發。版本檢查無法證明 namespace 權限，部署時仍須實測。只隔離 `go test`，執行器 `omp` 仍在宿主上執行。
+- `run_tests` 先以 JS 和 `--check-go-sandbox` 檢查原始碼。模組首段限 `sandbox` 或含點的網域，避免冒用標準庫名稱。工作區含目錄最多 300 項，單檔 256 KiB，合計 2 MiB。每個 session 獨用可寫的 Go 快取，首次使用時複製範例預熱結果。即時執行器每五分鐘清理過期會話與失去擁有者的舊工作目錄。工作區配額不涵蓋編譯快取，部署時仍須限制磁碟用量。
+- 模型金鑰優先取自 `LLM_API_KEY`，未提供時讀取 `$CREDENTIALS_DIRECTORY/llm_api_key`。主程序啟動時清除金鑰環境變數。模型代理保留上游 HTTP 錯誤狀態與 `Retry-After`，以固定 JSON 取代錯誤內容。
+
+
 ### 1.1 雙訊號
 
 | tag | 作用 |

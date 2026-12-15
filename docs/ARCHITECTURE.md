@@ -116,7 +116,7 @@ SideEye 規劃同時服務日常本機開發與公開的零安裝試用，兩條
 | 執行檔與前端 | `cmd/sideeye`（單一純 Go 執行檔）＋ `egoist/mygo` ＋ `mygoui` | `cmd/sideeye-web`（獨立 HTTP 伺服器）＋ `web/` 單頁前端 |
 | 視窗與互動模型 | 雙視窗：無框置頂桌寵小窗（透明視窗繪製與 `SetInputRegion` 點擊穿透已在 macOS 實測通過，Windows 11 待實測）＋ 點擊氣泡才開的獨立 Detail Card 視窗（採 `Panel`；macOS 實測前景維持原 app，但桌寵視窗會短暫取得鍵盤，需要守衛把鍵盤還給原 app，代價是約 250 至 284 毫秒閃爍，Windows 11 待實測） | 瀏覽器單頁整合聊天區、網頁版桌寵與側邊 Detail Card |
 | 事件來源 | 真實宿主 Coding Agent（Codex CLI、OMP、Claude Code，後續預留 Antigravity） | 2 至 3 個預置盲點劇本（預錄主 Agent 步驟＋即時審查）＋ 受控自由對話 |
-| 工具與寫入邊界 | 永遠唯讀、no tools；寫入僅限 `~/.sideeye/`、使用者明確指定的匯出目錄（含只產草稿的 Harness 反哺），以及 `sideeye setup` 主動寫入宿主 adapter 設定檔的唯一例外 | 即時對話跑真實 `omp` 子程序，但工具只限 `read、edit、write、grep、glob、run_tests`，路徑鎖在每個 session 的一次性範例專案目錄，無對外網路、無 shell；模型金鑰只在 `sideeye-web` 行程內，omp 只拿到本機代理的隨機 session 金鑰。缺 omp 或金鑰時退回免金鑰劇本回放 |
+| 工具與寫入邊界 | 永遠唯讀、no tools；寫入僅限 `~/.sideeye/`、使用者明確指定的匯出目錄（含只產草稿的 Harness 反哺），以及 `sideeye setup` 主動寫入宿主 adapter 設定檔的唯一例外 | 即時對話跑真實 `omp` 子程序，但工具只限 `read、edit、write、grep、glob、run_tests`，路徑鎖在每個 session 的一次性範例專案目錄，無 shell。Linux 正式部署須以 bubblewrap 隔離 `run_tests` 的網路與掛載；`omp` 本身仍需連線本機代理。模型金鑰只在 `sideeye-web` 行程內，omp 只拿到本機代理的隨機 session 金鑰。缺 omp 或金鑰時退回免金鑰劇本回放 |
 | 持久化與隱私 | 本機 `~/.sideeye/sideeye.db` 儲存稽核步驟與專案決策帳本；知識庫 Markdown 與 Harness 草稿輸出至指定目錄 | 公開版對話僅在當前會話記憶體暫存並於閒置逾時後自動清除（不寫入永久對話資料庫），回饋按鈕結果只留在該 session 的畫面狀態；僅保留匿名計數統計，並於頁面揭露輸入送往第三方模型 |
 | 成本與故障保護 | 使用者自備環境變數或 `~/.sideeye/` 金鑰 | 服務端設整個公開期間總花費上限、硬性每日上限與單一 IP／Session 輪數與併發限流（數字待決定）；額度用完時，劇本模式退回標示「示範回放」的預錄結果，自由對話顯示「額度用完」狀態並引導改試有標示的預錄劇本回放；模型暫停或呼叫失敗時，劇本模式切換「示範回放」，自由對話顯示「模型服務暫時不可用」狀態並引導改試預錄劇本回放或稍後再試 |
 | 依賴方向限制 | 嚴禁 import `cmd/sideeye-web` 或 `web/` | 只單向引用 `internal/observer` 與共用審查管線，不修改核心行為 |

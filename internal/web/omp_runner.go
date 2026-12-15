@@ -39,16 +39,17 @@ var ompKillGrace = 10 * time.Second
 
 // ompRunParams 是單輪 omp 子程序的啟動參數。
 type ompRunParams struct {
-	Bin     string
-	Box     *ompBox
-	Prompt  string
-	Observe bool    // true 才載入官方 SideEye 事件擴充
-	MaxCost float64 // --max-cost（USD）
-	MaxTime time.Duration
-	GoBin   string
-	GoPath  string
-	GoCache string
-	StubEnv []string // 測試用：附加到子程序環境
+	Bin          string
+	Box          *ompBox
+	Prompt       string
+	Observe      bool    // true 才載入官方 SideEye 事件擴充
+	MaxCost      float64 // --max-cost（USD）
+	MaxTime      time.Duration
+	GoBin        string
+	GoPath       string
+	BwrapBin     string
+	RequireBwrap bool
+	StubEnv      []string // 測試用：附加到子程序環境
 }
 
 // ompPromptArg 避免訪客訊息被 omp 當成旗標（以 - 開頭）或檔案附件（以 @ 開頭）。
@@ -85,7 +86,7 @@ func (p ompRunParams) args(continueSession bool) []string {
 }
 
 // env 從零組起：不繼承宿主任何環境變數（金鑰、HOME、XDG 都不會洩漏進去）。
-func (p ompRunParams) env() []string {
+func (p ompRunParams) env(self string) []string {
 	b := p.Box
 	env := []string{
 		"PATH=/usr/bin:/bin",
@@ -104,7 +105,11 @@ func (p ompRunParams) env() []string {
 		// 沙盒守衛與帳本都靠 path 參數驗證寫入範圍，這裡固定成 path/old_string/new_string 的 replace 變體，換模型不影響防線。
 		"PI_EDIT_VARIANT=replace",
 		"SIDEEYE_WEB_WORKSPACE=" + b.workspace(),
-		"SIDEEYE_WEB_GOCACHE=" + p.GoCache,
+		"SIDEEYE_WEB_GOCACHE=" + b.goCacheDir(),
+		"SIDEEYE_WEB_CACHE_SEED=" + b.cacheSeed(),
+		"SIDEEYE_WEB_SELF_BIN=" + self,
+		"SIDEEYE_WEB_BWRAP_BIN=" + p.BwrapBin,
+		"SIDEEYE_WEB_REQUIRE_BWRAP=" + strconv.FormatBool(p.RequireBwrap),
 		"SIDEEYE_WEB_GOPATH=" + b.tmpDir() + "/gopath",
 		"SIDEEYE_WEB_TEST_HOME=" + b.tmpDir(),
 	}
@@ -237,7 +242,12 @@ func runOmpTurn(ctx context.Context, p ompRunParams, onEvent func(ompEvent)) omp
 
 	cmd := exec.CommandContext(turnCtx, p.Bin, p.args(p.Box.hasSessionFile())...)
 	cmd.Dir = p.Box.workspace()
-	cmd.Env = p.env()
+	self, err := os.Executable()
+	if err != nil || self == "" {
+		res.ExitErr = errors.New("無法定位 Go 驗證器")
+		return res
+	}
+	cmd.Env = p.env(self)
 	cmd.Stdin = nil // /dev/null：非 TTY 的 stdin 會讓 omp 卡在 readPipedInput 等 EOF
 	setProcessGroup(cmd)
 	cmd.Cancel = func() error {
