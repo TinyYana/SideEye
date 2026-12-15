@@ -76,14 +76,18 @@ func OmpTurnCostUpperBoundUSD(agentMaxCost float64, observe bool) float64 {
 
 // ompRuntime 持有整個伺服器共用的 omp 設定、loopback 模型代理與併發上限。
 type ompRuntime struct {
-	m      *sandboxManager
-	bin    string
-	root   string
-	goBin  string
-	goPath string
-	proxy  *ompProxy
-	sem    chan struct{}
-	logger *slog.Logger
+	m            *sandboxManager
+	bin          string
+	root         string
+	goBin        string
+	goPath       string
+	bwrapBin     string
+	requireBwrap bool
+	boxesMu      sync.Mutex
+	owned        map[string]bool
+	proxy        *ompProxy
+	sem          chan struct{}
+	logger       *slog.Logger
 
 	turnTimeout time.Duration
 	turnMaxCost float64
@@ -140,6 +144,7 @@ func newOmpRuntime(cfg Config, m *sandboxManager, logger *slog.Logger) (*ompRunt
 	ctx, cancel := context.WithCancel(context.Background())
 	rt := &ompRuntime{
 		m: m, bin: cfg.OmpBin, root: root, goBin: goBin, goPath: goPath, proxy: proxy,
+		bwrapBin: cfg.BwrapBin, requireBwrap: cfg.RequireBwrap, owned: make(map[string]bool),
 		sem: make(chan struct{}, maxConc), logger: logger,
 		turnTimeout: cfg.OmpTurnTimeout, turnMaxCost: cfg.OmpTurnMaxCostUSD,
 		ctx: ctx, cancel: cancel,
@@ -161,6 +166,8 @@ func newOmpRuntime(cfg Config, m *sandboxManager, logger *slog.Logger) (*ompRunt
 			rt.prewarm()
 		}()
 	}
+	rt.wg.Add(1)
+	go func() { defer rt.wg.Done(); rt.sweepLoop(5 * time.Minute) }()
 	return rt, nil
 }
 
@@ -168,6 +175,9 @@ func (rt *ompRuntime) Close() {
 	rt.cancel()
 	rt.wg.Wait()
 	rt.proxy.Close()
+	if !rt.m.cfg.ompNoPrewarm {
+		_ = os.RemoveAll(filepath.Join(rt.root, ".warm"))
+	}
 }
 
 // tryAcquire 取得一個即時 omp 併發名額；滿了回傳 false，呼叫端應降級而不是排隊。
@@ -208,24 +218,26 @@ func (rt *ompRuntime) waitPrewarm(ctx context.Context) error {
 // TestOmpPrewarmEnvMatchesGuardTestEnv 逐項比對。HOME、GOPATH 不進快取鍵，GOMAXPROCS 與 LANG 只影響執行。
 func ompGoTestEnv(goPath, home, cache, gopath string) []string {
 	return []string{"PATH=" + goPath, "HOME=" + home, "GOCACHE=" + cache, "GOPATH=" + gopath,
-		"GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local", "GOFLAGS=-mod=mod", "GO111MODULE=on", "CGO_ENABLED=0"}
+		"GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local", "GOFLAGS=-mod=readonly", "GO111MODULE=on", "CGO_ENABLED=0"}
 }
 
-// prewarm 在共用 GOCACHE 預先編譯範例專案的測試，避免第一位訪客在小核心主機上 go test 冷啟動逾時。
+// prewarm 只用內嵌範本建立快取種子，各 session 首次測試時獨立複製。預先編譯範例專案的測試，避免第一位訪客在小核心主機上 go test 冷啟動逾時。
 func (rt *ompRuntime) prewarm() {
 	if rt.goBin == "" {
 		return
 	}
 	warm := filepath.Join(rt.root, ".warm")
-	_ = os.RemoveAll(warm)
-	if err := os.MkdirAll(warm, 0o700); err != nil {
+	if err := os.RemoveAll(warm); err != nil {
 		return
 	}
-	defer os.RemoveAll(warm)
+	if err := os.Mkdir(warm, 0o700); err != nil {
+		return
+	}
+
 	if err := copyOmpTemplate(warm); err != nil {
 		return
 	}
-	cache := ompGoCacheDir(rt.root)
+	cache := filepath.Join(warm, ".cache")
 	_ = os.MkdirAll(cache, 0o700)
 	ctx, cancel := context.WithTimeout(rt.ctx, 120*time.Second)
 	defer cancel()
@@ -259,6 +271,8 @@ type ompSession struct {
 }
 
 func (rt *ompRuntime) newSession(sess *sandboxSession) (*ompSession, error) {
+	rt.boxesMu.Lock()
+	defer rt.boxesMu.Unlock()
 	box, err := newOmpBox(rt.root, sess.id)
 	if err != nil {
 		return nil, err
@@ -269,6 +283,7 @@ func (rt *ompRuntime) newSession(sess *sandboxSession) (*ompSession, error) {
 		_ = box.remove()
 		return nil, err
 	}
+	rt.owned[sess.id] = true
 	return &ompSession{rt: rt, sess: sess, box: box, key: key, calls: calls}, nil
 }
 
@@ -299,6 +314,9 @@ func (o *ompSession) close() {
 		_ = core.Close()
 	}
 	o.rt.proxy.revoke(o.key)
+	o.rt.boxesMu.Lock()
+	defer o.rt.boxesMu.Unlock()
+	delete(o.rt.owned, o.sess.id)
 	if err := o.box.remove(); err != nil {
 		o.rt.logger.Warn("omp_box_remove_failed", slog.String("reason", "remove"))
 	}
@@ -527,7 +545,7 @@ func (rt *ompRuntime) runTurn(ctx context.Context, sess *sandboxSession, userMsg
 	res := runOmpTurn(turnCtx, ompRunParams{
 		Bin: rt.bin, Box: o.box, Prompt: userMsg, Observe: observe,
 		MaxCost: rt.turnMaxCost, MaxTime: rt.turnTimeout,
-		GoBin: rt.goBin, GoPath: rt.goPath, GoCache: ompGoCacheDir(rt.root), StubEnv: rt.extraEnv,
+		GoBin: rt.goBin, GoPath: rt.goPath, BwrapBin: rt.bwrapBin, RequireBwrap: rt.requireBwrap, StubEnv: rt.extraEnv,
 	}, onEvent)
 
 	// 帳務：子程序有發出但沒回報 usage 的模型請求（逾時、被殺、上游錯誤）一律保守保留預扣。
@@ -672,4 +690,35 @@ func (o *ompSession) redactSignal(p *SignalPayload) *SignalPayload {
 		}
 	}
 	return &out
+}
+
+// Keep a box registered through finalization: an evicted turn may still be draining.
+func (rt *ompRuntime) sweepLoop(interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	m := rt.m
+	for {
+		select {
+		case <-rt.ctx.Done():
+			return
+		case <-ticker.C:
+			now := m.cfg.Now()
+			if v := m.visitors; v != nil {
+				v.mu.Lock()
+				_, expired := v.lookupLocked("", now, false)
+				v.mu.Unlock()
+				v.notifyEvicted(expired)
+			}
+			m.mu.Lock()
+			evicted := m.evictExpiredLocked(now)
+			m.mu.Unlock()
+			closeEvicted(evicted)
+			rt.boxesMu.Lock()
+			n, err := sweepUnusedBoxes(rt.root, now, m.cfg.SessionTTL, rt.owned)
+			rt.boxesMu.Unlock()
+			if err != nil {
+				rt.logger.Warn("omp_sweep_failed", slog.Int("removed", n))
+			}
+		}
+	}
 }

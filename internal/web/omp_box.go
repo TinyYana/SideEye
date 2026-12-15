@@ -56,8 +56,8 @@ func (b *ompBox) runtimePath() string    { return filepath.Join(b.sideeyeDir(), 
 func (b *ompBox) sideeyeExtPath() string { return filepath.Join(b.extDir(), "sideeye-omp.ts") }
 func (b *ompBox) guardExtPath() string   { return filepath.Join(b.extDir(), "sideeye-web-guard.js") }
 
-// goCacheDir 是所有 session 共用的 GOCACHE，啟動時預熱，避免冷啟動 go test 超過逾時。
-func ompGoCacheDir(root string) string { return filepath.Join(root, ".gocache") }
+func (b *ompBox) goCacheDir() string { return filepath.Join(b.dir, "gocache") }
+func (b *ompBox) cacheSeed() string  { return filepath.Join(b.root, ".warm", ".cache") }
 
 // resolveOmpWorkRoot 決定 session 工作根目錄：明確設定優先，否則用 OS 暫存目錄下的專用資料夾，
 // 絕不退回 repo 或 $HOME。拒絕檔案系統根與家目錄（或其祖先），避免誤設後掃除到無關資料。
@@ -120,7 +120,7 @@ func newOmpBox(root, sid string) (*ompBox, error) {
 	if err := os.WriteFile(filepath.Join(b.dir, ompSessionMarker), []byte(b.nonce), 0o600); err != nil {
 		return nil, err
 	}
-	for _, d := range []string{b.workspace(), b.sessionsDir(), b.agentDir(), b.homeDir(), b.extDir(), b.sideeyeDir(), b.tmpDir()} {
+	for _, d := range []string{b.workspace(), b.sessionsDir(), b.agentDir(), b.homeDir(), b.extDir(), b.sideeyeDir(), b.tmpDir(), b.goCacheDir()} {
 		if err := os.Mkdir(d, 0o700); err != nil {
 			return nil, err
 		}
@@ -228,6 +228,10 @@ func removeOmpSessionDir(root, dir, wantNonce string) error {
 // sweepOmpWorkRoot 掃除工作根目錄內殘留的 session 目錄。
 // maxAge 為 0 表示全部清除（啟動時：上一個行程留下的都不再有行程擁有）；否則只清超過 maxAge 的。
 func sweepOmpWorkRoot(root string, now time.Time, maxAge time.Duration) (int, error) {
+	return sweepUnusedBoxes(root, now, maxAge, nil)
+}
+
+func sweepUnusedBoxes(root string, now time.Time, maxAge time.Duration, owned map[string]bool) (int, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -239,7 +243,7 @@ func sweepOmpWorkRoot(root string, now time.Time, maxAge time.Duration) (int, er
 	var firstErr error
 	for _, e := range entries {
 		name := e.Name()
-		if !e.IsDir() || !sessionIDPattern.MatchString(name) {
+		if owned[name] || !e.IsDir() || !sessionIDPattern.MatchString(name) {
 			continue
 		}
 		dir := filepath.Join(root, name)

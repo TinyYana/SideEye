@@ -22,6 +22,13 @@ import (
 // 所以隔離參數、逾時 kill、Server.Close 清理都在真實的行程邊界上驗證，不需要網路與真金鑰。
 
 func init() {
+	// The real extension re-executes os.Executable(), which is web.test here.
+	if len(os.Args) == 3 && os.Args[1] == "--check-go-sandbox" {
+		if CheckGoSandbox(os.Args[2]) != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	mode := os.Getenv("SIDEEYE_FAKE_OMP")
 	if mode == "" {
 		return

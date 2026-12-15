@@ -29,6 +29,9 @@ func CheckEnv(getenv func(string) string, out io.Writer) error {
 		return err
 	}
 
+	if err := cfg.checkBwrap(); err != nil {
+		return err
+	}
 	var warnings []string
 
 	apiKeyState := "unset (replay-only mode)"

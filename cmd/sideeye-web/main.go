@@ -19,7 +19,21 @@ import (
 )
 
 func main() {
-	os.Exit(runArgs(os.Args[1:], os.Getenv, os.Stderr))
+	os.Exit(runArgs(os.Args[1:], startupEnv(), os.Stderr))
+}
+
+// Capture the only key consumed by ConfigFromEnv before any subprocess starts.
+func startupEnv() func(string) string {
+	key := os.Getenv("LLM_API_KEY")
+	for _, name := range []string{"LLM_API_KEY", "OPENAI_API_KEY"} {
+		_ = os.Unsetenv(name)
+	}
+	return func(name string) string {
+		if name == "LLM_API_KEY" {
+			return key
+		}
+		return os.Getenv(name)
+	}
 }
 
 func run(getenv func(string) string, stderr io.Writer) int {
@@ -29,6 +43,16 @@ func run(getenv func(string) string, stderr io.Writer) int {
 func runArgs(args []string, getenv func(string) string, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch {
+		case args[0] == "--check-go-sandbox":
+			if len(args) != 2 {
+				fmt.Fprintln(stderr, "需要單一工作區路徑")
+				return 2
+			}
+			if err := web.CheckGoSandbox(args[1]); err != nil {
+				fmt.Fprintln(stderr, err)
+				return 1
+			}
+			return 0
 		case args[0] == "--check-env" || args[0] == "check-env":
 			if len(args) > 1 {
 				fmt.Fprintf(stderr, "sideeye-web: %s 不接受額外參數\n", args[0])

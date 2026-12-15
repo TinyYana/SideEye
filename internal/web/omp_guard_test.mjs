@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import guard, { checkPath, guardDecision, preflight, checkGoSource, testEnv } from "./omp_guard.js"
+import guard, { checkPath, guardDecision, preflight, checkGoSource, testEnv, bubblewrapArgs } from "./omp_guard.js"
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), "guard-")))
 const root = join(base, "ws")
@@ -57,6 +57,18 @@ assert.match(checkGoSource('package x\nimport x "syscall"\n', "sandbox/x"), /sys
 assert.match(checkGoSource('package x\n//go:linkname a b\n', "sandbox/x"), /linkname/)
 assert.match(checkGoSource('package x\nimport "C"\n', "sandbox/x"), /不允許匯入 C/)
 
+assert.match(checkGoSource('package p; import `os`', "sandbox/x"), /os/)
+assert.match(checkGoSource('package p; import /* ) */ ( . `net` )', "sandbox/x"), /net/)
+assert.match(checkGoSource('package p; import ( /* ) */ _ "unsafe" )', "sandbox/x"), /unsafe/)
+assert.equal(checkGoSource('package p; import ( /* ) */ _ `fmt` )', "sandbox/x"), null)
+for (const name of ["grep", "glob"]) {
+  for (const key of ["pattern", "glob", "include", "file_path", "dir", "cwd"]) {
+    for (const raw of ["../escape", "/etc/hosts", "~/x", "a\0b", ["**", "../x"]]) {
+      assert.ok(guardDecision(root, name, { [key]: raw }))
+    }
+  }
+}
+
 // preflight：含符號連結一律拒絕
 assert.match(preflight(root), /符號連結/)
 rmSync(join(root, "link"))
@@ -70,6 +82,29 @@ rmSync(join(root, "evil.s"))
 writeFileSync(join(root, "bad_test.go"), 'package x\nimport "os"\nvar _ = os.Args\n')
 assert.match(preflight(root), /os/)
 rmSync(join(root, "bad_test.go"))
+
+const quota = join(base, "quota")
+mkdirSync(quota)
+const full = "x".repeat(256 * 1024)
+const write = (path, content) => guardDecision(quota, "write", { path, content })
+const edit = (path, old_string, new_string) => guardDecision(quota, "edit", { path, old_string, new_string })
+assert.equal(write("a", full), null)
+assert.match(write("a", full + "字"), /過大/)
+for (let i = 0; i < 8; i++) writeFileSync(join(quota, String(i)), full)
+assert.match(write("a", "x"), /總容量/)
+assert.equal(write("0", full), null)
+assert.match(edit("0", "x", "xx"), /過大/)
+writeFileSync(join(quota, "0"), "x")
+writeFileSync(join(quota, "a"), full.slice(1))
+assert.match(edit("0", "x", "xx"), /總容量/)
+for (let i = 9; i < 300; i++) writeFileSync(join(quota, String(i)), "")
+assert.match(write("extra", ""), /過多/)
+assert.equal(write("0", ""), null)
+
+const argv = bubblewrapArgs(root, { SIDEEYE_WEB_GOCACHE: join(base, "cache") })
+for (const arg of ["--unshare-all", "--new-session", "--die-with-parent", "--clearenv", "/gocache", "/workspace", "-mod=readonly"]) assert.ok(argv.includes(arg))
+assert.ok(!argv.includes("--share-net") && !argv.includes("/etc") && !argv.includes("/var"))
+assert.deepEqual(argv.filter(a => a === "--bind"), ["--bind", "--bind"])
 
 // 環境從零組起：沒有宿主變數、沒有網路代理
 process.env.OPENAI_API_KEY = "must-not-leak"
@@ -95,6 +130,20 @@ assert.deepEqual(handlers.tool_call({ toolName: "bash", input: {} }), { block: t
 assert.equal(handlers.tool_call({ toolName: "read", input: { path: "a.go" } }), undefined)
 assert.equal(handlers.tool_call({ toolName: "read", input: { path: "/etc/passwd" } }).block, true)
 assert.deepEqual(tools.run_tests.parameters.properties, {})
+const writing = { toolName: "write", toolCallId: "w", input: { path: "a", content: "new" } }
+assert.equal(handlers.tool_call(writing), undefined)
+assert.equal(handlers.tool_call({ ...writing, toolCallId: "w2" }).block, true)
+assert.equal(handlers.tool_call({ toolName: "run_tests" }).block, true)
+handlers.tool_result(writing)
+assert.equal(handlers.tool_call({ toolName: "run_tests" }), undefined)
+
+process.env.SIDEEYE_WEB_REQUIRE_BWRAP = "true"
+delete process.env.SIDEEYE_WEB_BWRAP_BIN
+assert.match((await tools.run_tests.execute()).content[0].text, /拒絕.*bwrap/)
+delete process.env.SIDEEYE_WEB_REQUIRE_BWRAP
+process.env.SIDEEYE_WEB_SELF_BIN = join(base, "missing")
+assert.match((await tools.run_tests.execute()).content[0].text, /拒絕.*驗證/)
+delete process.env.SIDEEYE_WEB_SELF_BIN
 
 const pass = await tools.run_tests.execute()
 assert.match(pass.content[0].text, /^ok\s/)

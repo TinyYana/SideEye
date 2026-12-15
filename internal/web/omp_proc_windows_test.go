@@ -7,7 +7,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Windows 的 killProcessGroup 僅終止直接子程序。
+// Windows 替身以直接子程序的 PID 檢查終止狀態。
 func hangProbePID(ctx context.Context) int { return os.Getpid() }
 
 func probeExited(pid int) bool {

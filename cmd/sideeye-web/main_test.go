@@ -228,3 +228,27 @@ func TestRunExportStaticCLI(t *testing.T) {
 		}
 	}
 }
+
+func TestStartupEnvClearsKeys(t *testing.T) {
+	t.Setenv("LLM_API_KEY", "synthetic")
+	t.Setenv("OPENAI_API_KEY", "synthetic")
+	cfg, err := web.ConfigFromEnv(startupEnv())
+	if err != nil || cfg.Upstream == nil || os.Getenv("LLM_API_KEY") != "" || os.Getenv("OPENAI_API_KEY") != "" {
+		t.Fatal("configuration did not capture and clear keys")
+	}
+}
+
+func TestCheckGoSandboxCommand(t *testing.T) {
+	dir := t.TempDir()
+	var buf bytes.Buffer
+	if code := runArgs([]string{"--check-go-sandbox", dir}, nil, &buf); code == 0 || strings.Count(buf.String(), "\n") != 1 {
+		t.Fatal("invalid workspace must produce one diagnostic")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module sandbox/test\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	buf.Reset()
+	if code := runArgs([]string{"--check-go-sandbox", dir}, nil, &buf); code != 0 || buf.Len() != 0 {
+		t.Fatal("valid workspace rejected")
+	}
+}
