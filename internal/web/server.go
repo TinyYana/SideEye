@@ -300,11 +300,17 @@ func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 }
 
 func (s *Server) securityMiddleware(next http.Handler) http.Handler {
+	csp := cspHeader
+	if len(s.cfg.FrameAncestors) > 0 {
+		csp = strings.Replace(cspHeader, "frame-ancestors 'none'", "frame-ancestors 'self' "+strings.Join(s.cfg.FrameAncestors, " "), 1)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", cspHeader)
+		h.Set("Content-Security-Policy", csp)
 		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("X-Frame-Options", "DENY")
+		if csp == cspHeader {
+			h.Set("X-Frame-Options", "DENY")
+		}
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 
@@ -545,8 +551,8 @@ type chatRequest struct {
 	Observe        *bool  `json:"observe,omitempty"`         // false 時 SideEye 關閉，不啟動審查管線
 	SideEyeEnabled *bool  `json:"sideeye_enabled,omitempty"` // 與 observe 同義，優先採用
 	// 訪客自訂：送進 SideEye Core 的審查上下文，只影響旁觀者，不碰 omp 沙盒與預算
-	CustomTone   string   `json:"custom_tone,omitempty"`
-	Sensitivity  string   `json:"sensitivity,omitempty"`
+	CustomTone   string `json:"custom_tone,omitempty"`
+	Sensitivity  string `json:"sensitivity,omitempty"`
 	ProjectRules string `json:"project_rules,omitempty"`
 }
 
@@ -684,9 +690,9 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 	}
 
 	// 配額核准與全階段成本上界預留必須早於 getOrCreate，避免併發超賣或超額 IP 建立 SQLite 擠掉他人會話。
-	// 真實 omp 行程很重（單一行程數百 MB），併發名額滿了就直接降級，不排隊、也不白扣每日配額。
+	// 真實 omp 行程很重（單一行程數百 MB），先等併發名額，再扣配額。
 	if sl, ok := s.sandbox.runner.(slotLimiter); ok {
-		release, got := sl.tryAcquire()
+		release, got := sl.tryAcquire(r.Context())
 		if !got {
 			setLogMeta(w, "degraded", "omp_busy")
 			writeJSON(w, http.StatusTooManyRequests, ChatTurnResponse{
@@ -703,6 +709,7 @@ func (s *Server) runLiveTurn(w http.ResponseWriter, r *http.Request, lt liveTurn
 			return
 		}
 		defer release()
+		now = s.cfg.Now().UTC()
 	}
 	reserveUSD := 0.0
 	if !s.cfg.DisableCampaignBudget {

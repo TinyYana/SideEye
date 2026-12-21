@@ -165,6 +165,10 @@
   function link(href, text, download) {
     var a = document.createElement('a');
     a.href = href;
+    if (window.self !== window.top) {
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+    }
     a.textContent = text;
     if (download) a.setAttribute('download', '');
     return a;

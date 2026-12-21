@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"sync"
@@ -9,7 +10,7 @@ import (
 
 // slotLimiter 與 costBounder 是 turnRunner 的選用能力：即時併發名額與事前預留的成本上界。
 type slotLimiter interface {
-	tryAcquire() (release func(), ok bool)
+	tryAcquire(context.Context) (release func(), ok bool)
 }
 
 type costBounder interface {

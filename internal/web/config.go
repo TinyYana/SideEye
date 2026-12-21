@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -41,6 +42,8 @@ const (
 // 直接對外暴露時必須保持 false，否則客戶端可偽造代理標頭。
 // TrustCFHeader 僅限前端經過 Cloudflare 且由受信任代理轉送時啟用，單純 Nginx 反代請維持 false。
 type Config struct {
+	FrameAncestors        []string
+	OmpQueueWait          time.Duration
 	Addr                  string
 	LLM                   provider.Provider
 	IPDailyLimit          int
@@ -111,6 +114,17 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	}
 
 	var err error
+	cfg.FrameAncestors = strings.FieldsFunc(getenv("SIDEEYE_WEB_FRAME_ANCESTORS"), func(r rune) bool { return r == ',' || r == ' ' })
+	cfg.OmpQueueWait = 8 * time.Second
+	if raw := strings.TrimSpace(getenv("SIDEEYE_WEB_OMP_QUEUE_WAIT")); raw != "" {
+		cfg.OmpQueueWait, err = time.ParseDuration(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("SIDEEYE_WEB_OMP_QUEUE_WAIT 需為 0s 到 30s 的時間")
+		}
+	}
+	if err := cfg.validateAdmission(); err != nil {
+		return Config{}, err
+	}
 	if cfg.IPDailyLimit, err = envPositiveInt(getenv, "SIDEEYE_WEB_IP_DAILY_LIMIT", DefaultIPDailyLimit); err != nil {
 		return Config{}, err
 	}
@@ -219,7 +233,51 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	return cfg, nil
 }
 
+var frameOrigin = regexp.MustCompile(`^https://(\*\.)?([a-zA-Z0-9.-]+)(?::([0-9]{1,5}))?$`)
+
+func validFrameOrigin(origin string) bool {
+	parts := frameOrigin.FindStringSubmatch(origin)
+	if parts == nil {
+		return false
+	}
+	wildcard, host, port := parts[1] != "", parts[2], parts[3]
+	if port != "" {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
+			return false
+		}
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return !wildcard
+	}
+	if len(host) > 253 || (wildcard && !strings.Contains(host, ".")) {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+	}
+	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
+}
+
+func (c Config) validateAdmission() error {
+	for _, origin := range c.FrameAncestors {
+		if !validFrameOrigin(origin) {
+			return fmt.Errorf("SIDEEYE_WEB_FRAME_ANCESTORS 僅接受 HTTPS 來源，例如 https://app.gather.town")
+		}
+	}
+	if c.OmpQueueWait < 0 || c.OmpQueueWait > 30*time.Second {
+		return fmt.Errorf("SIDEEYE_WEB_OMP_QUEUE_WAIT 需為 0s 到 30s 的時間")
+	}
+	return nil
+}
+
 func (c *Config) normalize() error {
+	if err := c.validateAdmission(); err != nil {
+		return err
+	}
 	if err := c.resolveBwrap(); err != nil {
 		return err
 	}

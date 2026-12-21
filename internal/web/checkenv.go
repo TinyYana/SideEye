@@ -131,6 +131,11 @@ func CheckEnv(getenv func(string) string, out io.Writer) error {
 	}
 
 	_, _ = fmt.Fprintf(out, "sideeye-web check-env: ok\n")
+	frames := "none"
+	if len(cfg.FrameAncestors) > 0 {
+		frames = strings.Join(cfg.FrameAncestors, ",")
+	}
+	_, _ = fmt.Fprintf(out, "frame_ancestors=%s\nomp_queue_wait=%s\n", frames, cfg.OmpQueueWait)
 	_, _ = fmt.Fprintf(out, "api_key=%s\n", apiKeyState)
 	_, _ = fmt.Fprintf(out, "mode=%s\n", mode)
 	_, _ = fmt.Fprintf(out, "omp_bin=%s\n", ompBinState)
