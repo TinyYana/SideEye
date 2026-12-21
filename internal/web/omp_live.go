@@ -87,6 +87,8 @@ type ompRuntime struct {
 	owned        map[string]bool
 	proxy        *ompProxy
 	sem          chan struct{}
+	queue        chan struct{}
+	queueWait    time.Duration
 	logger       *slog.Logger
 
 	turnTimeout time.Duration
@@ -145,6 +147,7 @@ func newOmpRuntime(cfg Config, m *sandboxManager, logger *slog.Logger) (*ompRunt
 	rt := &ompRuntime{
 		m: m, bin: cfg.OmpBin, root: root, goBin: goBin, goPath: goPath, proxy: proxy,
 		bwrapBin: cfg.BwrapBin, requireBwrap: cfg.RequireBwrap, owned: make(map[string]bool),
+		queue: make(chan struct{}, max(8, 2*maxConc)), queueWait: cfg.OmpQueueWait,
 		sem: make(chan struct{}, maxConc), logger: logger,
 		turnTimeout: cfg.OmpTurnTimeout, turnMaxCost: cfg.OmpTurnMaxCostUSD,
 		ctx: ctx, cancel: cancel,
@@ -180,14 +183,38 @@ func (rt *ompRuntime) Close() {
 	}
 }
 
-// tryAcquire 取得一個即時 omp 併發名額；滿了回傳 false，呼叫端應降級而不是排隊。
-func (rt *ompRuntime) tryAcquire() (release func(), ok bool) {
+// tryAcquire 只在沒有空位時占用排隊名額，等待期間不預扣配額。
+func (rt *ompRuntime) tryAcquire(ctx context.Context) (func(), bool) {
 	select {
 	case rt.sem <- struct{}{}:
-		return func() { <-rt.sem }, true
 	default:
+		if rt.queueWait <= 0 {
+			return nil, false
+		}
+		select {
+		case rt.queue <- struct{}{}:
+			defer func() { <-rt.queue }()
+		default:
+			return nil, false
+		}
+		timer := time.NewTimer(rt.queueWait)
+		defer timer.Stop()
+		select {
+		case rt.sem <- struct{}{}:
+		case <-ctx.Done():
+			return nil, false
+		case <-rt.ctx.Done():
+			return nil, false
+		case <-timer.C:
+			return nil, false
+		}
+	}
+	release := func() { <-rt.sem }
+	if ctx.Err() != nil || rt.ctx.Err() != nil {
+		release()
 		return nil, false
 	}
+	return release, true
 }
 
 // waitPrewarm 等預熱結束才放行回合。受請求 ctx、伺服器關閉與單回合時限約束，不會無限卡住；
